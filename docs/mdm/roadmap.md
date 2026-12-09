@@ -1,10 +1,10 @@
 # Implementation roadmap
 
 1. Reproduce the unmodified pgModeler v2.0.1 build on Windows MSYS2 UCRT64; document exact dependencies, build commands and runtime deployment. Do not assume official source-build instructions match the installed MSYS2 package.
-2. Inspect source classes and tests for table/relationship forms, generated name patterns, relationship objects, table and relationship renderers, routing, serialization and undo/redo. Record actual file paths and extension points.
-3. Isolate methodology naming and validation logic in testable classes. Implement module types and namespace hierarchy, PK and FK naming, ownership and mandatory semantics.
-4. Implement simplified module and relationship authoring. Retain the original editors for advanced use.
-5. Implement configurable rendering: selective column filtering, role-only labels, custom endpoint glyphs and optional module type styling. Preserve manual routing and layout.
+2. Inspect source classes and tests for table/relationship forms, generated name patterns, relationship objects, table and relationship renderers, routing, serialization and undo/redo. Record actual file paths and extension points. Investigate nonphysical membership edges, graphical endpoint indirection and compatible persistence before implementation.
+3. Isolate methodology naming, classification and validation logic in testable classes. Implement module types, namespace forest, PK/FK naming, ownership/descriptive/reference semantics, mandatory, path exceptions and direct membership. Separate physical FK direction from structural direction.
+4. Implement simplified module and relationship authoring. Retain original editors for advanced use. Derive paths from structural parents; resolve namespace-only graphical reference targets to the nearest data-bearing ancestor.
+5. Implement configurable rendering: selective column filtering, role-only labels, custom endpoint glyphs, plain membership edges, graphical endpoint indirection and optional module type styling. Preserve manual routing and layout.
 6. Verify standard DBM round trips in upstream and modified builds, SQL generation, constraint behavior, rename propagation, undo/redo and layout retention.
 7. Package a Windows build and matching GPL source. Retain upstream notices and attribution.
 
@@ -12,11 +12,17 @@
 - cus_ -> cus_ (reference), cus__ (ownership).
 - usr_ with role created/changed -> usr_created / usr_changed.
 - per_ with ownership and role responsible -> per__responsible.
-- Ownership defaults to mandatory and always cascades on delete, including optional ownership.
+- Ownership defaults to mandatory and always cascades on delete, including optional and outside-path ownership.
+- Descriptive FK points from described artifact to dictionary/enum, while its structural parent is the described artifact.
+- Direct path equality is checked, not prefix matching. Non-root modules have one structural parent; cycles and conflicting parents are reported.
+- Outside-path ownership/descriptive relationships retain physical semantics but do not define the namespace; references have no path marker.
+- Membership edges generate no FK or SQL; namespace-only modules contain only their PK.
+- Graphical reference to cus_attribute_m resolves to customer.cus_ when customer is its nearest non-_m ancestor; nested namespace-only chains also resolve; missing ancestor is rejected.
 - Hiding key columns changes presentation only; FK endpoint routing still works.
-- No role means no label; mandatory and ownership are visible without color or labels.
-- Models remain readable by standard pgModeler.
+- No role means no label; all ten physical relationship variants plus plain membership are distinguishable without color. Triangular glyph bases touch the rendered FK-containing entity boundary in every orientation.
+- Standard pgModeler can read the physical model; test whether graphical indirection and membership routes can be retained without changing its file format.
 - Existing positions and manually edited routes survive save/reopen and relevant model updates; document unavoidable limitations.
+- Moving a structural parent propagates path changes to descendants and identifies dependent physical renames for review.
 
-## Open decisions
-Confirm ordinary reference defaults, exact technical-column filtering rules, default business table suffix, PK types and enum/dictionary templates, precise glyph geometry, and any constraints on composite keys. Validate source and compilation before estimating implementation effort. No plugin requirement: prefer focused direct modifications.
+## Open decisions and risks
+Confirm ordinary reference/descriptive defaults, exact technical-column filtering rules, default business table suffix, PK types and enum/dictionary templates, and any constraints on composite keys. Validate detailed behavior of descriptive relationships through namespace indirection and multiple parallel structural candidates. Determine compatible persistence of explicitly approved path exceptions and graphical endpoint overrides when inference is insufficient. Verify exact glyph dimensions and routing behavior against the notation specification; orientation and symbol order are agreed. Validate source and compilation before estimating implementation effort. No plugin requirement: prefer focused direct modifications.
