@@ -13,13 +13,13 @@
 - usr_ with role created/changed -> usr_created / usr_changed.
 - per_ with ownership and role responsible -> per__responsible.
 - Ownership defaults to mandatory and always cascades on delete, including optional and outside-path ownership.
-- Descriptive FK points from described artifact to dictionary/enum, while its structural parent is the described artifact. Within-path Descriptive displays an open square at the dictionary/enum child and an outline triangle at the artifact, for both mandatory and optional FK. Outside-path Descriptive omits the square. Ownership never adds a redundant square.
+- Descriptive FK points from described artifact to its direct dictionary/enum namespace child. The outline triangle at the artifact is sufficient, for both mandatory and optional FK; no square or path-exception stroke is rendered. A non-ownership FK to an external dictionary/enum is Reference. Ownership never adds a redundant square.
 - Direct path equality is checked, not prefix matching. Non-root modules have one structural parent; cycles and conflicting parents are reported.
-- Outside-path ownership/descriptive relationships retain physical semantics but do not define the namespace; references have no path marker.
+- Outside-path Ownership retains physical semantics but does not define the namespace; Reference and Descriptive have no path marker. Descriptive is always structural.
 - Membership edges terminate in an open square at the direct child boundary on any side, generate no FK or SQL, and have no optionality or path-exception markers; namespace-only modules contain only their PK.
 - Graphical reference to cus_attribute_m resolves to customer.cus_ when customer is its nearest non-_m ancestor; nested namespace-only chains also resolve; missing ancestor is rejected.
 - Hiding key columns changes presentation only; FK endpoint routing still works.
-- No role means no label; all ten physical relationship variants plus open-square membership are distinguishable without color. Triangular glyph bases touch the rendered FK-containing entity boundary in every orientation.
+- No role means no label; all eight physical relationship variants plus open-square membership are distinguishable without color. Triangular glyph bases touch the rendered FK-containing entity boundary in every orientation.
 - Standard pgModeler can read the physical model; test whether graphical indirection and membership routes can be retained without changing its file format.
 - Existing positions and manually edited routes survive save/reopen and relevant model updates; document unavoidable limitations.
 - Moving a structural parent propagates path changes to descendants and identifies dependent physical renames for review.
