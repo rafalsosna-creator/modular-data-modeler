@@ -38,7 +38,7 @@ The structural hierarchy is a directed forest embedded in the model's relationsh
 
 - Ownership: the owned module is normally a direct namespace child of its owner.
 - Descriptive: the dictionary or enum is normally a direct namespace child of the described artifact. This structural direction is the reverse of the physical FK direction.
-- Module membership: a direct namespace child belongs to a parent module; use a plain line for explicit namespace grouping involving namespace-only modules.
+- Module membership: a direct namespace child belongs to a parent module; use a line with an open square at the direct child boundary for explicit namespace grouping involving namespace-only modules.
 - Reference: no namespace restriction and no path exception marker.
 
 For a structural parent P and child C, C.path must equal P.fullMnemonic, not merely start with it. An ownership or descriptive relationship outside this immediate path remains a valid semantic relationship but is nonstructural; it is marked by a transverse stroke (Outside path / path exception). An ownership FK outside the path still cascades on delete. Mandatory is independent of path membership.
@@ -48,7 +48,7 @@ A non-root module has exactly one structural parent; roots have none. Structural
 The intended authoring workflow derives the namespace from structural relationships and membership, while an existing model can be inspected in reverse by reading its names and PKs. A path exception is a deliberate design choice during authoring; a renderer can derive the marker from actual path mismatch. Do not silently accept accidental path mismatches as intentional exceptions in validation. Determine how to retain explicit exception intent without compromising DBM compatibility.
 
 ## Namespace-only modules and graphical indirection
-A namespace-only (_m) module may be nested below another module, including a data-bearing module, or act as a root namespace. Its only physical column is its PK; no business records are required. Show direct membership as an unadorned line, not as a fabricated FK or constraint. Derive membership from the namespace path.
+A namespace-only (_m) module may be nested below another module, including a data-bearing module, or act as a root namespace. Its only physical column is its PK; no business records are required. Show direct membership as a line terminating in an open square at the child module boundary, not as a fabricated FK or constraint. Derive membership from the namespace path.
 
 A namespace-only module can serve as the graphical referenced endpoint of a physical relationship, never as the FK-containing endpoint. Resolve the physical referenced table by walking upward through the namespace-only ancestors to the nearest non-_m module. If no such ancestor exists, reject the physical relationship rather than inventing a target. Generate the FK name, nullability and constraints against that actual data-bearing target. No FK may point to a namespace-only table merely to implement a visual connection.
 
