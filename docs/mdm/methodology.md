@@ -37,7 +37,7 @@ Classify ownership from the FK naming convention (additional underscore immediat
 The structural hierarchy is a directed forest embedded in the model's relationship graph. Ownership and Descriptive are carriers of structure; Reference is purely associative. A direct module membership edge also carries structure, without a physical FK.
 
 - Ownership: the owned module is normally a direct namespace child of its owner.
-- Descriptive: the dictionary or enum is normally a direct namespace child of the described artifact. This structural direction is the reverse of the physical FK direction.
+- Descriptive: the dictionary or enum is normally a direct namespace child of the described artifact. This structural direction is the reverse of the physical FK direction. Within-path Descriptive carries an open square at the dictionary/enum child boundary and an outline triangle at the FK-containing artifact boundary. Outside-path Descriptive has no square. Within-path Ownership already identifies the child by its filled triangle without a transverse stroke; an additional square would be redundant.
 - Module membership: a direct namespace child belongs to a parent module; use a line with an open square at the direct child boundary for explicit namespace grouping involving namespace-only modules.
 - Reference: no namespace restriction and no path exception marker.
 
