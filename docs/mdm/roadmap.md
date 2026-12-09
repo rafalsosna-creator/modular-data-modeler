@@ -13,7 +13,7 @@
 - usr_ with role created/changed -> usr_created / usr_changed.
 - per_ with ownership and role responsible -> per__responsible.
 - Ownership defaults to mandatory and always cascades on delete, including optional and outside-path ownership.
-- Descriptive FK points from described artifact to dictionary/enum, while its structural parent is the described artifact.
+- Descriptive FK points from described artifact to dictionary/enum, while its structural parent is the described artifact. Within-path Descriptive displays an open square at the dictionary/enum child and an outline triangle at the artifact, for both mandatory and optional FK. Outside-path Descriptive omits the square. Ownership never adds a redundant square.
 - Direct path equality is checked, not prefix matching. Non-root modules have one structural parent; cycles and conflicting parents are reported.
 - Outside-path ownership/descriptive relationships retain physical semantics but do not define the namespace; references have no path marker.
 - Membership edges terminate in an open square at the direct child boundary on any side, generate no FK or SQL, and have no optionality or path-exception markers; namespace-only modules contain only their PK.
