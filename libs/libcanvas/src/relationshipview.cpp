@@ -20,6 +20,8 @@
 */
 
 #include "relationshipview.h"
+#include "mdm.h"
+#include <QScopedValueRollback>
 #include "relationship.h"
 #include "tableview.h"
 #include "utilsns.h"
@@ -133,7 +135,16 @@ RelationshipView::RelationshipView(BaseRelationship *rel) : BaseObjectView(rel)
 
 	this->setZValue(-50);
 	this->setAcceptHoverEvents(true);
-	this->configureObject();
+	try
+	{
+		this->configureObject();
+	}
+	catch(...)
+	{
+		disconnectTables();
+		detachFromObject();
+		throw;
+	}
 }
 
 RelationshipView::~RelationshipView()
@@ -808,6 +819,22 @@ void RelationshipView::syncPlaceholderConnection()
 void RelationshipView::configureLine()
 {
 	configureToolTip();
+	BaseTableView *display_target = nullptr;
+	if(tables[0] && tables[0]->scene())
+	{
+		const auto link = Mdm::describeLink(getUnderlyingObject());
+		if(link && link->graphical_target != getUnderlyingObject()->getTable(BaseRelationship::DstTable))
+		{
+			auto *candidate = dynamic_cast<BaseTableView *>(link->graphical_target->getOverlyingObject());
+			if(candidate && candidate->scene() == tables[0]->scene())
+				display_target = candidate;
+		}
+	}
+	if(mdm_display_target != display_target)
+	{
+		mdm_display_target = display_target;
+		tab_hashes[BaseRelationship::DstTable].clear();
+	}
 
 	if(!isLineUpdateNeeded())
 		return;
@@ -827,17 +854,163 @@ void RelationshipView::configureLine()
 	configureLineCircles(geom.p_central, pen);
 	configureCurves(geom);
 
-	this->configureDescriptor();
-
-	this->configureCrowsFootDescriptors();
-
-	this->configureLabels();
+	if(!configureMdmNotation(geom))
+	{
+		configureDescriptor();
+		configureCrowsFootDescriptors();
+		configureLabels();
+	}
 
 	this->configureProtectedIcon();
 
 	configureBoundingRect();
 
 	configuring_line=false;
+}
+
+bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
+{
+	const auto link = Mdm::describeLink(getUnderlyingObject());
+	if(!link)
+	{
+		if(mdm_symbols)
+		{
+			mdm_symbols->hide();
+			mdm_filled_symbol->hide();
+		}
+		return false;
+	}
+
+	for(auto *item : cf_descriptors)
+		if(item)
+			item->hide();
+	for(auto *item : round_cf_descriptors)
+		if(item)
+			item->hide();
+	for(auto *item : line_circles)
+		item->hide();
+	descriptor->hide();
+	obj_shadow->hide();
+	obj_selection->hide();
+	for(auto id : {BaseRelationship::SrcCardLabel, BaseRelationship::DstCardLabel})
+		if(labels[id])
+			labels[id]->hide();
+	auto *label = labels[BaseRelationship::RelNameLabel];
+	label->setVisible(!hide_name_label && !link->role.isEmpty());
+	if(label->isVisible())
+	{
+		auto *textbox = static_cast<Textbox *>(label->getUnderlyingObject());
+		if(textbox->getComment() != link->role)
+		{
+			textbox->setComment(link->role);
+			textbox->setModified(true);
+		}
+		if(geometry.points.size() >= 2)
+		{
+			double angle = 0;
+			const auto extent = label->boundingRect().width() / 2;
+			const auto center = getDescriptorPosition(geometry.points, extent, VertSpacing, angle);
+			configureLabelPosition(BaseRelationship::RelNameLabel, center.x() - extent, center.y() + VertSpacing);
+		}
+	}
+
+	if(!mdm_symbols)
+	{
+		mdm_symbols = new QGraphicsPathItem;
+		mdm_filled_symbol = new QGraphicsPathItem;
+		for(auto *item : {mdm_symbols, mdm_filled_symbol})
+		{
+			item->setZValue(3);
+			item->setAcceptedMouseButtons(Qt::NoButton);
+			addToGroup(item);
+		}
+	}
+
+	const auto &points = geometry.points;
+	const auto boundary = [&]() -> std::optional<QTransform> {
+		const auto end = BaseRelationship::SrcTable;
+		const QRectF box = tables[end]->mapRectToItem(this, tables[end]->boundingRect());
+		const QLineF edges[] = {{box.topLeft(), box.topRight()}, {box.topRight(), box.bottomRight()},
+								{box.bottomRight(), box.bottomLeft()}, {box.bottomLeft(), box.topLeft()}};
+		for(size_t i = 1; i < points.size(); ++i)
+		{
+			const QLineF segment(points[i - 1], points[i]);
+			if(qFuzzyIsNull(segment.length()))
+				continue;
+			for(const auto &edge : edges)
+			{
+				QPointF hit;
+				if(segment.intersects(edge, &hit) == QLineF::BoundedIntersection)
+				{
+					const auto along = (segment.p2() - segment.p1()) / segment.length();
+					return QTransform(along.x(), along.y(), -along.y(), along.x(), hit.x(), hit.y());
+				}
+			}
+		}
+		if(points.size() >= 2)
+		{
+			// Column-to-column geometry can begin just outside the entity boundary.
+			// Extend the initial segment back to the edge without changing the route.
+			const auto delta = points[1] - points[0];
+			const bool horizontal = std::abs(delta.x()) >= std::abs(delta.y());
+			const auto anchor = points.front();
+			const auto along = horizontal ? QPointF(delta.x() < 0 ? -1 : 1, 0) :
+												 QPointF(0, delta.y() < 0 ? -1 : 1);
+			const auto hit = horizontal ? QPointF(along.x() < 0 ? box.left() : box.right(),
+															  std::clamp(anchor.y(), box.top(), box.bottom())) :
+												  QPointF(std::clamp(anchor.x(), box.left(), box.right()),
+															  along.y() < 0 ? box.top() : box.bottom());
+			return QTransform(along.x(), along.y(), -along.y(), along.x(), hit.x(), hit.y());
+		}
+		return {};
+	};
+
+	const double factor = std::max(0.5, getFontFactor()) * getScreenDpiFactor();
+	const double length = 14 * factor, half_width = 6 * factor, radius = 4 * factor;
+	QPainterPath open, filled;
+	const auto at_fk = boundary();
+	if(at_fk)
+	{
+		QPainterPath kind;
+		kind.moveTo(0, -half_width);
+		kind.lineTo(length, 0);
+		kind.lineTo(0, half_width);
+		if(link->kind == Mdm::Kind::Reference)
+		{
+			kind.moveTo(length, 0);
+			kind.lineTo(0, 0);
+			open.addPath(at_fk->map(kind));
+		}
+		else
+		{
+			kind.closeSubpath();
+			(link->kind == Mdm::Kind::Ownership ? filled : open).addPath(at_fk->map(kind));
+		}
+
+		QPainterPath markers;
+		const double circle = length + radius + factor;
+		if(!link->mandatory)
+			markers.addEllipse(QPointF(circle, 0), radius, radius);
+		if(link->kind == Mdm::Kind::Ownership && !link->in_path)
+		{
+			const double stroke = (link->mandatory ? length : circle + radius) + 4 * factor;
+			markers.moveTo(stroke, -half_width);
+			markers.lineTo(stroke, half_width);
+		}
+		open.addPath(at_fk->map(markers));
+	}
+
+	auto pen = getLinePen();
+	pen.setStyle(Qt::SolidLine);
+	mdm_symbols->setPen(pen);
+	mdm_symbols->setBrush(ObjectsScene::getCanvasColor());
+	mdm_symbols->setPath(open);
+	mdm_symbols->setVisible(!open.isEmpty());
+	mdm_filled_symbol->setPen(pen);
+	mdm_filled_symbol->setBrush(pen.color());
+	mdm_filled_symbol->setPath(filled);
+	mdm_filled_symbol->setVisible(!filled.isEmpty());
+	return true;
 }
 
 void RelationshipView::swapIdentifierTables()
@@ -858,15 +1031,16 @@ RelationshipView::LineGeometry RelationshipView::computeLineGeometry()
 	BaseRelationship *base_rel = this->getUnderlyingObject();
 	BaseRelationship::RelType rel_type = base_rel->getRelationshipType();
 	LineGeometry geom;
+	QScopedValueRollback<BaseTableView *> destination(tables[1], mdm_display_target ? mdm_display_target.data() : tables[1]);
 
 	end_zones.clear();
 
-	if(base_rel->isSelfRelationship())
+	if(base_rel->isSelfRelationship() && !mdm_display_target)
 	{
 		configureSelfRelGeometry(geom);
 		addEndPoints(geom);
 	}
-	else if(line_style == OrthogonalLines)
+	else if(line_style == OrthogonalLines || mdm_display_target)
 		configureOrthogonalGeometry(geom);
 	else
 	{
@@ -1257,13 +1431,14 @@ void RelationshipView::configureOrthogonalGeometry(LineGeometry &geom)
 
 	swapIdentifierTables();
 
-	if(line_conn_mode == ConnectFkToPk && rel_1n)
+	const bool mdm_edges = !mdm_display_target.isNull();
+	if(!mdm_edges && line_conn_mode == ConnectFkToPk && rel_1n)
 		configureFkToPkGeometry(geom);
 	else
 	{
 		configureCenterGeometry(geom);
 
-		if(line_conn_mode == ConnectTableEdges)
+		if(mdm_edges || line_conn_mode == ConnectTableEdges)
 			configureOrthogonalEdges(geom, stubs, mid_shift);
 	}
 

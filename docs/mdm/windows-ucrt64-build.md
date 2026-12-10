@@ -234,3 +234,5 @@ export MDM_UPSTREAM_CLI='C:/baseline-pgmodeler/pgmodeler-cli.exe'
 "$work/debug/modelwidgettest.exe" creatingModuleByDraggingMdmRelationship \
   -o "$win/mdm-widget-test.log,txt"
 ```
+
+Weryfikacja implementacji objęła dziewięć scenariuszy gestu oraz pełny zestaw `modelwidgettest` (120 zaliczeń), `relationshiplinestest` (468), `relationshiphistorytest` (9 i jeden pominięty) i `databasemodeltest` (6). W `relationshippersistencetest` odtworzyły się trzy błędy bazowe opisane w sekcji 6. Wygenerowane pliki `.dbm` dały się odczytać i wyeksportować do SQL oryginalnym CLI pgModelera 2.0.1. Instalacja Release przeszła uruchomienie procesu GUI i próbę CLI bez MSYS2 w `PATH`.

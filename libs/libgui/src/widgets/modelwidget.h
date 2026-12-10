@@ -29,6 +29,8 @@
 #define MODEL_WIDGET_H
 
 #include <QMenu>
+#include <QPointer>
+#include "mdm.h"
 #include "databasemodel.h"
 #include "operationlist.h"
 #include "messagebox.h"
@@ -272,6 +274,11 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Type of the object to be inserted on the model
 		ObjectType new_obj_type;
+		std::optional<Mdm::Kind> mdm_drag_kind;
+		QPointer<Table> mdm_drag_start;
+		QPoint mdm_drag_origin;
+
+		bool handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 
 		//! \brief Operation list that stores the modifications executed over the model
 		OperationList *op_list;

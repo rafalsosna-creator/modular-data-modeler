@@ -20,6 +20,7 @@
 */
 
 #include "objectsscene.h"
+#include "mdm.h"
 #include "relationshipview.h"
 #include "styledtextboxview.h"
 #include "graphicalview.h"
@@ -948,6 +949,80 @@ void ObjectsScene::drawBackground(QPainter *painter, const QRectF &rect)
 	}
 
 	painter->restore();
+	drawModuleMemberships(painter, rect);
+}
+
+void ObjectsScene::drawModuleMemberships(QPainter *painter, const QRectF &rect)
+{
+	if(std::none_of(table_views.begin(), table_views.end(), [](BaseTableView *view) {
+		return Mdm::isNamespace(dynamic_cast<Table *>(view->getUnderlyingObject()));
+	}))
+		return;
+
+	using Key = QPair<BaseObject *, QString>;
+	QHash<Key, BaseTableView *> modules;
+	std::vector<std::pair<BaseTableView *, Mdm::Module>> visible_modules;
+	for(auto *view : table_views)
+	{
+		auto *table = dynamic_cast<Table *>(view->getUnderlyingObject());
+		const auto module = Mdm::describe(table);
+		if(!module)
+			continue;
+
+		const Key key {table->getSchema(), module->fullMnemonic()};
+		modules.insert(key, modules.contains(key) ? nullptr : view);
+		if(view->isVisible())
+			visible_modules.emplace_back(view, *module);
+	}
+
+	const auto endpoint = [](const QRectF &box, const QPointF &towards) {
+		const auto delta = towards - box.center();
+		const bool horizontal = std::abs(delta.x()) * box.height() >= std::abs(delta.y()) * box.width();
+		const QPointF direction = horizontal ? QPointF(delta.x() < 0 ? -1 : 1, 0) :
+															 QPointF(0, delta.y() < 0 ? -1 : 1);
+		return std::make_pair(box.center() + QPointF(direction.x() * box.width() / 2,
+														  direction.y() * box.height() / 2), direction);
+	};
+	QSet<QPair<BaseTableView *, BaseObject *>> drawn_owners;
+	for(auto *view : rel_views)
+	{
+		if(!view->mdm_display_target || !view->isVisible())
+			continue;
+		const auto link = Mdm::describeLink(view->getUnderlyingObject());
+		if(link && link->kind == Mdm::Kind::Ownership && link->in_path)
+			drawn_owners.insert({view->mdm_display_target, view->getUnderlyingObject()->getTable(BaseRelationship::SrcTable)});
+	}
+
+	painter->save();
+	painter->setClipRect(rect, Qt::IntersectClip);
+	painter->setPen(QPen(palette().color(QPalette::Text), BaseObjectView::ObjectBorderWidth));
+	painter->setBrush(Qt::NoBrush);
+	for(const auto &[child_view, child] : visible_modules)
+	{
+		auto *child_table = static_cast<Table *>(child_view->getUnderlyingObject());
+		auto *parent_view = modules.value({child_table->getSchema(), child.path});
+		if(!parent_view || !parent_view->isVisible())
+			continue;
+
+		auto *parent_table = static_cast<Table *>(parent_view->getUnderlyingObject());
+		if(!Mdm::isNamespace(child_table) && !Mdm::isNamespace(parent_table))
+			continue;
+		if(drawn_owners.contains({parent_view, child_table}))
+			continue;
+
+		const auto start = parent_view->sceneBoundingRect();
+		const auto end = child_view->sceneBoundingRect();
+		const auto [from, from_dir] = endpoint(start, end.center());
+		const auto [to, to_dir] = endpoint(end, start.center());
+		const double size = 8 * BaseObjectView::getScreenDpiFactor();
+		const auto route = RelationshipView::getOrthogonalRoute(from, from_dir, size,
+																	 to + to_dir * size, to_dir, size, 0);
+		if(route.size() >= 2)
+			painter->drawPolyline(route.data(), static_cast<int>(route.size()));
+		const auto center = to + to_dir * (size / 2);
+		painter->drawRect(QRectF(center - QPointF(size / 2, size / 2), QSizeF(size, size)));
+	}
+	painter->restore();
 }
 
 void ObjectsScene::setGridSize(unsigned size)
@@ -1105,6 +1180,17 @@ void ObjectsScene::addItem(QGraphicsItem *item, bool blink_new)
 		connect(tab, &BaseTableView::s_paginationToggled, this, &ObjectsScene::s_paginationToggled);
 		connect(tab, &BaseTableView::s_currentPageChanged, this, &ObjectsScene::s_currentPageChanged);
 		connect(tab, &BaseTableView::s_sceneClearRequested, this, &ObjectsScene::clearSelection);
+		const auto refresh_membership = [this, tab]() {
+			auto *table = dynamic_cast<Table *>(tab->getUnderlyingObject());
+			if(Mdm::describe(table))
+				invalidate(QRectF(), BackgroundLayer);
+			if(Mdm::isNamespace(table))
+				for(auto *relationship : rel_views)
+					if(relationship->mdm_display_target == tab)
+						relationship->invalidateRoute();
+		};
+		connect(tab, &BaseTableView::s_objectMoved, this, refresh_membership);
+		connect(tab, &BaseTableView::s_objectDimensionChanged, this, refresh_membership);
 	}
 
 	if(obj)
@@ -1154,6 +1240,14 @@ BaseObjectView *ObjectsScene::detachItem(QGraphicsItem *item)
 	item->setActive(false);
 	forgetItem(item);
 	QGraphicsScene::removeItem(item);
+	if(auto *table = dynamic_cast<BaseTableView *>(item))
+	{
+		for(auto *view : rel_views)
+			if(view->mdm_display_target == table)
+				view->invalidateRoute();
+		if(Mdm::describe(dynamic_cast<Table *>(table->getUnderlyingObject())))
+			invalidate(QRectF(), BackgroundLayer);
+	}
 
 	if(obj_view)
 	{

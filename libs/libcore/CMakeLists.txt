@@ -68,6 +68,7 @@ pgm_add_library(core
     src/pgsqltypes/templatetype.h
     src/pgsqltypes/usertypeconfig.h
     src/physicaltable.cpp src/physicaltable.h
+    src/mdm.cpp src/mdm.h
     src/policy.cpp src/policy.h
     src/procedure.cpp src/procedure.h
     src/reference.cpp src/reference.h

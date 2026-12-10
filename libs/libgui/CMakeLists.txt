@@ -104,6 +104,7 @@ set(SOURCES
     src/widgets/modelobjectswidget.cpp src/widgets/modelobjectswidget.h
     src/widgets/modeloverviewwidget.cpp src/widgets/modeloverviewwidget.h
     src/widgets/modelwidget.cpp src/widgets/modelwidget.h
+    src/widgets/mdmmoduleform.cpp src/widgets/mdmmoduleform.h
     src/widgets/newobjectoverlaywidget.cpp src/widgets/newobjectoverlaywidget.h
     src/widgets/numberedtexteditor.cpp src/widgets/numberedtexteditor.h
     src/widgets/objectrenamewidget.cpp src/widgets/objectrenamewidget.h

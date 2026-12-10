@@ -21,6 +21,7 @@
 
 #include "baseform.h"
 #include "modelwidget.h"
+#include "mdmmoduleform.h"
 #include "customuistyle.h"
 #include "codepreviewwidget.h"
 #include "dbobjects/databasewidget.h"
@@ -562,6 +563,25 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 		addAction(action);
 	}
 
+	auto *mdm_menu = rels_menu->addMenu(tr("Modular Data Modeling"));
+	const auto add_mdm_action = [this, mdm_menu](const QString &label, const char *name, Mdm::Kind kind) {
+		auto *mdm_action = mdm_menu->addAction(label);
+		mdm_action->setObjectName(QString::fromLatin1(name));
+		mdm_action->setToolTip(tr("Drag from a module to an empty point to create a related module."));
+		connect(mdm_action, &QAction::triggered, this, [this, kind]() {
+			if(!viewport->isInteractive() || db_model->isProtected())
+				return;
+			cancelObjectAddition();
+			mdm_drag_kind = kind;
+			viewport->setFocus();
+			viewport->setCursor(Qt::CrossCursor);
+		});
+	};
+	add_mdm_action(tr("Module membership"), "mdm_membership", Mdm::Kind::Membership);
+	add_mdm_action(tr("Ownership"), "mdm_ownership", Mdm::Kind::Ownership);
+	add_mdm_action(tr("Descriptive"), "mdm_descriptive", Mdm::Kind::Descriptive);
+	add_mdm_action(tr("Reference"), "mdm_reference", Mdm::Kind::Reference);
+
 	new_obj_overlay_wgt=new NewObjectOverlayWidget(this);
 	new_obj_overlay_wgt->setObjectName("new_obj_overlay_wgt");
 	new_obj_overlay_wgt->setVisible(false);
@@ -870,6 +890,8 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 
 		if(!m_event)
 			return false;
+		if(evt_scene == scene && mdm_drag_kind && handleMdmDrag(event->type(), m_event))
+			return true;
 
 		if(m_event->button() != Qt::NoButton)
 			new_obj_overlay_wgt->hide();
@@ -947,6 +969,57 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 	}
 
 	return QWidget::eventFilter(object, event);
+}
+
+bool ModelWidget::handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event)
+{
+	if(event->button() != Qt::LeftButton ||
+			(type != QEvent::GraphicsSceneMousePress && type != QEvent::GraphicsSceneMouseRelease))
+		return false;
+
+	BaseObject *item_object = nullptr;
+	for(auto *item : scene->items(event->scenePos(), Qt::IntersectsItemShape, Qt::DescendingOrder, viewport->transform()))
+	{
+		while(item && !dynamic_cast<BaseObjectView *>(item))
+			item = item->parentItem();
+		auto *view = dynamic_cast<BaseObjectView *>(item);
+		auto *underlying = view ? view->getUnderlyingObject() : nullptr;
+		if(underlying && underlying->getObjectType() != ObjectType::Schema)
+		{
+			item_object = underlying;
+			break;
+		}
+	}
+
+	if(type == QEvent::GraphicsSceneMousePress)
+	{
+		mdm_drag_start = dynamic_cast<Table *>(item_object);
+		mdm_drag_origin = event->screenPos();
+		if(mdm_drag_start)
+			scene->showRelationshipLine(true, event->scenePos());
+		return true;
+	}
+
+	if(!mdm_drag_start)
+		return true;
+
+	const auto kind = *mdm_drag_kind;
+	const QPointer<Table> source = mdm_drag_start;
+	const auto position = event->scenePos();
+	const bool dragged = (event->screenPos() - mdm_drag_origin).manhattanLength() >= QApplication::startDragDistance();
+	cancelObjectAddition();
+	if(dragged && !item_object && source && !db_model->isProtected())
+	{
+		const bool was_modified = isModified();
+		if(Mdm::createModuleFromDrag(this, db_model, op_list, source, kind, position, active_scene_idx))
+		{
+			adjustSceneRect(false, true);
+			setModified(true);
+		}
+		else
+			setModified(was_modified);
+	}
+	return true;
 }
 
 void ModelWidget::keyPressEvent(QKeyEvent *event)
@@ -1247,7 +1320,7 @@ void ModelWidget::setActiveScene(int idx)
 	 * "New > Relationship"), just not through this click-and-drag gesture -- so switching scenes
 	 * mid-gesture cancels it outright instead of leaving it stuck pointing at a table that's no
 	 * longer reachable */
-	if(new_obj_type > ObjectType::BaseTable)
+	if(new_obj_type > ObjectType::BaseTable || mdm_drag_kind)
 		cancelObjectAddition();
 
 	/* Selection now spans every scene at once -- switching the active scene must not touch it.
@@ -3504,6 +3577,8 @@ void ModelWidget::cancelObjectAddition()
 {
 	//Reset the new object type to a invalid one forcing the user to select a correct type again
 	new_obj_type=ObjectType::BaseObject;
+	mdm_drag_kind.reset();
+	mdm_drag_start.clear();
 
 	//Restore the cursor icon
 	viewport->setCursor(QCursor(Qt::ArrowCursor));

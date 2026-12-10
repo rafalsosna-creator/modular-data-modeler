@@ -225,6 +225,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 
 	protected:
 		void drawBackground(QPainter *painter, const QRectF &rect) override;
+		void drawModuleMemberships(QPainter *painter, const QRectF &rect);
 
 		void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
 		void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;

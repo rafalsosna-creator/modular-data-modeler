@@ -31,6 +31,7 @@
 #include "textboxview.h"
 #include "baserelationship.h"
 #include "basetableview.h"
+#include <QPointer>
 #include "beziercurveitem.h"
 
 class __libcanvas RelationshipView: public BaseObjectView {
@@ -102,6 +103,9 @@ class __libcanvas RelationshipView: public BaseObjectView {
 
 		//! \brief Stores the graphical representation for labels
 		TextboxView *labels[3];
+		QGraphicsPathItem *mdm_symbols = nullptr;
+		QGraphicsPathItem *mdm_filled_symbol = nullptr;
+		QPointer<BaseTableView> mdm_display_target;
 
 		//! \brief Stores the graphical representation for the participant tables
 		BaseTableView *tables[2];
@@ -263,6 +267,8 @@ class __libcanvas RelationshipView: public BaseObjectView {
 			//! \brief Which tables have the line connected to their horizontal/vertical edges (table edges mode only)
 			conn_horiz_sides[2] { false, false }, conn_vert_sides[2] { false, false };
 		};
+
+		bool configureMdmNotation(const LineGeometry &geometry);
 
 		//! \brief Removes from the group and destroys the items beyond the first "count" ones of the vector
 		template<class T>
