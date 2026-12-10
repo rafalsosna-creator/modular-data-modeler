@@ -9576,7 +9576,54 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
     </message>
 </context>
 <context>
+    <name>MdmModuleForm</name>
+    <message><source>New module</source><translation>Nowy moduł</translation></message>
+    <message><source>New module through %1</source><translation>Nowy moduł przez relację %1</translation></message>
+    <message><source>Module membership</source><translation>Członkostwo modułu</translation></message>
+    <message><source>Ownership</source><translation>Własność</translation></message>
+    <message><source>Descriptive</source><translation>Opisowa</translation></message>
+    <message><source>Reference</source><translation>Odwołanie</translation></message>
+    <message><source>Outside path</source><translation>Poza ścieżką</translation></message>
+    <message><source>Choose purpose</source><translation>Wybierz przeznaczenie</translation></message>
+    <message><source>Namespace only (_m)</source><translation>Przestrzeń nazw (_m)</translation></message>
+    <message><source>Business module (no suffix)</source><translation>Moduł biznesowy (bez sufiksu)</translation></message>
+    <message><source>Registry (_r)</source><translation>Rejestr (_r)</translation></message>
+    <message><source>Dictionary (_d)</source><translation>Słownik (_d)</translation></message>
+    <message><source>Enum (_e)</source><translation>Wyliczenie (_e)</translation></message>
+    <message><source>Choose type</source><translation>Wybierz typ</translation></message>
+    <message><source>Choose optionality</source><translation>Wybierz opcjonalność</translation></message>
+    <message><source>Mandatory</source><translation>Obowiązkowy</translation></message>
+    <message><source>Optional</source><translation>Opcjonalny</translation></message>
+    <message><source>Root module</source><translation>Moduł główny</translation></message>
+    <message><source>Root</source><translation>Korzeń</translation></message>
+    <message><source>Table %1 · PK %2</source><translation>Tabela %1 · PK %2</translation></message>
+    <message><source>Schema</source><translation>Schemat</translation></message>
+    <message><source>Starting module</source><translation>Moduł początkowy</translation></message>
+    <message><source>Module name</source><translation>Nazwa modułu</translation></message>
+    <message><source>Local mnemonic</source><translation>Lokalny mnemonik</translation></message>
+    <message><source>Purpose</source><translation>Przeznaczenie</translation></message>
+    <message><source>Namespace</source><translation>Przestrzeń nazw</translation></message>
+    <message><source>Path</source><translation>Ścieżka</translation></message>
+    <message><source>Primary key type</source><translation>Typ klucza głównego</translation></message>
+    <message><source>Foreign key</source><translation>Klucz obcy</translation></message>
+    <message><source>Role (optional)</source><translation>Rola (opcjonalna)</translation></message>
+    <message><source>Choose an editable schema.</source><translation>Wybierz schemat, który można edytować.</translation></message>
+    <message><source>Choose the module purpose and primary key type.</source><translation>Wybierz przeznaczenie modułu i typ klucza głównego.</translation></message>
+    <message><source>Enter a module name beginning with a letter.</source><translation>Podaj nazwę modułu zaczynającą się od litery.</translation></message>
+    <message><source>Enter a three-character mnemonic beginning with a letter.</source><translation>Podaj trzyznakowy mnemonik zaczynający się od litery.</translation></message>
+    <message><source>The module path has no unique parent in this schema.</source><translation>Ścieżka modułu nie ma jednoznacznego rodzica w tym schemacie.</translation></message>
+    <message><source>This full mnemonic is already in use in the schema.</source><translation>Ten pełny mnemonik jest już używany w schemacie.</translation></message>
+    <message><source>The generated table name is already in use in the schema.</source><translation>Wyliczona nazwa tabeli jest już używana w schemacie.</translation></message>
+</context>
+<context>
     <name>ModelWidget</name>
+    <message><source>New module</source><translation>Nowy moduł</translation></message>
+    <message><source>Table (advanced)</source><translation>Tabela (zaawansowane)</translation></message>
+    <message><source>Module membership</source><translation>Członkostwo modułu</translation></message>
+    <message><source>Ownership</source><translation>Własność</translation></message>
+    <message><source>Descriptive</source><translation>Opisowa</translation></message>
+    <message><source>Reference</source><translation>Odwołanie</translation></message>
+    <message><source>%1. Drag from a module to an empty point to create a related module.</source><translation>%1. Przeciągnij od modułu do pustego miejsca, aby utworzyć powiązany moduł.</translation></message>
     <message>
         <source>Edit data</source>
         <translation>Edytuj dane</translation>

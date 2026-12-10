@@ -274,6 +274,9 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Type of the object to be inserted on the model
 		ObjectType new_obj_type;
+		QAction *action_new_module;
+		QAction *action_advanced_table;
+		QList<QAction *> mdm_relationship_actions;
 		std::optional<Mdm::Kind> mdm_drag_kind;
 		QPointer<Table> mdm_drag_start;
 		QPoint mdm_drag_origin;

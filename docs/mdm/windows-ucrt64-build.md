@@ -225,14 +225,16 @@ Dokumentacja zewnętrzna użyta do zestawienia różnic w instrukcji Windows i k
 
 ## 7. Sprawdzenie gestu dodawania modułu
 
-W wariancie MDM otwórz model z tabelą, której pojedynczy PK ma nazwę w konwencji MDM, np. `customer` z PK `cus_`. Wybierz **New → Relationship → Modular Data Modeling → Descriptive**. Przeciągnij z `customer` do pustego obszaru i uzupełnij formularz. Dla nazwy `status`, mnemoniku `sta` oraz przeznaczenia `_d` formularz pokaże tabelę `cus_status_d`, PK `cussta_` i ścieżkę `cus`. Po zatwierdzeniu FK znajduje się w `customer`. Na diagramie Descriptive ma trójkąt obrysowy przy `customer`, z okręgiem przy FK opcjonalnym. Kwadrat oznacza członkostwo modułu.
+W wariancie MDM wybierz **Nowy moduł** na pasku narzędzi. Wpisz `customer` i `cus`, wybierz moduł główny, przeznaczenie biznesowe i typ PK. Kreator pokaże `customer` oraz PK `cus_`. Następnie kliknij na pasku ikonę **Opisowa** (trójkąt obrysowy), przeciągnij od `customer` do pustego obszaru i uzupełnij formularz. Dla nazwy `status`, mnemoniku `sta` oraz przeznaczenia `_d` formularz pokaże tabelę `cus_status_d`, PK `cussta_` i ścieżkę `cus`. Po zatwierdzeniu FK znajduje się w `customer`. Na diagramie Descriptive ma trójkąt obrysowy przy `customer`, z okręgiem przy FK opcjonalnym. Kwadrat oznacza członkostwo modułu.
 
 W środowisku testów z sekcji 5 można uruchomić sam zestaw scenariuszy gestu. Aby sprawdzić także eksport przez niezależną, oryginalną instalację pgModelera 2.0.1, ustaw `MDM_UPSTREAM_CLI` na jej `pgmodeler-cli.exe`.
 
 ```bash
 export MDM_UPSTREAM_CLI='C:/baseline-pgmodeler/pgmodeler-cli.exe'
-"$work/debug/modelwidgettest.exe" creatingModuleByDraggingMdmRelationship \
+"$work/debug/modelwidgettest.exe" createsRootAndNestedModulesFromToolbar creatingModuleByDraggingMdmRelationship \
   -o "$win/mdm-widget-test.log,txt"
 ```
 
 Weryfikacja implementacji objęła dziewięć scenariuszy gestu oraz pełny zestaw `modelwidgettest` (120 zaliczeń), `relationshiplinestest` (468), `relationshiphistorytest` (9 i jeden pominięty) i `databasemodeltest` (6). W `relationshippersistencetest` odtworzyły się trzy błędy bazowe opisane w sekcji 6. Wygenerowane pliki `.dbm` dały się odczytać i wyeksportować do SQL oryginalnym CLI pgModelera 2.0.1. Instalacja Release przeszła uruchomienie procesu GUI i próbę CLI bez MSYS2 w `PATH`.
+
+Po dodaniu paska MDM test Qt potwierdził obecność czterech oddzielnych ikon i utworzenie z przycisku kolejno `customer`, `cus_attribute_m` i `cusatr_address`. Test sprawdził podgląd wygenerowanych nazw, pojedynczy PK i undo/redo. Dziewięć scenariuszy gestu relacji przeszło ponownie.

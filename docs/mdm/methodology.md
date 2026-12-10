@@ -61,7 +61,7 @@ Create modules using name, mnemonic, parent/path and purpose, with generated tab
 
 ### Create a module by dragging a relationship
 
-Select the relationship kind and drag from an existing module to an empty point on the diagram. On release, open the new module form with the relationship kind and starting module already selected. Show the proposed table and PK names as the user enters the module name, local mnemonic and purpose. Place the new module at the drop point when the user confirms.
+Choose the relationship kind directly from the diagram toolbar icons and drag from an existing module to an empty point on the diagram. On release, open the new module form with the relationship kind and starting module already selected. Show the proposed table and PK names as the user enters the module name, local mnemonic and purpose. Place the new module at the drop point when the user confirms.
 
 For Module membership, Descriptive and within-path Ownership, the starting module is the structural parent. Set the new module's path to the parent's full mnemonic. For example, dragging from `cus_attribute_m` with full mnemonic `cusatr` gives the new module the path `cusatr`. Reference and an explicit outside-path Ownership allow the user to select the new module's namespace independently.
 
@@ -73,6 +73,10 @@ For Module membership, Descriptive and within-path Ownership, the starting modul
 | Reference | The starting module contains the FK. It references the new target as allowed by the physical endpoint rules. |
 
 Confirmation creates both the new module and the relationship as one undoable edit. Canceling the form discards the preview. When either part fails validation, keep the form available for correction and leave the model as it was before the drag.
+
+### Create a standalone module
+
+Choose **New module** on the diagram toolbar. Enter the module name and local mnemonic, choose the purpose and the primary key type, then select a root or a direct namespace parent in the schema. A qualifying direct parent is a namespace-only module or a data-bearing module for which the new child is namespace-only. The form previews the generated table name and PK column before it creates them. Use a structural relationship when creating a data-bearing child of a data-bearing module.
 
 ## Diagram notation
 Hide PK and FK columns independently; also provide optional filtering of technical columns and data types. Preserve all physical definitions. Display only the role suffix as the relationship label; no label if no role. Use orthogonal routing, manual route adjustment and persisted positions/routes. Namespace-only modules display a header rather than empty attribute sections. Module type styling may be derived from table suffix; palette is not finalized.

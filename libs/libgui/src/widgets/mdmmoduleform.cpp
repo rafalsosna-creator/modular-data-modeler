@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <memory>
 #include <stdexcept>
 
@@ -73,20 +74,25 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 
 }
 
-bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationList *operations,
-							   Table *start, Kind kind, const QPointF &position, int scene_index)
+bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,
+					   BaseObject *initial_schema, const QPointF &position, int scene_index,
+					   std::optional<DragOrigin> origin)
 {
+	const bool standalone = !origin;
+	Table *start = origin ? origin->table : nullptr;
+	const auto kind = origin ? std::optional<Kind>(origin->kind) : std::nullopt;
 	const bool ownership = kind == Kind::Ownership;
 	const bool descriptive = kind == Kind::Descriptive;
 	const bool membership = kind == Kind::Membership;
 	const bool reference = kind == Kind::Reference;
+	const bool physical_link = origin && !membership;
 	const auto starting_module = describe(start);
-	const auto source_signature = start->getSignature();
+	const auto source_signature = start ? start->getSignature() : QString();
 	const QStringList kinds {tr("Module membership"), tr("Ownership"), tr("Descriptive"), tr("Reference")};
 
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_module_form"));
-	form.setWindowTitle(tr("New module through %1").arg(kinds.at(static_cast<int>(kind))));
+	form.setWindowTitle(kind ? tr("New module through %1").arg(kinds.at(static_cast<int>(*kind))) : tr("New module"));
 	QFormLayout layout(&form);
 	QLineEdit name, mnemonic, role;
 	name.setObjectName(QStringLiteral("mdm_module_name"));
@@ -94,17 +100,18 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 	mnemonic.setMaxLength(3);
 	role.setObjectName(QStringLiteral("mdm_relationship_role"));
 
-	QComboBox purpose, key_type, required, path_choice;
+	QComboBox purpose, key_type, required, schema_choice, path_choice;
 	QCheckBox outside_path(tr("Outside path"));
 	outside_path.setObjectName(QStringLiteral("mdm_outside_path"));
 	purpose.setObjectName(QStringLiteral("mdm_module_purpose"));
 	key_type.setObjectName(QStringLiteral("mdm_key_type"));
 	required.setObjectName(QStringLiteral("mdm_required"));
+	schema_choice.setObjectName(QStringLiteral("mdm_schema"));
 	path_choice.setObjectName(QStringLiteral("mdm_module_parent"));
 	purpose.setPlaceholderText(tr("Choose purpose"));
 	if(!descriptive)
 	{
-		if(membership || reference)
+		if(standalone || membership || reference)
 			purpose.addItem(tr("Namespace only (_m)"), QStringLiteral("_m"));
 		if(!membership || isNamespace(start))
 		{
@@ -128,17 +135,42 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 	required.addItem(tr("Optional"), false);
 	required.setCurrentIndex(ownership ? 0 : -1);
 
-	if(!membership)
+	if(standalone)
 	{
+		for(auto *schema : *model->getObjectList(ObjectType::Schema))
+		{
+			if(!schema->isProtected() && (!schema->isSystemObject() || schema->getName() == QStringLiteral("public")))
+				schema_choice.addItem(schema->getName(), schema->getSignature());
+		}
+		const int index = initial_schema ? schema_choice.findData(initial_schema->getSignature()) : -1;
+		if(index >= 0)
+			schema_choice.setCurrentIndex(index);
+	}
+	const auto selected_schema = [&]() -> BaseObject * {
+		if(!standalone)
+			return initial_schema;
+		return model->getObject(schema_choice.currentData().toString(), ObjectType::Schema);
+	};
+	const auto populate_paths = [&]() {
+		const QSignalBlocker blocker(&path_choice);
+		const auto previous = path_choice.currentData();
+		path_choice.clear();
 		path_choice.addItem(tr("Root module"), QString());
+		const bool namespace_child = standalone && purpose.currentData().toString() == QStringLiteral("_m");
+		const auto *schema = selected_schema();
 		for(auto *object : *model->getObjectList(ObjectType::Table))
 		{
 			auto *table = static_cast<Table *>(object);
 			const auto module = describe(table);
-			if(table->getSchema() == start->getSchema() && module && isNamespace(table))
-				path_choice.addItem(table->getName(), module->fullMnemonic());
+			if(table->getSchema() == schema && module && (namespace_child || isNamespace(table)))
+				path_choice.addItem(QStringLiteral("%1 (%2)").arg(table->getName(), module->fullMnemonic()), module->fullMnemonic());
 		}
-	}
+		const auto index = path_choice.findData(previous);
+		if(index >= 0)
+			path_choice.setCurrentIndex(index);
+	};
+	if(standalone || reference || ownership)
+		populate_paths();
 
 	QLabel source_label(source_signature), path_label, preview, error;
 	for(auto *label : {&source_label, &path_label, &preview, &error})
@@ -148,7 +180,7 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 	preview.setObjectName(QStringLiteral("mdm_name_preview"));
 	path_label.setObjectName(QStringLiteral("mdm_path"));
 	const auto current_path = [&]() {
-		return (reference || outside_path.isChecked()) ? path_choice.currentData().toString() :
+		return (standalone || reference || outside_path.isChecked()) ? path_choice.currentData().toString() :
 						   (starting_module ? starting_module->fullMnemonic() : QString());
 	};
 	const auto table_name = [&]() {
@@ -161,20 +193,23 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 		preview.setText(tr("Table %1 · PK %2").arg(table_name(), path + mnemonic.text() + '_'));
 	};
 
-	layout.addRow(tr("Starting module"), &source_label);
-	if(ownership)
-		layout.addRow(&outside_path);
-	if(!membership)
-	{
-		layout.addRow(tr("Namespace"), &path_choice);
-		layout.setRowVisible(&path_choice, reference);
-	}
-	layout.addRow(tr("Path"), &path_label);
+	if(standalone)
+		layout.addRow(tr("Schema"), &schema_choice);
+	else
+		layout.addRow(tr("Starting module"), &source_label);
 	layout.addRow(tr("Module name"), &name);
 	layout.addRow(tr("Local mnemonic"), &mnemonic);
 	layout.addRow(tr("Purpose"), &purpose);
+	if(ownership)
+		layout.addRow(&outside_path);
+	if(standalone || reference || ownership)
+	{
+		layout.addRow(tr("Namespace"), &path_choice);
+		layout.setRowVisible(&path_choice, standalone || reference);
+	}
+	layout.addRow(tr("Path"), &path_label);
 	layout.addRow(tr("Primary key type"), &key_type);
-	if(!membership)
+	if(physical_link)
 	{
 		layout.addRow(tr("Foreign key"), &required);
 		layout.addRow(tr("Role (optional)"), &role);
@@ -186,7 +221,15 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, update_preview);
 	QObject::connect(&mnemonic, &QLineEdit::textChanged, &form, update_preview);
-	QObject::connect(&purpose, &QComboBox::currentIndexChanged, &form, update_preview);
+	QObject::connect(&purpose, &QComboBox::currentIndexChanged, &form, [&]() {
+		if(standalone)
+			populate_paths();
+		update_preview();
+	});
+	QObject::connect(&schema_choice, &QComboBox::currentIndexChanged, &form, [&]() {
+		populate_paths();
+		update_preview();
+	});
 	QObject::connect(&path_choice, &QComboBox::currentIndexChanged, &form, update_preview);
 	QObject::connect(&outside_path, &QCheckBox::toggled, &form, [&](bool checked) {
 		layout.setRowVisible(&path_choice, reference || checked);
@@ -197,9 +240,14 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
 		try
 		{
-			require(!model->isProtected() && model->getTable(source_signature) == start,
-					tr("The starting module is no longer available for editing."));
-			require(starting_module.has_value(), tr("The starting table needs a primary key with an MDM mnemonic."));
+			require(!model->isProtected(), tr("The model is protected."));
+			if(!standalone)
+			{
+				require(model->getTable(source_signature) == start, tr("The starting module is no longer available for editing."));
+				require(starting_module.has_value(), tr("The starting table needs a primary key with an MDM mnemonic."));
+			}
+			auto *schema = selected_schema();
+			require(schema && !schema->isProtected(), tr("Choose an editable schema."));
 			require(purpose.currentIndex() >= 0 && key_type.currentIndex() >= 0,
 					tr("Choose the module purpose and primary key type."));
 			static const QRegularExpression name_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
@@ -214,19 +262,20 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 			require(physical_name.size() <= BaseObject::ObjectNameMaxLength && full.size() < BaseObject::ObjectNameMaxLength,
 					tr("The generated table or key name is longer than PostgreSQL allows."));
 			bool ambiguous = false;
-			require(path.isEmpty() || findModule(model, start->getSchema(), path), tr("The module path has no unique parent in this schema."));
+			auto *path_parent = findModule(model, schema, path);
+			require(path.isEmpty() || path_parent, tr("The module path has no unique parent in this schema."));
 			const auto suffix = purpose.currentData().toString();
 			require(!suffix.isEmpty() || !QRegularExpression(QStringLiteral("_[medr]$")).match(physical_name).hasMatch(),
 					tr("Select the corresponding purpose to use a reserved module suffix."));
-			const auto *same_mnemonic = findModule(model, start->getSchema(), full, &ambiguous);
+			const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
 			require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
-			require(membership || required.currentIndex() >= 0, tr("Select whether the foreign key is mandatory."));
+			require(!physical_link || required.currentIndex() >= 0, tr("Select whether the foreign key is mandatory."));
 			const auto role_name = role.text().trimmed();
 			require(role_name.isEmpty() || name_pattern.match(role_name).hasMatch(), tr("The role must begin with a letter."));
 
 			auto table = std::make_unique<Table>();
 			table->setName(physical_name);
-			table->setSchema(start->getSchema());
+			table->setSchema(schema);
 			table->setPosition(position);
 			table->setSceneIndex(scene_index);
 			if(isNamespace(table.get()))
@@ -251,19 +300,19 @@ bool Mdm::createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationL
 			std::unique_ptr<Column> column;
 			std::unique_ptr<Constraint> foreign_key;
 			Table *owner = nullptr;
-			if(!membership)
+			if(physical_link)
 			{
 				owner = ownership ? table.get() : start;
 				require(!isNamespace(owner) && !owner->isProtected(), tr("The foreign key needs an editable, data-bearing owner."));
 				Table *target = ownership ? physicalTarget(model, start) : table.get();
 				if(reference && isNamespace(table.get()))
-					target = physicalTarget(model, findModule(model, start->getSchema(), path));
+					target = physicalTarget(model, path_parent);
 				const auto target_module = describe(target);
 				require(target_module.has_value(), tr("The reference needs a data-bearing ancestor with an MDM primary key."));
 				require(!reference || !isDictionary(target) || target_module->path != starting_module->fullMnemonic(),
 						tr("Use Descriptive for a dictionary or enum in the starting module's immediate path."));
 
-				const auto fk_name = foreignKeyColumn(target_module->key->getName(), kind, role_name);
+				const auto fk_name = foreignKeyColumn(target_module->key->getName(), *kind, role_name);
 				require(fk_name.size() <= BaseObject::ObjectNameMaxLength && !owner->getColumn(fk_name),
 						tr("The generated foreign key column is too long or already exists. Choose a different role."));
 				const auto constraint_name = QStringLiteral("fk_") + fk_name.left(BaseObject::ObjectNameMaxLength - 3);

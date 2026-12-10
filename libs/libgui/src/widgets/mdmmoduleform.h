@@ -10,8 +10,15 @@ class QWidget;
 namespace Mdm
 {
 
-bool createModuleFromDrag(QWidget *parent, DatabaseModel *model, OperationList *operations,
-						  Table *start, Kind kind, const QPointF &position, int scene_index);
+struct DragOrigin
+{
+	Table *table;
+	Kind kind;
+};
+
+bool createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,
+				  BaseObject *initial_schema, const QPointF &position, int scene_index,
+				  std::optional<DragOrigin> origin = {});
 
 }
 

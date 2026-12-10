@@ -1455,6 +1455,19 @@ void MainWindow::setCurrentModel(int idx)
 		current_model->cancelObjectAddition();
 		tools_acts_tb->addSeparator();
 
+		tools_acts_tb->addAction(current_model->action_new_module);
+		tool_btn = qobject_cast<QToolButton *>(tools_acts_tb->widgetForAction(current_model->action_new_module));
+		tool_btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		btns.push_back(tool_btn);
+		for(auto *action : current_model->mdm_relationship_actions)
+		{
+			tools_acts_tb->addAction(action);
+			tool_btn = qobject_cast<QToolButton *>(tools_acts_tb->widgetForAction(action));
+			tool_btn->setToolButtonStyle(Qt::ToolButtonIconOnly);
+			btns.push_back(tool_btn);
+		}
+		tools_acts_tb->addSeparator();
+
 		tools_acts_tb->addAction(current_model->action_new_object);
 		tool_btn=qobject_cast<QToolButton *>(tools_acts_tb->widgetForAction(current_model->action_new_object));
 		tool_btn->setPopupMode(QToolButton::InstantPopup);
@@ -1680,6 +1693,8 @@ void MainWindow::adjustToolsButtonsWidth()
 		btn = qobject_cast<QToolButton *>(tools_acts_tb->widgetForAction(act));
 
 		if(!btn || !act->isVisible())
+			continue;
+		if(current_model && (act == current_model->action_new_module || current_model->mdm_relationship_actions.contains(act)))
 			continue;
 
 		btns.append(btn);

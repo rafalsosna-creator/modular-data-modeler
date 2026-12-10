@@ -79,6 +79,42 @@
 #include <QScrollBar>
 #include <QRandomGenerator>
 
+namespace
+{
+QIcon mdmRelationshipIcon(Mdm::Kind kind, const QColor &color)
+{
+	QPixmap pixmap(48, 48);
+	pixmap.fill(Qt::transparent);
+	pixmap.setDevicePixelRatio(2);
+	QPainter painter(&pixmap);
+	painter.setRenderHint(QPainter::Antialiasing);
+	painter.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	if(kind == Mdm::Kind::Membership)
+	{
+		painter.drawLine(QPointF(3, 12), QPointF(13, 12));
+		painter.drawRect(QRectF(13, 8, 8, 8));
+	}
+	else
+	{
+		painter.drawLine(QPointF(3, 12), QPointF(12, 12));
+		const QPolygonF shape {QPointF(21, 6), QPointF(12, 12), QPointF(21, 18)};
+		if(kind == Mdm::Kind::Reference)
+		{
+			painter.drawPolyline(shape);
+			painter.drawLine(QPointF(12, 12), QPointF(21, 12));
+		}
+		else
+		{
+			if(kind == Mdm::Kind::Ownership)
+				painter.setBrush(color);
+			painter.drawPolygon(shape);
+		}
+	}
+	painter.end();
+	return QIcon(pixmap);
+}
+}
+
 QList<const PgModelerGuiPlugin *> ModelWidget::plugins;
 
 bool ModelWidget::cut_operation {false};
@@ -523,6 +559,15 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 		connect(actions_new_objects[type], &QAction::triggered, this, &ModelWidget::addNewObject);
 	}
 
+	action_new_module = new QAction(GuiUtilsNs::getIcon(ObjectType::Table), tr("New module"), this);
+	action_new_module->setData(QVariant(enum_t(ObjectType::Table)));
+	action_new_module->setObjectName(QStringLiteral("mdm_new_module"));
+	connect(action_new_module, &QAction::triggered, this, &ModelWidget::addNewObject);
+	actions_new_objects[ObjectType::Table]->setObjectName(QStringLiteral("mdm_new_table"));
+	action_advanced_table = new QAction(GuiUtilsNs::getIcon(ObjectType::Table), tr("Table (advanced)"), this);
+	action_advanced_table->setData(QVariant(enum_t(ObjectType::Table)));
+	connect(action_advanced_table, &QAction::triggered, this, &ModelWidget::addNewObject);
+
 	// Configuring the submenu of database level objects
 	action_database_category = database_category_menu.menuAction();
 	action_database_category->setIcon(GuiUtilsNs::getIcon(ObjectType::Database));
@@ -539,7 +584,11 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	types_vect = BaseObject::getChildObjectTypes(ObjectType::Schema);
 
 	for(auto &type : types_vect)
+	{
 		schema_category_menu.addAction(actions_new_objects[type]);
+		if(type == ObjectType::Table)
+			schema_category_menu.addAction(action_advanced_table);
+	}
 
 	//Creating the relationship submenu
 	rels_menu=new QMenu(this);
@@ -565,14 +614,17 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 
 	auto *mdm_menu = rels_menu->addMenu(tr("Modular Data Modeling"));
 	const auto add_mdm_action = [this, mdm_menu](const QString &label, const char *name, Mdm::Kind kind) {
-		auto *mdm_action = mdm_menu->addAction(label);
+		auto *mdm_action = mdm_menu->addAction(mdmRelationshipIcon(kind, palette().color(QPalette::ButtonText)), label);
 		mdm_action->setObjectName(QString::fromLatin1(name));
-		mdm_action->setToolTip(tr("Drag from a module to an empty point to create a related module."));
-		connect(mdm_action, &QAction::triggered, this, [this, kind]() {
+		mdm_action->setToolTip(tr("%1. Drag from a module to an empty point to create a related module.").arg(label));
+		mdm_action->setCheckable(true);
+		mdm_relationship_actions.append(mdm_action);
+		connect(mdm_action, &QAction::triggered, this, [this, kind, mdm_action]() {
 			if(!viewport->isInteractive() || db_model->isProtected())
 				return;
 			cancelObjectAddition();
 			mdm_drag_kind = kind;
+			mdm_action->setChecked(true);
 			viewport->setFocus();
 			viewport->setCursor(Qt::CrossCursor);
 		});
@@ -1011,7 +1063,8 @@ bool ModelWidget::handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *eve
 	if(dragged && !item_object && source && !db_model->isProtected())
 	{
 		const bool was_modified = isModified();
-		if(Mdm::createModuleFromDrag(this, db_model, op_list, source, kind, position, active_scene_idx))
+		if(Mdm::createModule(this, db_model, op_list, source->getSchema(), position, active_scene_idx,
+							 Mdm::DragOrigin {source, kind}))
 		{
 			adjustSceneRect(false, true);
 			setModified(true);
@@ -1592,6 +1645,21 @@ void ModelWidget::addNewObject()
 				(TableObject::isTableObject(obj_type) ||
 				 selected_objects[0]->getObjectType()==ObjectType::Schema))
 			parent_obj=selected_objects[0];
+
+		if(obj_type == ObjectType::Table && action != action_advanced_table)
+		{
+			if(!viewport->isInteractive() || db_model->isProtected())
+				return;
+			cancelObjectAddition();
+			const auto schema = parent_obj ? parent_obj : db_model->getDefaultObject(ObjectType::Schema);
+			const auto position = viewport->mapToScene(viewport->viewport()->rect().center());
+			if(Mdm::createModule(this, db_model, op_list, schema, position, active_scene_idx))
+			{
+				adjustSceneRect(false, true);
+				setModified(true);
+			}
+			return;
+		}
 
 		//Creating a table or view inside a schema
 		if(parent_obj && parent_obj->getObjectType()==ObjectType::Schema && BaseTable::isBaseTable(obj_type))
@@ -3579,6 +3647,8 @@ void ModelWidget::cancelObjectAddition()
 	new_obj_type=ObjectType::BaseObject;
 	mdm_drag_kind.reset();
 	mdm_drag_start.clear();
+	for(auto *action : mdm_relationship_actions)
+		action->setChecked(false);
 
 	//Restore the cursor icon
 	viewport->setCursor(QCursor(Qt::ArrowCursor));
@@ -6280,7 +6350,11 @@ void ModelWidget::configureBasicActions(BaseObject *obj)
 		else if(obj_type == ObjectType::Schema)
 		{
 			for(auto type : BaseObject::getChildObjectTypes(ObjectType::Schema))
+			{
 				new_object_menu.addAction(actions_new_objects[type]);
+				if(type == ObjectType::Table)
+					new_object_menu.addAction(action_advanced_table);
+			}
 
 			popup_menu.insertAction(action_quick_actions, action_new_object);
 			popup_menu.addAction(action_sel_sch_children);
@@ -6374,6 +6448,10 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 	new_object_menu.clear();
 	quick_actions_menu.clear();
 	popup_menu.clear();
+	const bool can_create = viewport->isInteractive() && !db_model->isProtected();
+	action_new_module->setEnabled(can_create);
+	for(auto *action : mdm_relationship_actions)
+		action->setEnabled(can_create);
 
 	/* We do not configure the popup menu if the viewport
 	 * has the intaraction disabled */

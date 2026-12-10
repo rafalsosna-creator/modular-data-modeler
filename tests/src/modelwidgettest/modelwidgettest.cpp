@@ -33,6 +33,9 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QTemporaryDir>
+#include <QToolBar>
+#include <QToolButton>
+#include "mainwindow.h"
 #include "modelwidget.h"
 #include "modeloverviewwidget.h"
 #include "generalconfigwidget.h"
@@ -116,6 +119,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void clickOnEmptySceneWithNothingLocallySelectedStillClearsOtherScenes();
 		void selectAllObjectsOfTypeSpansMultipleScenes();
 		void cancelingRelationshipCreationClearsLogicalSelectionToo();
+		void createsRootAndNestedModulesFromToolbar();
 		void creatingModuleByDraggingMdmRelationship_data();
 		void creatingModuleByDraggingMdmRelationship();
 		void switchingSceneMidRelationshipLineToolCancelsIt();
@@ -5138,6 +5142,97 @@ void ModelWidgetTest::switchingSceneUpdatesTheOpenedOverview()
 	{
 		QFAIL(e.getExceptionsText().toStdString().c_str());
 	}
+}
+
+void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
+{
+	MainWindow window;
+	window.initMainWindow();
+	window.resize(1600, 900);
+	window.show();
+	window.addModel();
+	auto *widget = window.getCurrentModel();
+	QVERIFY(widget);
+	auto *model = widget->getDatabaseModel();
+	auto *toolbar = window.findChild<QToolBar *>("tools_acts_tb");
+	QVERIFY(toolbar);
+	const auto action_named = [&](const QString &name) -> QAction * {
+		for(auto *action : toolbar->actions())
+			if(action->objectName() == name)
+				return action;
+		return nullptr;
+	};
+	const QStringList actions {"mdm_membership", "mdm_ownership", "mdm_descriptive", "mdm_reference"};
+	QSet<qint64> icons;
+	for(const auto &name : actions)
+	{
+		auto *action = action_named(name);
+		QVERIFY(action);
+		auto *button = qobject_cast<QToolButton *>(toolbar->widgetForAction(action));
+		QVERIFY(button);
+		QCOMPARE(button->toolButtonStyle(), Qt::ToolButtonIconOnly);
+		QVERIFY(!action->icon().isNull());
+		icons.insert(action->icon().cacheKey());
+	}
+	QCOMPARE(icons.size(), 4);
+	const auto module_action = action_named("mdm_new_module");
+	QVERIFY(module_action);
+	auto *module_button = qobject_cast<QToolButton *>(toolbar->widgetForAction(module_action));
+	QVERIFY(module_button);
+	QVERIFY(module_button->isEnabled());
+	QCoreApplication::processEvents();
+
+	struct Scenario { QString name, mnemonic, purpose, path, table, key; };
+	const Scenario scenarios[] = {
+		{"customer", "cus", "", "", "customer", "cus_"},
+		{"attribute", "atr", "_m", "cus", "cus_attribute_m", "cusatr_"},
+		{"address", "adr", "", "cusatr", "cusatr_address", "cusatradr_"}
+	};
+	for(const auto &scenario : scenarios)
+	{
+		bool path_found = false, foreign_key_visible = true;
+		QString preview, error;
+		QTimer::singleShot(0, &window, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form || form->objectName() != "mdm_module_form")
+				return;
+			form->findChild<QLineEdit *>("mdm_module_name")->setText(scenario.name);
+			form->findChild<QLineEdit *>("mdm_module_mnemonic")->setText(scenario.mnemonic);
+			auto *purpose = form->findChild<QComboBox *>("mdm_module_purpose");
+			purpose->setCurrentIndex(purpose->findData(scenario.purpose));
+			auto *paths = form->findChild<QComboBox *>("mdm_module_parent");
+			const int index = paths->findData(scenario.path);
+			path_found = index >= 0;
+			paths->setCurrentIndex(index);
+			form->findChild<QComboBox *>("mdm_key_type")->setCurrentText("uuid");
+			preview = form->findChild<QLabel *>("mdm_name_preview")->text();
+			const auto fk_options = form->findChild<QComboBox *>("mdm_required");
+			foreign_key_visible = fk_options && fk_options->isVisible();
+			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			if(form->result() != QDialog::Accepted)
+			{
+				error = form->findChild<QLabel *>("mdm_form_error")->text();
+				form->reject();
+			}
+		});
+		QTest::mouseClick(module_button, Qt::LeftButton);
+		QVERIFY(path_found);
+		QVERIFY2(error.isEmpty(), qPrintable(error));
+		QVERIFY(!foreign_key_visible);
+		QVERIFY(preview.contains(scenario.table));
+		QVERIFY(preview.contains(scenario.key));
+		auto *table = model->getTable(QStringLiteral("public.") + scenario.table);
+		QVERIFY(table && table->getPrimaryKey());
+		QCOMPARE(table->getColumnCount(), 1u);
+		QCOMPARE(table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getName(), scenario.key);
+	}
+
+	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 0u);
+	widget->getOperationList()->undoOperation();
+	QVERIFY(!model->getTable("public.cusatr_address"));
+	widget->getOperationList()->redoOperation();
+	QVERIFY(model->getTable("public.cusatr_address"));
+	widget->setModified(false);
 }
 
 void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()
