@@ -57,7 +57,22 @@ For example, customer (cus) contains cus_attribute_m (cusatr). An owned value mo
 Graphical endpoint choice is not always recoverable uniquely from the physical FK alone. Investigate deterministic inference from path where sufficient, and compatible persistence of graphical endpoint selection and routing where necessary. Never add fake database relationships to carry layout metadata. Retain the ability of standard pgModeler to open and correctly interpret the physical model; document any presentation differences.
 
 ## Authoring
-Create modules using name, mnemonic, parent/path and purpose, with generated table and PK names. Create relationships by connecting endpoints and choosing kind, mandatory, optional role and (for Ownership only) whether the relationship is outside the path. Descriptive always establishes immediate namespace parentage; use Reference for an external dictionary or enum. Membership has no FK options. Derive technical names and constraints automatically. Retain advanced native editors. Ownership defaults to mandatory and its delete action is always CASCADE.
+Create modules using name, mnemonic, parent/path and purpose, with generated table and PK names. Choose the relationship kind before connecting endpoints. For physical relationships, capture whether the FK is mandatory and an optional role. Ownership also supports an explicit outside-path choice. Descriptive always establishes immediate namespace parentage. Use Reference for an external dictionary or enum. Membership has no FK options. Derive technical names and constraints automatically. Retain advanced native editors. Ownership defaults to mandatory and its delete action is always CASCADE.
+
+### Create a module by dragging a relationship
+
+Select the relationship kind and drag from an existing module to an empty point on the diagram. On release, open the new module form with the relationship kind and starting module already selected. Show the proposed table and PK names as the user enters the module name, local mnemonic and purpose. Place the new module at the drop point when the user confirms.
+
+For Module membership, Descriptive and within-path Ownership, the starting module is the structural parent. Set the new module's path to the parent's full mnemonic. For example, dragging from `cus_attribute_m` with full mnemonic `cusatr` gives the new module the path `cusatr`. Reference and an explicit outside-path Ownership allow the user to select the new module's namespace independently.
+
+| Kind | FK for this gesture |
+| --- | --- |
+| Module membership | No FK |
+| Ownership | The new module contains the FK. It references the starting module or its resolved data-bearing ancestor if the start is `_m`. |
+| Descriptive | The starting module contains the FK. It references the new dictionary or enum module. |
+| Reference | The starting module contains the FK. It references the new target as allowed by the physical endpoint rules. |
+
+Confirmation creates both the new module and the relationship as one undoable edit. Canceling the form discards the preview. When either part fails validation, keep the form available for correction and leave the model as it was before the drag.
 
 ## Diagram notation
 Hide PK and FK columns independently; also provide optional filtering of technical columns and data types. Preserve all physical definitions. Display only the role suffix as the relationship label; no label if no role. Use orthogonal routing, manual route adjustment and persisted positions/routes. Namespace-only modules display a header rather than empty attribute sections. Module type styling may be derived from table suffix; palette is not finalized.
