@@ -101,6 +101,8 @@ Hold **Ctrl** and click the label to edit it on the diagram. You can also add or
 
 Choose **New module** on the diagram toolbar. The radio buttons are ordered Business, Dictionary, Enum, Register, Translation and Namespace. The standalone form selects Business by default. When creating through a relationship, the form enables the compatible types. Enter the name and local mnemonic and choose a parent for a new independent module. The form derives the PK type and previews the table and key names.
 
+New dictionaries preselect all three optional standard fields, `description`, `ordinal` and `activeFlag`. In the table editor, the first three tabs are **Columns**, **Standard columns** and **General**.
+
 | Type | PK | Included columns besides the PK | Optional choices |
 | --- | --- | --- | --- |
 | Business | `bigint` | Creation audit | Last-change audit, initially selected |

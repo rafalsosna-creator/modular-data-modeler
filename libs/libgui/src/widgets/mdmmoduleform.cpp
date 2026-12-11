@@ -227,6 +227,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	business_changes.setChecked(true);
 	description.setChecked(true);
 	ordinal.setChecked(true);
+	active_flag.setChecked(true);
 	description.setObjectName(QStringLiteral("mdm_optional_description"));
 	enum_description.setObjectName(QStringLiteral("mdm_optional_enum_description"));
 	ordinal.setObjectName(QStringLiteral("mdm_optional_ordinal"));

@@ -21,6 +21,7 @@
 
 #include <QtTest/QtTest>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QTimer>
 #include <QPointer>
 #include <QGraphicsSceneMouseEvent>
@@ -5219,9 +5220,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			default_kind = purpose->checkedId();
 			kind_count = purpose->buttons().size();
 			purpose->button(static_cast<int>(scenario.kind))->setChecked(true);
-			if(scenario.name == "rating")
-				for(const auto *option : {"mdm_optional_description", "mdm_optional_ordinal", "mdm_optional_active"})
-					form->findChild<QCheckBox *>(option)->setChecked(true);
+			if(scenario.name == "status")
+				form->findChild<QCheckBox *>("mdm_optional_active")->setChecked(false);
 			if(scenario.kind == TableKind::Enum)
 				form->findChild<QCheckBox *>("mdm_optional_code")->setChecked(true);
 			auto *paths = form->findChild<QComboBox *>("mdm_module_parent");
@@ -5373,7 +5373,9 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			if(!form)
 				return;
 			auto *tab = form->findChild<QWidget *>("mdm_standard_columns_tab");
-			if(!tab)
+			auto *tabs = form->findChild<QTabWidget *>("attributes_tbw");
+			if(!tab || !tabs || tabs->widget(1) != tab || tabs->widget(0)->objectName() != "columns_tab" ||
+					tabs->widget(2)->objectName() != "general_tab")
 			{
 				form->reject();
 				return;

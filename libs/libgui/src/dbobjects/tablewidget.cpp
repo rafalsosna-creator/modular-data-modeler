@@ -20,6 +20,7 @@
 */
 
 #include "tablewidget.h"
+#include <QTabBar>
 #include "widgets/mdmcolumnform.h"
 #include "columnwidget.h"
 #include "constraintwidget.h"
@@ -353,7 +354,9 @@ void TableWidget::configureStandardColumns(Table *table)
 		layout->addWidget(options);
 	}
 	layout->addStretch();
-	attributes_tbw->addTab(standard_columns_tab, tr("Standard columns"));
+	attributes_tbw->insertTab(2, standard_columns_tab, tr("Standard columns"));
+	attributes_tbw->tabBar()->moveTab(attributes_tbw->indexOf(findChild<QWidget *>("general_tab")), 2);
+	attributes_tbw->setCurrentWidget(columns_tab);
 	connect(attributes_tbw, &QTabWidget::currentChanged, this, [this, column_state](int) {
 		if(attributes_tbw->currentWidget() != standard_columns_tab)
 			return;
