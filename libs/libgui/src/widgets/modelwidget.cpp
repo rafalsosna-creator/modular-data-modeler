@@ -81,6 +81,7 @@
 #include "pgmodelerguiplugin.h"
 #include <QScrollBar>
 #include <QRandomGenerator>
+#include <cmath>
 
 namespace
 {
@@ -1129,7 +1130,7 @@ ModelWidget::DiagramLink ModelWidget::diagramLinkAt(const QPointF &position, dou
 		auto *view = dynamic_cast<RelationshipView *>(top);
 		if(view && view->mdmRoleLabelAt(position))
 			return {};
-		if(view && Mdm::describeLink(view->getUnderlyingObject()))
+		if(view && !view->hasFoldedDiagramEnd() && Mdm::describeLink(view->getUnderlyingObject()))
 			return {view->getUnderlyingObject(), view, {view->getDiagramTable(BaseRelationship::SrcTable),
 														view->getDiagramTable(BaseRelationship::DstTable)}};
 	}
@@ -1150,7 +1151,7 @@ std::pair<ModelWidget::DiagramLink, unsigned> ModelWidget::diagramLinkEndAt(cons
 	for(auto *view : scene->getRelationshipViews())
 	{
 		auto *relationship = view->getUnderlyingObject();
-		if(!view->isVisible() || relationship->isProtected())
+		if(!view->isVisible() || view->hasFoldedDiagramEnd() || relationship->isProtected())
 			continue;
 		for(auto end : {BaseRelationship::SrcTable, BaseRelationship::DstTable})
 		{
@@ -1198,6 +1199,16 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 	using Mdm::ColumnField;
 	for(auto *item : scene->items(position, Qt::IntersectsItemShape, Qt::DescendingOrder, viewport->transform()))
 	{
+		if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()))
+		{
+			if(!table->getUnderlyingObject()->isProtected() && table->translationControlAt(position))
+				return {table, ColumnField::Type};
+			const auto [catalog, relation] = table->catalogControlAt(position);
+			if(catalog && !catalog->getUnderlyingObject()->isProtected())
+				return {catalog, ColumnField::Name};
+			if(relation && !relation->isProtected())
+				return {dynamic_cast<RelationshipView *>(relation->getOverlyingObject()), ColumnField::Optionality};
+		}
 		if(auto *row = dynamic_cast<TableObjectView *>(item))
 		{
 			auto *column = dynamic_cast<Column *>(row->getUnderlyingObject());
@@ -1238,6 +1249,76 @@ void ModelWidget::toggleDiagramRelationshipOptionality(BaseRelationship *relatio
 	}
 }
 
+void ModelWidget::toggleDiagramCatalog(TableView *view)
+{
+	auto *table = static_cast<Table *>(view->getUnderlyingObject());
+	auto *parent = view->catalogParent();
+	if(!view->isCatalogFoldable())
+		return;
+
+	op_list->registerObject(table, Operation::ObjMoved);
+	auto layout = table->getDiagramLayout();
+	layout.catalog_folded = !parent;
+	table->setDiagramLayout(layout);
+	if(parent)
+	{
+		const auto bounds = parent->sceneBoundingRect();
+		const double step = ObjectsScene::getGridSize();
+		QPointF position(bounds.right() + 3 * step, bounds.top());
+		if(ObjectsScene::isAlignObjectsToGrid())
+			position = ObjectsScene::alignPointToGrid(position);
+		const auto size = view->boundingRect().size();
+		std::vector<QRectF> obstacles;
+		for(auto *other : scene->getTableViews())
+			if(other->isVisible() && other != parent)
+				obstacles.push_back(other->sceneBoundingRect());
+		std::sort(obstacles.begin(), obstacles.end(), [](const QRectF &first, const QRectF &second) {
+			return first.top() < second.top();
+		});
+		for(const auto &obstacle : obstacles)
+			if(QRectF(position, size).intersects(obstacle))
+			{
+				const auto bottom = obstacle.bottom() + step;
+				position.setY(ObjectsScene::isAlignObjectsToGrid() ? std::ceil(bottom / step) * step : bottom);
+			}
+		view->setLayoutPosition(position);
+	}
+	table->setModified(true);
+	scene->refreshModuleMemberships();
+	setModified(true);
+	emit s_objectModified();
+}
+
+void ModelWidget::toggleDiagramTranslation(Table *table)
+{
+	if(!Mdm::canTranslate(table) || table->isProtected() || table->getSchema()->isProtected())
+		return;
+	try
+	{
+		if(auto *extension = Mdm::languageExtensionOf(table))
+		{
+			if(extension->isProtected())
+			{
+				Messagebox::alert(tr("The language extension is protected."));
+				return;
+			}
+			const int index = db_model->getObjectIndex(extension);
+			db_model->removeTable(extension, index);
+			op_list->registerObject(extension, Operation::ObjRemoved, index);
+			emit s_objectRemoved();
+		}
+		else if(!Mdm::createModule(this, db_model, op_list, table->getSchema(), table->getPosition(), active_scene_idx, {}, table))
+			return;
+		scene->refreshModuleMemberships();
+		setModified(true);
+		emit s_objectModified();
+	}
+	catch(Exception &error)
+	{
+		Messagebox::error(error, PGM_FUNC, PGM_FILE, PGM_LINE);
+	}
+}
+
 bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
 	using Mdm::ColumnField;
@@ -1258,7 +1339,14 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 		const auto released = diagramFieldAt(event->scenePos());
 		if(released.view != pressed.view || released.field != pressed.field)
 			return true;
-		if(auto *relationship = qobject_cast<RelationshipView *>(pressed.view.data()))
+		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
+		{
+			if(pressed.field == ColumnField::Type)
+				toggleDiagramTranslation(dynamic_cast<Table *>(table->getUnderlyingObject()));
+			else
+				toggleDiagramCatalog(table);
+		}
+		else if(auto *relationship = qobject_cast<RelationshipView *>(pressed.view.data()))
 		{
 			if(pressed.field == ColumnField::Name)
 			{
@@ -1311,7 +1399,7 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 				diagram_optionality_timer.stop();
 				diagram_pending_optionality.clear();
 			}
-			return resetDiagramRoute(event->scenePos(), view);
+			return !view->isVisible() || view->hasFoldedDiagramEnd() || resetDiagramRoute(event->scenePos(), view);
 		}
 		return hit.view || resetDiagramRoute(event->scenePos());
 	}
@@ -2058,6 +2146,9 @@ void ModelWidget::handleObjectAddition(BaseObject *object)
 		case ObjectType::BaseRelationship:
 		{
 			BaseRelationship *rel = dynamic_cast<BaseRelationship *>(graph_obj);
+			if(Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::SrcTable))) ||
+					Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::DstTable))))
+				break;
 			BaseTableView *src_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::SrcTable)->getOverlyingObject()),
 										 *dst_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::DstTable)->getOverlyingObject());
 			ObjectsScene *src_scene = src_view ? dynamic_cast<ObjectsScene *>(src_view->scene()) : nullptr,
@@ -2456,6 +2547,8 @@ void ModelWidget::prepareMdmTableRouting(ObjectsScene *source, const QSet<BaseTa
 	};
 	for(auto *view : source->getRelationshipViews())
 	{
+		if(!view->isVisible() || view->hasFoldedDiagramEnd())
+			continue;
 		auto *first = view->getDiagramTable(BaseRelationship::SrcTable);
 		auto *second = view->getDiagramTable(BaseRelationship::DstTable);
 		if((changed.contains(first) || changed.contains(second)) && Mdm::describeLink(view->getUnderlyingObject()))
@@ -4426,6 +4519,9 @@ QGraphicsItem *ModelWidget::createGraphicItem(BaseGraphicObject *graph_obj)
 
 void ModelWidget::routeRelationship(BaseRelationship *rel)
 {
+	if(Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::SrcTable))) ||
+			Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::DstTable))))
+		return;
 	BaseTableView *src_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::SrcTable)->getOverlyingObject()),
 								 *dst_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::DstTable)->getOverlyingObject());
 	ObjectsScene *src_scene = src_view ? dynamic_cast<ObjectsScene *>(src_view->scene()) : nullptr,

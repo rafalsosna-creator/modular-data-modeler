@@ -47,7 +47,7 @@ TableTitleView::~TableTitleView()
 	delete box;
 }
 
-void TableTitleView::configureObject(BaseGraphicObject *object)
+void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_catalog)
 {
 	QTextCharFormat fmt;
 	QString name_attrib, schema_name_attrib, title_color_attrib;
@@ -145,7 +145,14 @@ void TableTitleView::configureObject(BaseGraphicObject *object)
 
 	const auto name_bounds = obj_name->boundingRect();
 	const auto qualifier_bounds = schema_name->boundingRect();
-	resizeTitle(name_bounds.width() + qualifier_bounds.width() + 2 * HorizSpacing,
+	const double icon_size = name_bounds.height() * 0.68;
+	const bool can_translate = Mdm::canTranslate(module_table);
+	translation_present = can_translate && Mdm::languageExtensionOf(module_table);
+	fold_control = foldable_catalog ? QRectF(0, 0, icon_size, icon_size) : QRectF();
+	translation_control = can_translate ? QRectF(0, 0, icon_size, icon_size) : QRectF();
+	const double side_padding = HorizSpacing +
+			(static_cast<int>(can_translate) + static_cast<int>(foldable_catalog)) * (icon_size + 2 * HorizSpacing);
+	resizeTitle(name_bounds.width() + qualifier_bounds.width() + 2 * side_padding,
 				std::max(name_bounds.height(), qualifier_bounds.height()) + 2 * VertSpacing);
 }
 
@@ -165,6 +172,24 @@ void TableTitleView::resizeTitle(double width, double height)
 	}
 
 	this->bounding_rect.setSize(QSizeF(box->boundingRect().width(), box->boundingRect().height()));
+	double right = width - 2 * HorizSpacing;
+	if(!fold_control.isEmpty())
+	{
+		fold_control.moveCenter(QPointF(right - fold_control.width() / 2, height / 2));
+		right = fold_control.left() - 2 * HorizSpacing;
+	}
+	if(!translation_control.isEmpty())
+		translation_control.moveCenter(QPointF(right - translation_control.width() / 2, height / 2));
+}
+
+bool TableTitleView::catalogFoldControlAt(const QPointF &scene_position) const
+{
+	return !fold_control.isEmpty() && fold_control.adjusted(-2, -2, 2, 2).contains(mapFromScene(scene_position));
+}
+
+bool TableTitleView::translationControlAt(const QPointF &scene_position) const
+{
+	return !translation_control.isEmpty() && translation_control.contains(mapFromScene(scene_position));
 }
 
 void TableTitleView::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
@@ -178,4 +203,37 @@ void TableTitleView::paint(QPainter *painter, const QStyleOptionGraphicsItem *op
 	painter->setFont(obj_name->font());
 	painter->setPen(obj_name->brush().color());
 	painter->drawText(obj_name->pos(), obj_name->text());
+
+	if(!fold_control.isEmpty())
+	{
+		const auto center = fold_control.center();
+		const double size = fold_control.width();
+		painter->save();
+		painter->setPen(QPen(obj_name->brush().color(), 1.25, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+		painter->setBrush(Qt::NoBrush);
+		painter->drawLine(QPointF(fold_control.left(), center.y() - size * 0.35),
+						  QPointF(fold_control.left(), center.y() + size * 0.35));
+		painter->drawPolyline(QPolygonF{center + QPointF(size * 0.15, -size * 0.28),
+									   center - QPointF(size * 0.16, 0),
+									   center + QPointF(size * 0.15, size * 0.28)});
+		painter->drawLine(center - QPointF(size * 0.16, 0), QPointF(fold_control.right(), center.y()));
+		painter->restore();
+	}
+	if(!translation_control.isEmpty())
+	{
+		painter->save();
+		const auto ink = obj_name->brush().color();
+		painter->setPen(QPen(ink, 1));
+		painter->setBrush(translation_present ? QBrush(ink) : QBrush(Qt::NoBrush));
+		painter->drawRoundedRect(translation_control, 2, 2);
+		if(translation_present)
+			painter->setPen(ink.lightness() > 127 ? Qt::black : Qt::white);
+		auto font = obj_name->font();
+		font.setBold(true);
+		if(font.pointSizeF() > 0)
+			font.setPointSizeF(font.pointSizeF() * 0.75);
+		painter->setFont(font);
+		painter->drawText(translation_control, Qt::AlignCenter, QStringLiteral("L"));
+		painter->restore();
+	}
 }

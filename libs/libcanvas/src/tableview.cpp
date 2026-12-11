@@ -21,21 +21,82 @@
 
 #include "tableview.h"
 #include "mdm.h"
+#include "baserelationship.h"
 #include "utilsns.h"
 
 TableView::TableView(PhysicalTable *table) : BaseTableView(table)
 {
 	connect(table, &PhysicalTable::s_objectModified, this, &TableView::configureObject);
-	if(Mdm::isDefaultRoot(dynamic_cast<Table *>(table)))
+	if(Mdm::isDefaultRoot(dynamic_cast<Table *>(table)) || Mdm::isLanguageExtension(dynamic_cast<Table *>(table)))
 		setVisible(false);
 	this->configureObject();
 }
 
 QVariant TableView::itemChange(GraphicsItemChange change, const QVariant &value)
 {
-	if(change == ItemVisibleChange && value.toBool() && Mdm::isDefaultRoot(dynamic_cast<Table *>(getUnderlyingObject())))
-		return false;
+	if(change == ItemVisibleChange && value.toBool())
+	{
+		auto *table = dynamic_cast<Table *>(getUnderlyingObject());
+		if(catalog_hidden || Mdm::isDefaultRoot(table) || Mdm::isLanguageExtension(table))
+			return false;
+	}
 	return BaseTableView::itemChange(change, value);
+}
+
+bool TableView::InlineCatalog::operator==(const InlineCatalog &other) const
+{
+	return catalog == other.catalog && relationship == other.relationship && column == other.column &&
+			label == other.label && mandatory == other.mandatory && enumeration == other.enumeration;
+}
+
+void TableView::setCatalogPresentation(bool foldable, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas)
+{
+	const bool translated = Mdm::languageExtensionOf(dynamic_cast<Table *>(getUnderlyingObject()));
+	const bool folded = parent != nullptr;
+	if(catalog_foldable == foldable && catalog_hidden == folded && catalog_parent == parent &&
+			inline_catalogs == rows && translation_present == translated)
+		return;
+
+	const bool visibility_changed = catalog_hidden != folded;
+	catalog_foldable = foldable;
+	catalog_hidden = folded;
+	translation_present = translated;
+	catalog_parent = parent;
+	inline_catalogs = std::move(rows);
+	pending_geom_update = true;
+	if(visibility_changed)
+		setVisible(!parent && show_on_canvas);
+	if(pending_geom_update && isVisible())
+	{
+		configureObject();
+		pending_geom_update = false;
+	}
+}
+
+TableView::CatalogControl TableView::catalogControlAt(const QPointF &scene_position)
+{
+	if(catalog_foldable && title->catalogFoldControlAt(scene_position))
+		return {this, nullptr};
+	for(auto *item : columns->childItems())
+	{
+		auto *row = static_cast<TableObjectView *>(item);
+		if(!row->isVisible() || !row->isInlineCatalogRow())
+			continue;
+		const auto *descriptor = row->getChildObject(TableObjectView::ObjDescriptor);
+		const bool marker_hit = descriptor->boundingRect().translated(descriptor->pos()).contains(row->mapFromScene(scene_position));
+		if(!marker_hit && !row->inlineCatalogContentAt(scene_position))
+			continue;
+		const auto column = row->getUnderlyingObject()->getName();
+		for(const auto &catalog : inline_catalogs)
+			if(catalog.column == column && catalog.catalog && catalog.relationship)
+				return marker_hit ? CatalogControl{nullptr, catalog.relationship} : CatalogControl{catalog.catalog, nullptr};
+	}
+	return {};
+}
+
+bool TableView::translationControlAt(const QPointF &scene_position) const
+{
+	return title->translationControlAt(scene_position);
 }
 
 Qt::Edges TableView::resizeEdgesAt(const QPointF &scene_position, double tolerance)
@@ -107,7 +168,7 @@ void TableView::configureObject()
 	conn_points.clear();
 
 	//Configures the table title
-	title->configureObject(table);
+	title->configureObject(table, catalog_foldable);
 
 	// We store the columns in a separated vector in order to paginate them (if enabled)
 	columns.assign(table->getObjectList(ObjectType::Column)->begin(),
@@ -117,6 +178,9 @@ void TableView::configureObject()
 	QSet<TableObject *> foreign_key_indexes;
 	if(hide_keys_and_constraints)
 	{
+		const auto &catalog_columns = Mdm::catalogColumns(module);
+		const bool complete_catalog = !catalog_columns.isEmpty() &&
+				std::all_of(catalog_columns.begin(), catalog_columns.end(), [module](const auto &name) { return module->getColumn(name); });
 		std::vector<Constraint *> keys;
 		module->getForeignKeys(keys, true);
 		for(auto *key : keys)
@@ -128,12 +192,16 @@ void TableView::configureObject()
 		for(auto *key : keys)
 			for(auto *column : key->getColumns(Constraint::SourceCols))
 				key_columns.insert(column);
-		columns.erase(std::remove_if(columns.begin(), columns.end(), [&key_columns](auto *column) {
+		columns.erase(std::remove_if(columns.begin(), columns.end(), [&](auto *column) {
 			const auto name = column->getName();
-			return key_columns.contains(column) || name == QLatin1String("stdusr_created") || name == QLatin1String("stdusr_changed") ||
-					name == QLatin1String("createdDati") || name == QLatin1String("changedDati");
+			return key_columns.contains(column) || Mdm::isAuditColumn(name) || (complete_catalog && catalog_columns.contains(name));
 		}), columns.end());
 	}
+	QHash<TableObject *, const InlineCatalog *> inline_columns;
+	for(const auto &catalog : inline_catalogs)
+		if(catalog.catalog && catalog.relationship)
+			if(auto *fk = table->getColumn(catalog.column))
+				inline_columns.insert(fk, &catalog);
 
 	// We store the extended attributes in a separated vector in order to paginate them (if enabled)
 	for(auto &type : ext_types)
@@ -171,6 +239,9 @@ void TableView::configureObject()
 				else
 					tab_objs.assign(columns.begin(), columns.end());
 			}
+			for(const auto &catalog : inline_catalogs)
+				if(auto *fk = table->getColumn(catalog.column); inline_columns.contains(fk))
+					tab_objs.push_back(fk);
 		}
 		else
 		{
@@ -200,13 +271,14 @@ void TableView::configureObject()
 			{
 				col_item=dynamic_cast<TableObjectView *>(subitems[i]);
 				col_item->setSourceObject(tab_obj);
-				col_item->configureObject();
 				col_item->moveBy(-col_item->scenePos().x(),-col_item->scenePos().y());
 			}
 			else
 				col_item=new TableObjectView(tab_obj);
 
 			//Configures the item and set its position
+			const auto *catalog = inline_columns.value(tab_obj);
+			col_item->setInlineCatalogLabel(catalog ? catalog->label : QString(), catalog && catalog->enumeration);
 			col_item->configureObject();
 			col_item->moveBy(HorizSpacing, (i * col_item->boundingRect().height()) + VertSpacing);
 
@@ -294,6 +366,7 @@ void TableView::configureObject()
 			subitems.pop_front();
 			col_item->setChildObjectXPos(TableObjectView::ConstrAliasLabel,
 																	 width - col_item->getChildObject(TableObjectView::ConstrAliasLabel)->boundingRect().width() - (2 * HorizSpacing) - 1);
+			col_item->alignInlineCatalogIcon(width - 5 * HorizSpacing);
 
 			//Generating the connection points of the columns
 			if(obj_idx==0)

@@ -312,6 +312,12 @@ void BaseTableView::hoverMoveEvent(QGraphicsSceneHoverEvent *event)
 		else if(!items.isEmpty())
 		{
 			TableObjectView *item=dynamic_cast<TableObjectView *>(items[static_cast<int>(item_idx)]);
+			if(item->isInlineCatalogRow())
+			{
+				hoverLeaveEvent(nullptr);
+				setToolTip(item->toolTip());
+				return;
+			}
 
 			//Configures the selection with the item's dimension
 			if(obj_selection->boundingRect().height() != item->boundingRect().height())

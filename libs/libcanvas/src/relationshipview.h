@@ -113,6 +113,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		std::array<DiagramAnchor, 2> applied_anchors;
 		std::vector<QPointF> applied_route;
 		bool mdm_route_active = false;
+		bool catalog_link_hidden = false;
 
 		//! \brief Stores the graphical representation for the participant tables
 		BaseTableView *tables[2];
@@ -581,6 +582,8 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		std::vector<QPointF> getDiagramRoute() const;
 		bool isMdmRouted() const { return mdm_route_active; }
 		bool mdmRoleLabelAt(const QPointF &scene_position) const;
+		bool hasFoldedDiagramEnd() const;
+		void setCatalogLinkHidden(bool hidden);
 		struct MdmRoute
 		{
 			std::vector<QPointF> points;

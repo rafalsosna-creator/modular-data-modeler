@@ -1062,9 +1062,76 @@ QList<QPair<BaseTableView *, BaseTableView *>> ObjectsScene::moduleMemberships()
 	return connections;
 }
 
+void ObjectsScene::updateFoldedCatalogs()
+{
+	QHash<TableView *, TableView *> parents;
+	QSet<RelationshipView *> previously_proxied, hidden_links;
+	std::vector<RelationshipView *> descriptions;
+	for(auto *view : rel_views)
+	{
+		if(view->hasFoldedDiagramEnd())
+			previously_proxied.insert(view);
+		auto *relation = view->getUnderlyingObject();
+		auto *owner = dynamic_cast<Table *>(relation->getTable(BaseRelationship::SrcTable));
+		auto *catalog = dynamic_cast<Table *>(relation->getTable(BaseRelationship::DstTable));
+		if(Mdm::isLanguageExtension(owner) || Mdm::isLanguageExtension(catalog))
+		{
+			hidden_links.insert(view);
+			continue;
+		}
+		const auto link = Mdm::describeLink(relation);
+		if(!link || link->kind != Mdm::Kind::Descriptive || !Mdm::hasOnlyCatalogColumns(catalog))
+			continue;
+		auto *owner_view = dynamic_cast<TableView *>(owner->getOverlyingObject());
+		auto *catalog_view = dynamic_cast<TableView *>(catalog->getOverlyingObject());
+		if(!owner_view || !catalog_view || owner_view->scene() != this || catalog_view->scene() != this)
+			continue;
+		if(parents.contains(catalog_view) && parents.value(catalog_view) != owner_view)
+			parents[catalog_view] = nullptr;
+		else
+			parents[catalog_view] = owner_view;
+		descriptions.push_back(view);
+	}
+
+	const auto available = [this](BaseObjectView *view) {
+		auto *object = static_cast<BaseGraphicObject *>(view->getUnderlyingObject());
+		return isLayersActive(view->getLayers()) && (!object->isFadedOut() || view->opacity() > 0);
+	};
+	QHash<TableView *, std::vector<TableView::InlineCatalog>> rows;
+	QHash<TableView *, TableView *> folded;
+	for(auto *view : descriptions)
+	{
+		auto *relation = view->getUnderlyingObject();
+		auto *catalog = static_cast<Table *>(relation->getTable(BaseRelationship::DstTable));
+		auto *catalog_view = static_cast<TableView *>(catalog->getOverlyingObject());
+		auto *parent = parents.value(catalog_view);
+		if(!parent || !catalog->getDiagramLayout().catalog_folded || !parent->isVisible() ||
+				!available(catalog_view) || !available(view))
+			continue;
+		auto *column = relation->getReferenceForeignKey()->getColumn(0, Constraint::SourceCols);
+		const auto role = Mdm::describeLink(relation)->role;
+		const auto label = catalog->getName() + (role.isEmpty() ? QString() : '.' + role);
+		rows[parent].push_back({catalog_view, relation, column->getName(), label, column->isNotNull(), catalog->getName().endsWith("_e")});
+		folded.insert(catalog_view, parent);
+		hidden_links.insert(view);
+	}
+	for(auto *view : table_views)
+		if(auto *table = dynamic_cast<TableView *>(view))
+			table->setCatalogPresentation(parents.value(table) != nullptr, folded.value(table), rows.take(table), available(table));
+
+	for(auto *view : rel_views)
+	{
+		const bool hidden = hidden_links.contains(view);
+		view->setCatalogLinkHidden(hidden);
+		if(!hidden && (view->hasFoldedDiagramEnd() || previously_proxied.contains(view)))
+			view->invalidateRoute();
+	}
+}
+
 void ObjectsScene::updateModuleMemberships()
 {
 	membership_update_timer.stop();
+	updateFoldedCatalogs();
 	if(std::none_of(table_views.begin(), table_views.end(), [](BaseTableView *view) {
 		return Mdm::isNamespace(dynamic_cast<Table *>(view->getUnderlyingObject()));
 	}))
@@ -1313,7 +1380,10 @@ void ObjectsScene::addItem(QGraphicsItem *item, bool blink_new)
 	TextboxView *txtbox=dynamic_cast<TextboxView *>(item);
 
 	if(rel)
+	{
 		connect(rel, &RelationshipView::s_relationshipModified, this, &ObjectsScene::s_objectModified);
+		connect(rel->getUnderlyingObject(), &BaseGraphicObject::s_objectModified, this, &ObjectsScene::scheduleModuleMembershipUpdate);
+	}
 	else if(tab)
 	{
 		connect(tab, &BaseTableView::s_popupMenuRequested, this, &ObjectsScene::handlePopupMenuRequested);
@@ -1380,7 +1450,10 @@ BaseObjectView *ObjectsScene::detachItem(QGraphicsItem *item)
 	RelationshipView *rel=dynamic_cast<RelationshipView *>(item);
 
 	if(rel)
+	{
+		disconnect(rel->getUnderlyingObject(), &BaseGraphicObject::s_objectModified, this, &ObjectsScene::scheduleModuleMembershipUpdate);
 		rel->disconnectTables();
+	}
 
 	item->setVisible(false);
 	item->setActive(false);

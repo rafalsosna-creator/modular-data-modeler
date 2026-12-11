@@ -19,7 +19,7 @@ struct DragOrigin
 
 bool createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,
 				  BaseObject *initial_schema, const QPointF &position, int scene_index,
-				  std::optional<DragOrigin> origin = {});
+				  std::optional<DragOrigin> origin = {}, Table *translation_target = nullptr);
 
 }
 

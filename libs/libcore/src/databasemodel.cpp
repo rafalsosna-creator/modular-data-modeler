@@ -24,6 +24,7 @@
 #include <set>
 #include "coreutilsns.h"
 #include "defaultlanguages.h"
+#include "mdm.h"
 #include <QtDebug>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -52,6 +53,8 @@ QByteArray saveDiagramLayout(DatabaseModel *model)
 			QJsonObject entry {{"object", object->getSignature()}, {"type", static_cast<int>(type)}};
 			if(layout.table_size.isValid())
 				entry.insert("size", QJsonArray{layout.table_size.width(), layout.table_size.height()});
+			if(type == ObjectType::Table && layout.catalog_folded)
+				entry.insert("catalog-folded", true);
 			QJsonArray anchors;
 			for(const auto &anchor : layout.anchors)
 				anchors.append(QJsonArray{static_cast<int>(anchor.side), anchor.offset});
@@ -96,6 +99,7 @@ void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
 		if(!object)
 			continue;
 		DiagramLayout layout;
+		layout.catalog_folded = type == ObjectType::Table && entry.value("catalog-folded").toBool();
 		const auto size = entry.value("size").toArray();
 		const double width = size.at(0).toDouble(-1), height = size.at(1).toDouble(-1);
 		if(width > 0 && height > 0 && std::isfinite(width) && std::isfinite(height))
@@ -1148,14 +1152,32 @@ Table *DatabaseModel::getTable(const QString &name)
 
 void DatabaseModel::removeTable(Table *table, int obj_idx)
 {
+	bool detached_translation_link = false;
 	try
 	{
+		if(Mdm::translationOwner(table))
+		{
+			// A language extension owns its outgoing FK links. Its physical constraints
+			// are kept on the removed table so undo can rebuild the derived links.
+			for(auto *reference : table->getReferences())
+			{
+				auto *link = dynamic_cast<BaseRelationship *>(reference);
+				if(!link || link->getRelationshipType() != BaseRelationship::RelationshipFk ||
+						link->getTable(BaseRelationship::SrcTable) != table)
+					continue;
+				removeRelationship(link);
+				invalid_special_objs.push_back(link);
+				detached_translation_link = true;
+			}
+		}
 		__removeObject(table, obj_idx);
 		PgSqlType::invalidateUserType(table->getName(true), table);
 		updateTableFKRelationships(table);
 	}
 	catch(Exception &e)
 	{
+		if(detached_translation_link && table->getDatabase() == this)
+			updateTableFKRelationships(table);
 		throw Exception(e.getErrorMessage(), e.getErrorCode(),PGM_FUNC,PGM_FILE,PGM_LINE, &e);
 	}
 }

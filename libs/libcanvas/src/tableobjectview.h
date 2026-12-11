@@ -44,6 +44,9 @@ class __libcanvas TableObjectView: public BaseObjectView {
 		QGraphicsItem *descriptor;
 
 		bool fake_selection;
+		QString inline_catalog_label;
+		bool inline_catalog_enum = false;
+		QRectF inline_catalog_icon;
 
 		//! \brief Labels used to show objects informatoni (name, type, constraints/aliases)
 		QGraphicsSimpleTextItem *lables[3];
@@ -93,6 +96,10 @@ class __libcanvas TableObjectView: public BaseObjectView {
 
 		//! \brief Configures the object as a table object
 		void configureObject() override;
+		void setInlineCatalogLabel(const QString &label, bool enumeration = false);
+		void alignInlineCatalogIcon(double right);
+		bool isInlineCatalogRow() const { return !inline_catalog_label.isEmpty(); }
+		bool inlineCatalogContentAt(const QPointF &scene_position) const;
 
 		//! \brief Sets the horizontal position of the specified child object (index)
 		void setChildObjectXPos(ChildObjectId obj_id, double px);

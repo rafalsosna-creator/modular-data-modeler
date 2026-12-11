@@ -60,10 +60,11 @@ struct DiagramLayout
 	QSizeF table_size;
 	std::array<DiagramAnchor, 2> anchors;
 	std::vector<QPointF> route;
+	bool catalog_folded = false;
 
 	bool isEmpty() const
 	{
-		return !table_size.isValid() && route.empty() &&
+		return !table_size.isValid() && route.empty() && !catalog_folded &&
 				anchors[0].side == DiagramSide::Automatic && anchors[1].side == DiagramSide::Automatic;
 	}
 };

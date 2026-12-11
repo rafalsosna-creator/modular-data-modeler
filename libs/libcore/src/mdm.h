@@ -37,8 +37,14 @@ __libcore bool isDefaultRoot(Table *table);
 __libcore void markDefaultRoot(Table *table);
 __libcore Table *defaultRoot(DatabaseModel *model, const BaseObject *schema = nullptr);
 __libcore bool isDictionary(Table *table);
+__libcore bool isLanguageExtension(Table *table);
+__libcore const QStringList &catalogColumns(Table *table);
+__libcore bool isAuditColumn(const QString &name);
+__libcore bool hasOnlyCatalogColumns(Table *table);
 __libcore QString translationTableName(const QString &owner_name);
 __libcore Table *translationOwner(Table *table);
+__libcore bool canTranslate(Table *table);
+__libcore Table *languageExtensionOf(Table *table);
 __libcore QString translationForeignKeyName(const QString &owner_mnemonic, const QString &column_name);
 __libcore Table *findModule(DatabaseModel *model, BaseObject *schema, const QString &mnemonic,
 							 bool *ambiguous = nullptr);

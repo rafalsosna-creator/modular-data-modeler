@@ -32,18 +32,46 @@
 #include "basetableview.h"
 #include "tabletitleview.h"
 #include "tableobjectview.h"
+#include <QPointer>
 
 class __libcanvas TableView: public BaseTableView {
 	Q_OBJECT
 
+	public:
+		struct InlineCatalog
+		{
+			QPointer<TableView> catalog;
+			QPointer<BaseRelationship> relationship;
+			QString column, label;
+			bool mandatory, enumeration;
+
+			bool operator==(const InlineCatalog &other) const;
+		};
+
+		struct CatalogControl
+		{
+			TableView *catalog = nullptr;
+			BaseRelationship *relationship = nullptr;
+		};
+
 	private:
 		std::map<TableObject *, std::vector<QPointF>> conn_points;
+		std::vector<InlineCatalog> inline_catalogs;
+		QPointer<TableView> catalog_parent;
+		bool catalog_foldable = false;
+		bool catalog_hidden = false;
+		bool translation_present = false;
 		QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 	public:
 		TableView(PhysicalTable *table);
 		QPointF getConnectionPoints(TableObject *tab_obj, ConnectionPoint conn_pnt);
 		Qt::Edges resizeEdgesAt(const QPointF &scene_position, double tolerance);
+		CatalogControl catalogControlAt(const QPointF &scene_position);
+		bool translationControlAt(const QPointF &scene_position) const;
+		bool isCatalogFoldable() const { return catalog_foldable; }
+		TableView *catalogParent() const { return catalog_parent; }
+		void setCatalogPresentation(bool foldable, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas);
 
 	private slots:
 		void configureObject() override;

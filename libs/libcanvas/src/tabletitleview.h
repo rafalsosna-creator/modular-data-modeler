@@ -41,6 +41,9 @@ class __libcanvas TableTitleView: public BaseObjectView {
 		//! \brief Graphical texts that is used to store the object name and schema name
 		QGraphicsSimpleTextItem *obj_name,
 		*schema_name;
+		QRectF fold_control;
+		QRectF translation_control;
+		bool translation_present = false;
 
 		void configureObject(void) override {}
 
@@ -48,7 +51,9 @@ class __libcanvas TableTitleView: public BaseObjectView {
 		TableTitleView();
 		~TableTitleView() override;
 
-		void configureObject(BaseGraphicObject *object);
+		void configureObject(BaseGraphicObject *object, bool foldable_catalog = false);
+		bool catalogFoldControlAt(const QPointF &scene_position) const;
+		bool translationControlAt(const QPointF &scene_position) const;
 		void resizeTitle(double width, double height);
 		void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;
 };

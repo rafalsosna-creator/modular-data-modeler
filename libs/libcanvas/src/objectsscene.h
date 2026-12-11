@@ -96,6 +96,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 
 		void scheduleModuleMembershipUpdate();
 		void updateModuleMemberships();
+		void updateFoldedCatalogs();
 
 		//! \brief Holds the tables/views which have selected children objects
 		QList<BaseTableView *> tabs_sel_children;

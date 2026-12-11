@@ -62,6 +62,39 @@ bool Mdm::isDictionary(Table *table)
 					 table->getName().endsWith(QStringLiteral("_e")));
 }
 
+bool Mdm::isLanguageExtension(Table *table)
+{
+	return table && table->getName().endsWith(QStringLiteral("_l"));
+}
+
+const QStringList &Mdm::catalogColumns(Table *table)
+{
+	static const QStringList dictionary {"name", "description", "ordinal", "activeFlag"},
+							 enumeration {"label", "code", "description"}, none;
+	if(!isDictionary(table))
+		return none;
+	return table->getName().endsWith("_e") ? enumeration : dictionary;
+}
+
+bool Mdm::isAuditColumn(const QString &name)
+{
+	return name == "stdusr_created" || name == "stdusr_changed" || name == "createdDati" || name == "changedDati";
+}
+
+bool Mdm::hasOnlyCatalogColumns(Table *table)
+{
+	const auto catalog = describe(table);
+	const auto &standard = catalogColumns(table);
+	if(!catalog || standard.isEmpty() || !table->getColumn(standard.front()))
+		return false;
+	const bool dictionary = table->getName().endsWith("_d");
+	const auto &columns = *table->getObjectList(ObjectType::Column);
+	return std::all_of(columns.begin(), columns.end(), [&](auto *column) {
+		const auto name = column->getName();
+		return column == catalog->key || standard.contains(name) || (dictionary && isAuditColumn(name));
+	});
+}
+
 QString Mdm::translationTableName(const QString &owner_name)
 {
 	static const QRegularExpression purpose_suffix(QStringLiteral("_[der]$"));
@@ -92,6 +125,23 @@ Table *Mdm::translationOwner(Table *table)
 			return owner;
 	}
 	return nullptr;
+}
+
+bool Mdm::canTranslate(Table *table)
+{
+	return !isNamespace(table) && !isLanguageExtension(table) && describe(table).has_value();
+}
+
+Table *Mdm::languageExtensionOf(Table *table)
+{
+	if(!canTranslate(table))
+		return nullptr;
+	auto *model = dynamic_cast<DatabaseModel *>(table->getDatabase());
+	if(!model || !table->getSchema())
+		return nullptr;
+	auto *extension = model->getTable(table->getSchema()->getName(true) + '.' +
+									 BaseObject::formatName(translationTableName(table->getName())));
+	return translationOwner(extension) == table ? extension : nullptr;
 }
 
 Table *Mdm::findModule(DatabaseModel *model, BaseObject *schema, const QString &mnemonic, bool *ambiguous)

@@ -216,6 +216,7 @@ void TableObjectView::configureObject()
 	Column *column=dynamic_cast<Column *>(tab_obj);
 	ConstraintType constr_type=ConstraintType::Null;
 	bool sql_disabled=false;
+	const bool inline_catalog = column && !inline_catalog_label.isEmpty();
 
 	tooltip = QString("`%1' (%2)").arg(tab_obj->getName(), tab_obj->getTypeName());
 	tooltip += QString("\n%1 Id: %2").arg(UtilsNs::DataSeparator, QString::number(tab_obj->getObjectId()));
@@ -229,7 +230,7 @@ void TableObjectView::configureObject()
 		if(column->isAddedByRelationship())
 			tooltip += tr("\n%1 Relationship: `%2'").arg(UtilsNs::DataSeparator, column->getParentRelationship()->getName());
 
-		str_constr=this->getConstraintString(column);
+		str_constr = inline_catalog ? (column->isNotNull() ? TextNotNull : QString()) : getConstraintString(column);
 
 		if(str_constr.indexOf(TextPrimaryKey)>=0)
 		{
@@ -287,7 +288,8 @@ void TableObjectView::configureObject()
 	px=descriptor->pos().x() + descriptor->boundingRect().width() + (2 * HorizSpacing);
 
 	//Configuring the labels as follow: [object name] [type] [constraints]
-	lables[0]->setText(compact_view && !tab_obj->getAlias().isEmpty() ? tab_obj->getAlias() : tab_obj->getName());
+	lables[0]->setText(inline_catalog ? inline_catalog_label :
+					  compact_view && !tab_obj->getAlias().isEmpty() ? tab_obj->getAlias() : tab_obj->getName());
 
 	//Strikeout the column name when its SQL is disabled
 	QFont font=fmt.font();
@@ -302,7 +304,7 @@ void TableObjectView::configureObject()
 	//Configuring the type label
 	fmt=font_config[Attributes::ObjectType];
 
-	if(compact_view)
+	if(compact_view || inline_catalog)
 		lables[1]->setText("");
 	else
 	{
@@ -445,6 +447,15 @@ void TableObjectView::configureObject()
 	lables[2]->setBrush(fmt.foreground());
 	lables[2]->setPos(px, 0);
 
+	if(inline_catalog)
+	{
+		lables[2]->setText({});
+		inline_catalog_icon = QRectF(lables[0]->pos().x() + lables[0]->boundingRect().width() + 2 * HorizSpacing,
+									 0, descriptor->boundingRect().width(), descriptor->boundingRect().height());
+		tooltip = tr("%1\nCtrl-click to show the catalog as a separate module.").arg(inline_catalog_label);
+	}
+	else
+		inline_catalog_icon = {};
 	calculateBoundingRect();
 
 	tooltip += atribs_tip;
@@ -512,6 +523,28 @@ void TableObjectView::setChildObjectXPos(ChildObjectId obj_id, double px)
 	calculateBoundingRect();
 }
 
+void TableObjectView::setInlineCatalogLabel(const QString &label, bool enumeration)
+{
+	inline_catalog_label = label;
+	inline_catalog_enum = enumeration;
+}
+
+void TableObjectView::alignInlineCatalogIcon(double right)
+{
+	if(inline_catalog_icon.isEmpty())
+		return;
+	inline_catalog_icon.moveRight(right);
+	calculateBoundingRect();
+}
+
+bool TableObjectView::inlineCatalogContentAt(const QPointF &scene_position) const
+{
+	const auto point = mapFromScene(scene_position);
+	return !inline_catalog_icon.isEmpty() &&
+			(inline_catalog_icon.adjusted(-2, -2, 2, 2).contains(point) ||
+			 lables[0]->boundingRect().translated(lables[0]->pos()).contains(point));
+}
+
 void TableObjectView::calculateBoundingRect()
 {
 	double width = 0, height = 0, curr_w = 0, py = 0;
@@ -530,7 +563,11 @@ void TableObjectView::calculateBoundingRect()
 			width = label->pos().x() + label->boundingRect().width();
 	}
 
+	width = std::max(width, inline_catalog_icon.right());
+	prepareGeometryChange();
 	bounding_rect = QRectF(QPointF(0,0), QSizeF(width + (4 * HorizSpacing), height + (VertSpacing * 0.80)));
+	if(!inline_catalog_icon.isEmpty())
+		inline_catalog_icon.moveCenter(QPointF(inline_catalog_icon.center().x(), bounding_rect.center().y()));
 
 	//Adjusting the Y position of the objects in order to center them on the new bouding rect
 	descriptor->setPos(descriptor->pos().x(),
@@ -682,6 +719,24 @@ void TableObjectView::paint(QPainter *painter, const QStyleOptionGraphicsItem *o
 		painter->save();
 		painter->translate(label->pos());
 		label->paint(painter, option, widget);
+		painter->restore();
+	}
+
+	if(!inline_catalog_icon.isEmpty())
+	{
+		painter->save();
+		painter->setPen(QPen(lables[0]->brush().color(), 1));
+		painter->setBrush(Qt::NoBrush);
+		const auto icon = inline_catalog_icon.adjusted(1, 1, -1, -1);
+		if(!inline_catalog_enum)
+			painter->drawRect(icon);
+		for(int line = 1; line <= 3; ++line)
+		{
+			const double y = icon.top() + line * icon.height() / 4;
+			if(inline_catalog_enum)
+				painter->drawPoint(QPointF(icon.left(), y));
+			painter->drawLine(QPointF(icon.left() + icon.width() * 0.3, y), QPointF(icon.right() - 1, y));
+		}
 		painter->restore();
 	}
 

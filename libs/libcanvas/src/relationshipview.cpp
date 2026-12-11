@@ -349,7 +349,28 @@ std::vector<QPointF> RelationshipView::getDiagramRoute() const
 
 BaseTableView *RelationshipView::getDiagramTable(BaseRelationship::TableId table_idx) const
 {
-	return table_idx == BaseRelationship::DstTable && mdm_display_target ? mdm_display_target.data() : tables[table_idx];
+	auto *table = table_idx == BaseRelationship::DstTable && mdm_display_target ? mdm_display_target.data() : tables[table_idx];
+	if(auto *catalog = dynamic_cast<TableView *>(table); catalog && catalog->catalogParent())
+		return catalog->catalogParent();
+	return table;
+}
+
+bool RelationshipView::hasFoldedDiagramEnd() const
+{
+	for(auto *table : tables)
+		if(auto *catalog = dynamic_cast<TableView *>(table); catalog && catalog->catalogParent())
+			return true;
+	return false;
+}
+
+void RelationshipView::setCatalogLinkHidden(bool hidden)
+{
+	if(catalog_link_hidden == hidden)
+		return;
+	catalog_link_hidden = hidden;
+	auto *objects = dynamic_cast<ObjectsScene *>(scene());
+	setVisible(!hidden && objects && objects->isLayersActive(getLayers()) &&
+			   (!getUnderlyingObject()->isFadedOut() || opacity() > 0));
 }
 
 static double minimumMdmAnchorOffset(double side_length)
@@ -429,6 +450,8 @@ bool RelationshipView::isTableVisible(BaseRelationship::TableId table_idx)
 
 QVariant RelationshipView::itemChange(GraphicsItemChange change, const QVariant &value)
 {
+	if(change == ItemVisibleChange && value.toBool() && catalog_link_hidden)
+		return false;
 	if(change==ItemPositionChange)
 	{
 		this->setFlag(QGraphicsItem::ItemIsMovable, false);
@@ -560,6 +583,8 @@ void RelationshipView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 	//Marks the flag ItemIsMovable in order to permit the relationship to be selected
 	this->setFlag(QGraphicsItem::ItemIsMovable);
 	BaseObjectView::mousePressEvent(event);
+	if(hasFoldedDiagramEnd())
+		return;
 	this->setFlag(QGraphicsItem::ItemIsMovable, false);
 
 	if(mdmRoleLabelAt(event->scenePos()))
@@ -1006,7 +1031,7 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 
 	const auto &points = geometry.points;
 	const auto boundary = [&](BaseRelationship::TableId end) -> std::optional<QTransform> {
-		auto *table = end == BaseRelationship::DstTable && mdm_display_target ? mdm_display_target.data() : tables[end];
+		auto *table = getDiagramTable(end);
 		const QRectF box = table->mapRectToItem(this, table->boundingRect());
 		const QLineF edges[] = {{box.topLeft(), box.topRight()}, {box.topRight(), box.bottomRight()},
 								{box.bottomRight(), box.bottomLeft()}, {box.bottomLeft(), box.topLeft()}};
@@ -1169,16 +1194,20 @@ RelationshipView::LineGeometry RelationshipView::computeLineGeometry()
 	BaseRelationship *base_rel = this->getUnderlyingObject();
 	BaseRelationship::RelType rel_type = base_rel->getRelationshipType();
 	LineGeometry geom;
-	QScopedValueRollback<BaseTableView *> destination(tables[1], mdm_display_target ? mdm_display_target.data() : tables[1]);
+	const bool folded = hasFoldedDiagramEnd();
+	auto *diagram_source = getDiagramTable(BaseRelationship::SrcTable);
+	auto *diagram_target = getDiagramTable(BaseRelationship::DstTable);
+	QScopedValueRollback<BaseTableView *> source(tables[0], diagram_source);
+	QScopedValueRollback<BaseTableView *> destination(tables[1], diagram_target);
 
 	end_zones.clear();
 
 	const auto &anchors = base_rel->getDiagramLayout().anchors;
 	const bool manual = anchors[0].side != DiagramSide::Automatic || anchors[1].side != DiagramSide::Automatic;
-	if(mdm_route_active)
+	if(mdm_route_active || folded)
 	{
 		const auto stubs = mdmRouteClearance(false);
-		const auto route = routeMdmLink(tables[0], tables[1], base_rel->getDiagramLayout(), stubs, {}, {}, {}, base_rel);
+		const auto route = routeMdmLink(tables[0], tables[1], folded ? DiagramLayout{} : base_rel->getDiagramLayout(), stubs, {}, {}, {}, base_rel);
 		geom.points = route.points;
 		for(auto &point : geom.points)
 			point = mapFromScene(point);
@@ -1191,7 +1220,8 @@ RelationshipView::LineGeometry RelationshipView::computeLineGeometry()
 		direct_route = base_route = geom.points;
 		route_stubs[0] = geom.end_lens[0] = stubs[0] - mdmCornerRadius();
 		route_stubs[1] = 0;
-		geom.points = applySegmentShifts(geom.points, route_stubs, nullptr, &route_seg_keys);
+		if(!folded)
+			geom.points = applySegmentShifts(geom.points, route_stubs, nullptr, &route_seg_keys);
 	}
 	else if(base_rel->isSelfRelationship() && !mdm_display_target && !manual)
 	{

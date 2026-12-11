@@ -94,7 +94,7 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 
 bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,
 					   BaseObject *initial_schema, const QPointF &position, int scene_index,
-					   std::optional<DragOrigin> origin)
+					   std::optional<DragOrigin> origin, Table *translation_target)
 {
 	const bool standalone = !origin;
 	Table *start = origin ? origin->table : nullptr;
@@ -111,7 +111,9 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_module_form"));
-	if(outside_path_selected)
+	if(translation_target)
+		form.setWindowTitle(tr("New language extension"));
+	else if(outside_path_selected)
 		form.setWindowTitle(tr("New module through Ownership outside path"));
 	else
 		form.setWindowTitle(kind ? tr("New module through %1").arg(kinds.at(static_cast<int>(*kind))) : tr("New module"));
@@ -142,10 +144,11 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	{
 		const int index = static_cast<int>(item.kind);
 		auto *button = new QRadioButton(item.label, &purpose_buttons);
-		button->setEnabled(item.enabled);
+		const bool enabled = item.enabled && (!translation_target || item.kind == TableKind::Translation);
+		button->setEnabled(enabled);
 		purpose.addButton(button, index);
 		purpose_layout.addWidget(button, index / 3, index % 3);
-		if(item.enabled && purpose.checkedId() < 0)
+		if(enabled && purpose.checkedId() < 0)
 			button->setChecked(true);
 	}
 	const auto table_kind = [&]() { return static_cast<TableKind>(purpose.checkedId()); };
@@ -209,10 +212,11 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		{
 			auto *table = static_cast<Table *>(object);
 			const auto module = describe(table);
-			if(module && !isNamespace(table) && table->getSchema() == selected_schema() && (standalone || start == table))
+			if(module && canTranslate(table) && !table->isProtected() && table->getSchema() == selected_schema() &&
+					(translation_target ? table == translation_target : standalone || start == table))
 				translated_table.addItem(QStringLiteral("%1 [%2]").arg(table->getName(), module->mnemonic), table->getSignature());
 		}
-		translated_table.setCurrentIndex(standalone ? translated_table.findData(previous) : 0);
+		translated_table.setCurrentIndex(standalone && !translation_target ? translated_table.findData(previous) : 0);
 	};
 	const auto translation_owner = [&]() { return model->getTable(translated_table.currentData().toString()); };
 	populate_translation_owners();
@@ -292,13 +296,14 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		preview.setText(tr("Table %1 · PK %2").arg(table_name(), path + mnemonic.text() + '_'));
 	};
 
-	if(standalone)
+	if(standalone && !translation_target)
 		layout.addRow(tr("Schema"), &schema_choice);
-	else
+	else if(!translation_target)
 		layout.addRow(tr("Starting module"), &source_label);
 	layout.addRow(tr("Module name"), &name);
 	layout.addRow(tr("Local mnemonic"), &mnemonic);
 	layout.addRow(tr("Table type"), &purpose_buttons);
+	layout.setRowVisible(&purpose_buttons, !translation_target);
 	layout.addRow(tr("Table to translate"), &translated_table);
 	if(ownership)
 		layout.addRow(&outside_path);
@@ -333,7 +338,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		layout.setRowVisible(&mnemonic, !translation);
 		layout.setRowVisible(&path_label, !translation);
 		layout.setRowVisible(&translated_table, translation);
-		translated_table.setEnabled(standalone);
+		translated_table.setEnabled(standalone && !translation_target);
 		layout.setRowVisible(&translated_columns, translation);
 		if(ownership)
 			layout.setRowVisible(&outside_path, !translation);
