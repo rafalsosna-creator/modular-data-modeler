@@ -6605,6 +6605,7 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	add_column(dictionary, "createdDati", "timestamptz", true);
 	add_column(enumeration, "label", "varchar(60)", true);
 	add_column(owner, "title", "varchar(60)", true);
+	add_column(owner, "summary", "text");
 	auto *descriptive = add_link(owner, dictionary, "current", true);
 	auto *enum_link = add_link(owner, enumeration, {}, false);
 	auto *reference = add_link(consumer, dictionary, "external", false);
@@ -6633,19 +6634,23 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 			}
 		return nullptr;
 	};
-	const auto click_control = [viewport](TableView *table, const auto &hit) {
+	const auto find_control = [viewport](TableView *table, const auto &hit) -> std::optional<QPoint> {
 		const auto bounds = table->sceneBoundingRect();
 		for(double y = bounds.top() + 3; y < bounds.bottom() - 3; y += 2)
 			for(double x = bounds.left() + 3; x < bounds.right() - 3; x += 2)
 			{
 				const auto point = viewport->mapFromScene(QPointF(x, y));
 				if(viewport->viewport()->rect().contains(point) && hit(viewport->mapToScene(point)))
-				{
-					QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, point);
-					return true;
-				}
+					return point;
 			}
-		return false;
+		return {};
+	};
+	const auto click_control = [&](TableView *table, const auto &hit) {
+		const auto point = find_control(table, hit);
+		if(!point)
+			return false;
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *point);
+		return true;
 	};
 	const auto click_fold = [&](TableView *table) {
 		return click_control(table, [table](const QPointF &point) { return table->catalogControlAt(point).catalog == table; });
@@ -6653,11 +6658,50 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	const auto click_translation = [&]() {
 		return click_control(owner_view, [owner_view](const QPointF &point) { return owner_view->translationControlAt(point); });
 	};
+	const auto choose_translations = [&](const auto &click, const QStringList &before, const QStringList &after, bool remove = false) {
+		bool applied = false;
+		QStringList checked;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			auto *fields = form->findChild<QListWidget *>("mdm_translated_columns");
+			if(!fields)
+			{
+				form->reject();
+				return;
+			}
+			for(int i = 0; i < fields->count(); ++i)
+			{
+				auto *item = fields->item(i);
+				const auto name = item->data(Qt::UserRole).toString();
+				if(item->checkState() == Qt::Checked)
+					checked << name;
+				item->setCheckState(after.contains(name) ? Qt::Checked : Qt::Unchecked);
+			}
+			auto *button = remove ? form->findChild<QPushButton *>("mdm_remove_language_extension") :
+								   form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+			if(button)
+				button->click();
+			applied = form->result() == QDialog::Accepted;
+			if(!applied)
+				form->reject();
+		});
+		const bool clicked = click();
+		return clicked && applied && checked == before;
+	};
 
 	QVERIFY(dictionary_view->isVisible());
 	QVERIFY(!find_row(dictionary_view, "name"));
 	QVERIFY(!find_row(dictionary_view, "createdDati"));
 	QVERIFY(find_row(enum_view, "label"));
+	const auto header_catalog = find_control(dictionary_view, [&](const QPointF &point) {
+		return dictionary_view->catalogControlAt(point).catalog == dictionary_view;
+	});
+	const auto header_translation = find_control(dictionary_view, [&](const QPointF &point) {
+		return dictionary_view->translationControlAt(point);
+	});
+	QVERIFY(header_catalog && header_translation && header_catalog->x() < header_translation->x());
 	auto *extra = add_column(enumeration, "customValue", "integer");
 	scene->refreshModuleMemberships();
 	QVERIFY(!enum_view->isCatalogFoldable());
@@ -6673,7 +6717,7 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	QVERIFY(reference_view->isVisible());
 	QCOMPARE(reference_view->getDiagramTable(BaseRelationship::DstTable), owner_view);
 	QCOMPARE(reference->getTable(BaseRelationship::DstTable), dictionary);
-	auto *row = find_row(owner_view, "doc_status_d.current");
+	auto *row = find_row(owner_view, "status.current");
 	QVERIFY(row && row->isInlineCatalogRow());
 	QVERIFY(dynamic_cast<QGraphicsEllipseItem *>(row->getChildObject(TableObjectView::ObjDescriptor)));
 	QVERIFY(click_control(owner_view, [=](const QPointF &point) { return owner_view->catalogControlAt(point).relationship == descriptive; }));
@@ -6682,30 +6726,22 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	QVERIFY(Mdm::describeLink(descriptive)->mandatory);
 	QVERIFY(click_fold(enum_view));
 	QVERIFY(!enum_view->isVisible());
-	QVERIFY(find_row(owner_view, "doc_format_e"));
+	QVERIFY(find_row(owner_view, "format"));
 
-	bool found_translation = false;
-	QTimer::singleShot(0, &widget, [&]() {
-		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-		if(!form || form->objectName() != "mdm_module_form")
-		{
-			if(form)
-				form->reject();
-			return;
-		}
-		auto *fields = form->findChild<QListWidget *>("mdm_translated_columns");
-		for(int i = 0; fields && i < fields->count(); ++i)
-			if(fields->item(i)->data(Qt::UserRole).toString() == "title")
-			{
-				fields->item(i)->setCheckState(Qt::Checked);
-				found_translation = true;
-			}
-		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
-		if(form->result() != QDialog::Accepted)
-			form->reject();
-	});
-	QVERIFY(click_translation());
-	QVERIFY(found_translation);
+	const auto folded_translation = [&]() {
+		return click_control(owner_view, [&](const QPointF &point) {
+			const auto hit = owner_view->catalogControlAt(point);
+			return hit.catalog == dictionary_view && hit.translation;
+		});
+	};
+	QVERIFY(choose_translations(folded_translation, {}, {"name"}));
+	QVERIFY(!dictionary_view->isVisible());
+	QVERIFY(Mdm::languageExtensionOf(dictionary)->getColumn("name"));
+	QVERIFY(choose_translations(folded_translation, {"name"}, {"description"}));
+	QVERIFY(!Mdm::languageExtensionOf(dictionary)->getColumn("name"));
+	QVERIFY(Mdm::languageExtensionOf(dictionary)->getColumn("description"));
+
+	QVERIFY(choose_translations(click_translation, {}, {"title"}));
 	auto *extension = Mdm::languageExtensionOf(owner);
 	QVERIFY(extension && extension->getColumn("title") && extension->getColumn("title")->isNotNull());
 	auto *extension_view = static_cast<TableView *>(extension->getOverlyingObject());
@@ -6717,6 +6753,14 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	QVERIFY(!Mdm::languageExtensionOf(owner));
 	operations->redoOperation();
 	QVERIFY(Mdm::languageExtensionOf(owner));
+	QVERIFY(choose_translations(click_translation, {"title"}, {"summary"}));
+	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
+	QVERIFY(!extension->getColumn("title"));
+	QVERIFY(extension->getColumn("summary") && !extension->getColumn("summary")->isNotNull());
+	operations->undoOperation();
+	QVERIFY(extension->getColumn("title") && !extension->getColumn("summary"));
+	operations->redoOperation();
+	QVERIFY(extension->getColumn("summary") && !extension->getColumn("title"));
 
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
@@ -6734,26 +6778,29 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	QVERIFY(!static_cast<TableView *>(saved_extension->getOverlyingObject())->isVisible());
 	QVERIFY(saved_catalog->getDiagramLayout().catalog_folded);
 
-	bool unexpected_removal_dialog = false;
-	QTimer::singleShot(0, &widget, [&]() {
-		if(auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
-		{
-			unexpected_removal_dialog = true;
-			dialog->reject();
-		}
-	});
-	QVERIFY(click_translation());
-	QVERIFY(!unexpected_removal_dialog);
+	QVERIFY(choose_translations(click_translation, {"summary"}, {}, true));
 	QVERIFY(!Mdm::languageExtensionOf(owner));
 	operations->undoOperation();
 	QVERIFY(Mdm::languageExtensionOf(owner));
-	QVERIFY(click_control(owner_view, [=](const QPointF &point) { return owner_view->catalogControlAt(point).catalog == dictionary_view; }));
+	DiagramLayout manual_route;
+	manual_route.anchors = {DiagramAnchor{DiagramSide::Top, 0.3}, DiagramAnchor{DiagramSide::Bottom, 0.6}};
+	descriptive->setDiagramLayout(manual_route);
+	QVERIFY(click_control(owner_view, [=](const QPointF &point) {
+		const auto hit = owner_view->catalogControlAt(point);
+		return hit.catalog == dictionary_view && !hit.translation;
+	}));
 	QVERIFY(dictionary_view->isVisible());
 	QVERIFY(descriptive_view->isVisible());
 	QVERIFY(dictionary_view->sceneBoundingRect().left() > owner_view->sceneBoundingRect().right());
+	QVERIFY(descriptive->getDiagramLayout().isEmpty());
+	const auto route = descriptive_view->getDiagramRoute();
+	QVERIFY(route.size() >= 2);
+	QCOMPARE(route.front().x(), owner_view->sceneBoundingRect().right());
+	QCOMPARE(route.back().x(), dictionary_view->sceneBoundingRect().left());
 	operations->undoOperation();
 	QTRY_VERIFY(!dictionary_view->isVisible());
 	QVERIFY(dictionary->getDiagramLayout().catalog_folded);
+	QVERIFY(descriptive->getDiagramLayout().anchors == manual_route.anchors);
 }
 
 void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()

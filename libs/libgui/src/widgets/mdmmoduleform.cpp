@@ -16,8 +16,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QPointer>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QScopeGuard>
 #include <QSignalBlocker>
 #include <memory>
 #include <stdexcept>
@@ -108,11 +111,13 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	const auto starting_module = describe(start);
 	const auto source_signature = start ? start->getSignature() : QString();
 	const QStringList kinds {tr("Module membership"), tr("Ownership"), tr("Descriptive"), tr("Reference")};
+	const QPointer<Table> extension = languageExtensionOf(translation_target);
+	bool changed = false;
 
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_module_form"));
 	if(translation_target)
-		form.setWindowTitle(tr("New language extension"));
+		form.setWindowTitle(extension ? tr("Edit language extension") : tr("New language extension"));
 	else if(outside_path_selected)
 		form.setWindowTitle(tr("New module through Ownership outside path"));
 	else
@@ -255,11 +260,21 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				auto *entry = new QListWidgetItem(QStringLiteral("%1 (%2%3)").arg(column->getName(), type,
 																 column->isNotNull() ? QStringLiteral(" NOT NULL") : QString()), &translated_columns);
 				entry->setData(Qt::UserRole, column->getName());
-				entry->setCheckState(Qt::Unchecked);
+				entry->setCheckState(extension && extension->getColumn(column->getName()) ? Qt::Checked : Qt::Unchecked);
 			}
 		}
 	};
 	populate_translated_columns();
+	const auto selected_translations = [&]() {
+		QStringList selected;
+		for(int row = 0; row < translated_columns.count(); ++row)
+		{
+			const auto *item = translated_columns.item(row);
+			if(item->checkState() == Qt::Checked)
+				selected << item->data(Qt::UserRole).toString();
+		}
+		return selected;
+	};
 
 	QLabel source_label(source_signature), path_label, preview, error;
 	for(auto *label : {&source_label, &path_label, &preview, &error})
@@ -326,6 +341,32 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	layout.addRow(&preview);
 	layout.addRow(&error);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	if(extension)
+	{
+		auto *remove = buttons.addButton(tr("Remove language extension"), QDialogButtonBox::DestructiveRole);
+		remove->setObjectName(QStringLiteral("mdm_remove_language_extension"));
+		QObject::connect(remove, &QPushButton::clicked, &form, [&]() {
+			try
+			{
+				require(!model->isProtected() && extension && !extension->isProtected() &&
+							!extension->getSchema()->isProtected(), tr("The language extension is unavailable or protected."));
+				const int index = model->getObjectIndex(extension);
+				require(index >= 0, tr("The language extension is no longer available."));
+				model->removeTable(extension, index);
+				operations->registerObject(extension, Operation::ObjRemoved, index);
+				changed = true;
+				form.accept();
+			}
+			catch(const std::runtime_error &failure)
+			{
+				error.setText(QString::fromUtf8(failure.what()));
+			}
+			catch(Exception &failure)
+			{
+				error.setText(failure.getErrorMessage());
+			}
+		});
+	}
 	layout.addRow(&buttons);
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, update_preview);
@@ -416,6 +457,31 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			const auto translated_module = describe(translated_owner);
 			require(!translation || (translated_module && !isNamespace(translated_owner) && translated_owner->getSchema() == schema),
 					tr("Choose a data-bearing module to translate."));
+			const auto selected_columns = translation ? selected_translations() : QStringList();
+			if(extension)
+			{
+				require(extension == languageExtensionOf(translated_owner) && !extension->isProtected(),
+						tr("The language extension is unavailable or protected."));
+				std::vector<std::pair<OptionalColumnGroup, bool>> changes;
+				for(auto &group : optionalColumnGroups(TableKind::Translation, translated_owner))
+				{
+					const auto &name = group.names.front();
+					const bool selected = selected_columns.contains(name);
+					if(selected != bool(extension->getColumn(name)))
+						changes.emplace_back(std::move(group), selected);
+				}
+				if(!changes.empty())
+				{
+					operations->startOperationChain();
+					const auto finish = qScopeGuard([&]() { operations->finishOperationChain(); });
+					const auto result = updateOptionalColumns(model, operations, extension, TableKind::Translation, changes);
+					require(result.isEmpty(), result);
+					extension->setModified(true);
+					changed = true;
+				}
+				form.accept();
+				return;
+			}
 			static const QRegularExpression name_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
 			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
 			require(translation || name_pattern.match(name.text().trimmed()).hasMatch(), tr("Enter a module name beginning with a letter."));
@@ -482,13 +548,6 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			key.release();
 			table->addConstraint(primary.get());
 			primary.release();
-			QStringList selected_columns;
-			for(int row = 0; translation && row < translated_columns.count(); ++row)
-			{
-				const auto *item = translated_columns.item(row);
-				if(item->checkState() == Qt::Checked)
-					selected_columns << item->data(Qt::UserRole).toString();
-			}
 			const ColumnOptions options {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
 											ordinal.isChecked(), active_flag.isChecked(), code.isChecked(),
 											selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
@@ -543,6 +602,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			}
 			addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
 							 std::move(fk_index), std::move(new_root));
+			changed = true;
 			form.accept();
 		}
 		catch(const std::runtime_error &failure)
@@ -554,6 +614,9 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			error.setText(failure.getErrorMessage());
 		}
 	});
-	name.setFocus();
-	return form.exec() == QDialog::Accepted;
+	if(translation_target)
+		translated_columns.setFocus();
+	else
+		name.setFocus();
+	return form.exec() == QDialog::Accepted && changed;
 }

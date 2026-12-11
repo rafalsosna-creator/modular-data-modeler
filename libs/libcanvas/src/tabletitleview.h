@@ -43,6 +43,7 @@ class __libcanvas TableTitleView: public BaseObjectView {
 		*schema_name;
 		QRectF fold_control;
 		QRectF translation_control;
+		bool catalog_enum = false;
 		bool translation_present = false;
 
 		void configureObject(void) override {}

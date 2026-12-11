@@ -43,7 +43,7 @@ class __libcanvas TableView: public BaseTableView {
 			QPointer<TableView> catalog;
 			QPointer<BaseRelationship> relationship;
 			QString column, label;
-			bool mandatory, enumeration;
+			bool mandatory, enumeration, translated;
 
 			bool operator==(const InlineCatalog &other) const;
 		};
@@ -52,6 +52,7 @@ class __libcanvas TableView: public BaseTableView {
 		{
 			TableView *catalog = nullptr;
 			BaseRelationship *relationship = nullptr;
+			bool translation = false;
 		};
 
 	private:

@@ -324,7 +324,7 @@ class __libgui ModelWidget: public QWidget {
 		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		void toggleDiagramRelationshipOptionality(BaseRelationship *relationship);
 		void toggleDiagramCatalog(TableView *view);
-		void toggleDiagramTranslation(Table *table);
+		void editDiagramTranslation(Table *table);
 		bool beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position);
 		bool resetDiagramRoute(const QPointF &position, RelationshipView *known = nullptr);
 		struct MdmTableRouteEdit

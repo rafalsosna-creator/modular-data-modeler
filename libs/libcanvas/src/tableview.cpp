@@ -46,7 +46,7 @@ QVariant TableView::itemChange(GraphicsItemChange change, const QVariant &value)
 bool TableView::InlineCatalog::operator==(const InlineCatalog &other) const
 {
 	return catalog == other.catalog && relationship == other.relationship && column == other.column &&
-			label == other.label && mandatory == other.mandatory && enumeration == other.enumeration;
+			label == other.label && mandatory == other.mandatory && enumeration == other.enumeration && translated == other.translated;
 }
 
 void TableView::setCatalogPresentation(bool foldable, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas)
@@ -84,12 +84,13 @@ TableView::CatalogControl TableView::catalogControlAt(const QPointF &scene_posit
 			continue;
 		const auto *descriptor = row->getChildObject(TableObjectView::ObjDescriptor);
 		const bool marker_hit = descriptor->boundingRect().translated(descriptor->pos()).contains(row->mapFromScene(scene_position));
-		if(!marker_hit && !row->inlineCatalogContentAt(scene_position))
+		const bool translation_hit = row->inlineTranslationControlAt(scene_position);
+		if(!marker_hit && !translation_hit && !row->inlineCatalogContentAt(scene_position))
 			continue;
 		const auto column = row->getUnderlyingObject()->getName();
 		for(const auto &catalog : inline_catalogs)
 			if(catalog.column == column && catalog.catalog && catalog.relationship)
-				return marker_hit ? CatalogControl{nullptr, catalog.relationship} : CatalogControl{catalog.catalog, nullptr};
+				return marker_hit ? CatalogControl{nullptr, catalog.relationship} : CatalogControl{catalog.catalog, nullptr, translation_hit};
 	}
 	return {};
 }
@@ -278,7 +279,8 @@ void TableView::configureObject()
 
 			//Configures the item and set its position
 			const auto *catalog = inline_columns.value(tab_obj);
-			col_item->setInlineCatalogLabel(catalog ? catalog->label : QString(), catalog && catalog->enumeration);
+			col_item->setInlineCatalogLabel(catalog ? catalog->label : QString(), catalog && catalog->enumeration,
+										  catalog && catalog->translated);
 			col_item->configureObject();
 			col_item->moveBy(HorizSpacing, (i * col_item->boundingRect().height()) + VertSpacing);
 
@@ -366,7 +368,7 @@ void TableView::configureObject()
 			subitems.pop_front();
 			col_item->setChildObjectXPos(TableObjectView::ConstrAliasLabel,
 																	 width - col_item->getChildObject(TableObjectView::ConstrAliasLabel)->boundingRect().width() - (2 * HorizSpacing) - 1);
-			col_item->alignInlineCatalogIcon(width - 5 * HorizSpacing);
+			col_item->alignInlineCatalogIcons(width - 5 * HorizSpacing);
 
 			//Generating the connection points of the columns
 			if(obj_idx==0)

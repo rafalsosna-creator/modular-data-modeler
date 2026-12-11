@@ -27,6 +27,7 @@
 #include "constraint.h"
 #include "policy.h"
 #include "physicaltable.h"
+#include "mdmdiagramglyphs.h"
 #include "utilsns.h"
 
 bool TableObjectView::hide_sch_name_usr_type {false};
@@ -452,10 +453,11 @@ void TableObjectView::configureObject()
 		lables[2]->setText({});
 		inline_catalog_icon = QRectF(lables[0]->pos().x() + lables[0]->boundingRect().width() + 2 * HorizSpacing,
 									 0, descriptor->boundingRect().width(), descriptor->boundingRect().height());
+		inline_translation_icon = inline_catalog_icon.translated(inline_catalog_icon.width() + 2 * HorizSpacing, 0);
 		tooltip = tr("%1\nCtrl-click to show the catalog as a separate module.").arg(inline_catalog_label);
 	}
 	else
-		inline_catalog_icon = {};
+		inline_catalog_icon = inline_translation_icon = {};
 	calculateBoundingRect();
 
 	tooltip += atribs_tip;
@@ -523,17 +525,19 @@ void TableObjectView::setChildObjectXPos(ChildObjectId obj_id, double px)
 	calculateBoundingRect();
 }
 
-void TableObjectView::setInlineCatalogLabel(const QString &label, bool enumeration)
+void TableObjectView::setInlineCatalogLabel(const QString &label, bool enumeration, bool translated)
 {
 	inline_catalog_label = label;
 	inline_catalog_enum = enumeration;
+	inline_catalog_translated = translated;
 }
 
-void TableObjectView::alignInlineCatalogIcon(double right)
+void TableObjectView::alignInlineCatalogIcons(double right)
 {
 	if(inline_catalog_icon.isEmpty())
 		return;
-	inline_catalog_icon.moveRight(right);
+	inline_translation_icon.moveRight(right);
+	inline_catalog_icon.moveRight(inline_translation_icon.left() - 2 * HorizSpacing);
 	calculateBoundingRect();
 }
 
@@ -543,6 +547,11 @@ bool TableObjectView::inlineCatalogContentAt(const QPointF &scene_position) cons
 	return !inline_catalog_icon.isEmpty() &&
 			(inline_catalog_icon.adjusted(-2, -2, 2, 2).contains(point) ||
 			 lables[0]->boundingRect().translated(lables[0]->pos()).contains(point));
+}
+
+bool TableObjectView::inlineTranslationControlAt(const QPointF &scene_position) const
+{
+	return !inline_translation_icon.isEmpty() && inline_translation_icon.contains(mapFromScene(scene_position));
 }
 
 void TableObjectView::calculateBoundingRect()
@@ -563,11 +572,14 @@ void TableObjectView::calculateBoundingRect()
 			width = label->pos().x() + label->boundingRect().width();
 	}
 
-	width = std::max(width, inline_catalog_icon.right());
+	width = std::max(width, inline_translation_icon.right());
 	prepareGeometryChange();
 	bounding_rect = QRectF(QPointF(0,0), QSizeF(width + (4 * HorizSpacing), height + (VertSpacing * 0.80)));
 	if(!inline_catalog_icon.isEmpty())
+	{
 		inline_catalog_icon.moveCenter(QPointF(inline_catalog_icon.center().x(), bounding_rect.center().y()));
+		inline_translation_icon.moveCenter(QPointF(inline_translation_icon.center().x(), bounding_rect.center().y()));
+	}
 
 	//Adjusting the Y position of the objects in order to center them on the new bouding rect
 	descriptor->setPos(descriptor->pos().x(),
@@ -724,20 +736,9 @@ void TableObjectView::paint(QPainter *painter, const QStyleOptionGraphicsItem *o
 
 	if(!inline_catalog_icon.isEmpty())
 	{
-		painter->save();
-		painter->setPen(QPen(lables[0]->brush().color(), 1));
-		painter->setBrush(Qt::NoBrush);
-		const auto icon = inline_catalog_icon.adjusted(1, 1, -1, -1);
-		if(!inline_catalog_enum)
-			painter->drawRect(icon);
-		for(int line = 1; line <= 3; ++line)
-		{
-			const double y = icon.top() + line * icon.height() / 4;
-			if(inline_catalog_enum)
-				painter->drawPoint(QPointF(icon.left(), y));
-			painter->drawLine(QPointF(icon.left() + icon.width() * 0.3, y), QPointF(icon.right() - 1, y));
-		}
-		painter->restore();
+		const auto ink = lables[0]->brush().color();
+		Mdm::paintCatalogGlyph(painter, inline_catalog_icon, ink, inline_catalog_enum);
+		Mdm::paintTranslationGlyph(painter, inline_translation_icon, ink, inline_catalog_translated);
 	}
 
 	if(fake_selection)

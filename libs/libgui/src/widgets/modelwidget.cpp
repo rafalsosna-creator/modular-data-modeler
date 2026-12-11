@@ -85,6 +85,27 @@
 
 namespace
 {
+bool hasManualDiagramRoute(BaseGraphicObject *object)
+{
+	const auto &layout = object->getDiagramLayout();
+	auto *relationship = dynamic_cast<BaseRelationship *>(object);
+	return layout.anchors != decltype(layout.anchors){} || !layout.route.empty() ||
+			(relationship && (!relationship->getPoints().empty() || !relationship->getSegmentShifts().empty()));
+}
+
+void clearManualDiagramRoute(BaseGraphicObject *object)
+{
+	auto layout = object->getDiagramLayout();
+	layout.anchors = {};
+	layout.route.clear();
+	object->setDiagramLayout(layout);
+	if(auto *relationship = dynamic_cast<BaseRelationship *>(object))
+	{
+		relationship->resetSegmentShifts();
+		relationship->setPoints({});
+	}
+}
+
 Qt::CursorShape resizeCursor(Qt::Edges edges)
 {
 	const bool horizontal = edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge);
@@ -1203,9 +1224,9 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 		{
 			if(!table->getUnderlyingObject()->isProtected() && table->translationControlAt(position))
 				return {table, ColumnField::Type};
-			const auto [catalog, relation] = table->catalogControlAt(position);
+			const auto [catalog, relation, translation] = table->catalogControlAt(position);
 			if(catalog && !catalog->getUnderlyingObject()->isProtected())
-				return {catalog, ColumnField::Name};
+				return {catalog, translation ? ColumnField::Type : ColumnField::Name};
 			if(relation && !relation->isProtected())
 				return {dynamic_cast<RelationshipView *>(relation->getOverlyingObject()), ColumnField::Optionality};
 		}
@@ -1256,12 +1277,26 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 	if(!view->isCatalogFoldable())
 		return;
 
+	op_list->startOperationChain();
 	op_list->registerObject(table, Operation::ObjMoved);
 	auto layout = table->getDiagramLayout();
 	layout.catalog_folded = !parent;
 	table->setDiagramLayout(layout);
 	if(parent)
 	{
+		for(auto *edge : scene->getRelationshipViews())
+		{
+			auto *relation = edge->getUnderlyingObject();
+			if(relation->getTable(BaseRelationship::SrcTable) != parent->getUnderlyingObject() ||
+					relation->getTable(BaseRelationship::DstTable) != table)
+				continue;
+			const auto link = Mdm::describeLink(relation);
+			if(link && link->kind == Mdm::Kind::Descriptive && hasManualDiagramRoute(relation))
+			{
+				op_list->registerObject(relation, Operation::ObjModified);
+				clearManualDiagramRoute(relation);
+			}
+		}
 		const auto bounds = parent->sceneBoundingRect();
 		const double step = ObjectsScene::getGridSize();
 		QPointF position(bounds.right() + 3 * step, bounds.top());
@@ -1283,32 +1318,24 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 			}
 		view->setLayoutPosition(position);
 	}
+	op_list->finishOperationChain();
 	table->setModified(true);
 	scene->refreshModuleMemberships();
 	setModified(true);
 	emit s_objectModified();
 }
 
-void ModelWidget::toggleDiagramTranslation(Table *table)
+void ModelWidget::editDiagramTranslation(Table *table)
 {
 	if(!Mdm::canTranslate(table) || table->isProtected() || table->getSchema()->isProtected())
 		return;
 	try
 	{
-		if(auto *extension = Mdm::languageExtensionOf(table))
-		{
-			if(extension->isProtected())
-			{
-				Messagebox::alert(tr("The language extension is protected."));
-				return;
-			}
-			const int index = db_model->getObjectIndex(extension);
-			db_model->removeTable(extension, index);
-			op_list->registerObject(extension, Operation::ObjRemoved, index);
-			emit s_objectRemoved();
-		}
-		else if(!Mdm::createModule(this, db_model, op_list, table->getSchema(), table->getPosition(), active_scene_idx, {}, table))
+		const bool had_extension = Mdm::languageExtensionOf(table);
+		if(!Mdm::createModule(this, db_model, op_list, table->getSchema(), table->getPosition(), active_scene_idx, {}, table))
 			return;
+		if(had_extension && !Mdm::languageExtensionOf(table))
+			emit s_objectRemoved();
 		scene->refreshModuleMemberships();
 		setModified(true);
 		emit s_objectModified();
@@ -1342,7 +1369,7 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
 		{
 			if(pressed.field == ColumnField::Type)
-				toggleDiagramTranslation(dynamic_cast<Table *>(table->getUnderlyingObject()));
+				editDiagramTranslation(dynamic_cast<Table *>(table->getUnderlyingObject()));
 			else
 				toggleDiagramCatalog(table);
 		}
@@ -1458,20 +1485,10 @@ bool ModelWidget::resetDiagramRoute(const QPointF &position, RelationshipView *k
 		link = diagramLinkEndAt(position, tolerance, false).first;
 	if(!link.object || link.object->isProtected())
 		return false;
-	auto layout = link.object->getDiagramLayout();
-	auto *relationship = dynamic_cast<BaseRelationship *>(link.object);
-	if(layout.anchors != decltype(layout.anchors){} || !layout.route.empty() ||
-			(relationship && (!relationship->getPoints().empty() || !relationship->getSegmentShifts().empty())))
+	if(hasManualDiagramRoute(link.object))
 	{
 		handleObjectModification(link.object);
-		layout.anchors = {};
-		layout.route.clear();
-		link.object->setDiagramLayout(layout);
-		if(relationship)
-		{
-			relationship->resetSegmentShifts();
-			relationship->setPoints({});
-		}
+		clearManualDiagramRoute(link.object);
 	}
 	if(link.relationship)
 		link.relationship->invalidateRoute();

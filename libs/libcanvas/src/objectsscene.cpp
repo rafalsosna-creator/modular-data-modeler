@@ -1110,8 +1110,10 @@ void ObjectsScene::updateFoldedCatalogs()
 			continue;
 		auto *column = relation->getReferenceForeignKey()->getColumn(0, Constraint::SourceCols);
 		const auto role = Mdm::describeLink(relation)->role;
-		const auto label = catalog->getName() + (role.isEmpty() ? QString() : '.' + role);
-		rows[parent].push_back({catalog_view, relation, column->getName(), label, column->isNotNull(), catalog->getName().endsWith("_e")});
+		const auto name = catalog->getName().mid(Mdm::describe(catalog)->path.size() + 1).chopped(2);
+		const auto label = name + (role.isEmpty() ? QString() : '.' + role);
+		rows[parent].push_back({catalog_view, relation, column->getName(), label, column->isNotNull(),
+								catalog->getName().endsWith("_e"), Mdm::languageExtensionOf(catalog) != nullptr});
 		folded.insert(catalog_view, parent);
 		hidden_links.insert(view);
 	}
