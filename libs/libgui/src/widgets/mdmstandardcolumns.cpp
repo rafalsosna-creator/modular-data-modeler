@@ -2,7 +2,9 @@
 #include "mdmstandardcolumns.h"
 #include "databasemodel.h"
 #include "index.h"
+#include "operationlist.h"
 #include <QCoreApplication>
+#include <QSet>
 #include <memory>
 #include <stdexcept>
 
@@ -14,7 +16,8 @@ QString tr(const char *text)
 	return QCoreApplication::translate("MdmModuleForm", text);
 }
 
-Column *addColumn(Table *table, const QString &name, PgSqlType type, bool not_null, BaseObject *collation = nullptr)
+Column *addColumn(Table *table, const QString &name, PgSqlType type, bool not_null, BaseObject *collation = nullptr,
+				  OperationList *operations = nullptr)
 {
 	auto column = std::make_unique<Column>();
 	column->setName(name);
@@ -23,13 +26,15 @@ Column *addColumn(Table *table, const QString &name, PgSqlType type, bool not_nu
 	if(collation)
 		column->setCollation(collation);
 	table->addColumn(column.get());
+	if(operations)
+		operations->registerObject(column.get(), Operation::ObjCreated, -1, table);
 	return column.release();
 }
 
 void addForeignKey(DatabaseModel *model, Table *table, const QString &name, Column *column, Table *target,
-				   Column *target_key, bool cascade)
+				   Column *target_key, bool cascade, OperationList *operations = nullptr)
 {
-	if(name == table->getName() || name == table->getPrimaryKey()->getName() ||
+	if(name == table->getName() || name == table->getPrimaryKey()->getName() || table->getConstraint(name) ||
 			Mdm::relationNameExists(model, table->getSchema(), name))
 		throw std::runtime_error(tr("The generated index name %1 is already in use in the schema.").arg(name).toUtf8().constData());
 
@@ -42,10 +47,14 @@ void addForeignKey(DatabaseModel *model, Table *table, const QString &name, Colu
 	if(cascade)
 		constraint->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
 	table->addConstraint(constraint.get());
+	if(operations)
+		operations->registerObject(constraint.get(), Operation::ObjCreated, -1, table);
 	constraint.release();
 
 	auto index = Mdm::makeForeignKeyIndex(name, column);
 	table->addIndex(index.get());
+	if(operations)
+		operations->registerObject(index.get(), Operation::ObjCreated, -1, table);
 	index.release();
 }
 
@@ -62,32 +71,55 @@ void addUnique(DatabaseModel *model, Table *table, const QString &name, std::ini
 	unique.release();
 }
 
-void addAuditColumns(DatabaseModel *model, Table *table, Mdm::TableKind kind, const QString &mnemonic, bool changes)
+Table *auditUserTable(DatabaseModel *model, Table *table, Mdm::TableKind kind, const QString &mnemonic)
 {
 	const QString identity = QStringLiteral("stdusr");
 	auto *user_table = mnemonic == identity && kind == Mdm::TableKind::Business ? table :
 					   Mdm::findModule(model, table->getSchema(), identity);
-	if(Mdm::isNamespace(user_table))
-		user_table = nullptr;
+	return Mdm::isNamespace(user_table) ? nullptr : user_table;
+}
+
+QString auditConstraintName(Mdm::TableKind kind, const QString &mnemonic, const QString &column)
+{
+	return kind == Mdm::TableKind::Translation ? Mdm::translationForeignKeyName(mnemonic, column) :
+												Mdm::foreignKeyConstraintName(mnemonic, column);
+}
+
+void addAuditPair(DatabaseModel *model, Table *table, Mdm::TableKind kind, const QString &mnemonic, const QString &role,
+				  bool mandatory, OperationList *operations = nullptr)
+{
+	auto *user_table = auditUserTable(model, table, kind, mnemonic);
 	auto *user_key = user_table ? user_table->getPrimaryKey()->getColumn(0, Constraint::SourceCols) : nullptr;
 	auto user_type = user_key ? user_key->getType() : PgSqlType(QStringLiteral("bigint"));
 	if(user_type.isSerialType())
 		user_type = user_type.getAliasType();
 
-	const auto add_pair = [&](const QString &role, bool mandatory) {
-		const auto actor = identity + '_' + role;
-		auto *column = addColumn(table, actor, user_type, mandatory);
-		addColumn(table, role + QStringLiteral("Dati"), PgSqlType::parseString(QStringLiteral("timestamp with time zone")), mandatory);
+	const auto actor = QStringLiteral("stdusr_") + role;
+	const auto timestamp = role + QStringLiteral("Dati");
+	if(!table->getColumn(actor))
+	{
+		auto *column = addColumn(table, actor, user_type, mandatory, nullptr, operations);
 		if(user_key)
-		{
-			const auto name = kind == Mdm::TableKind::Translation ? Mdm::translationForeignKeyName(mnemonic, actor) :
-							  Mdm::foreignKeyConstraintName(mnemonic, actor);
-			addForeignKey(model, table, name, column, user_table, user_key, false);
-		}
-	};
-	add_pair(QStringLiteral("created"), true);
-	if(changes)
-		add_pair(QStringLiteral("changed"), false);
+			addForeignKey(model, table, auditConstraintName(kind, mnemonic, actor), column, user_table, user_key, false, operations);
+	}
+	if(!table->getColumn(timestamp))
+		addColumn(table, timestamp, PgSqlType::parseString(QStringLiteral("timestamp with time zone")), mandatory, nullptr, operations);
+}
+
+void addColumnGroup(DatabaseModel *model, Table *table, Mdm::TableKind kind, const QString &mnemonic,
+					const Mdm::OptionalColumnGroup &group, OperationList *operations = nullptr)
+{
+	if(group.enabled == &Mdm::ColumnOptions::changes)
+		addAuditPair(model, table, kind, mnemonic, QStringLiteral("changed"), false, operations);
+	else if(const auto &name = group.names.front(); !table->getColumn(name))
+	{
+		auto *source = group.translated_from;
+		auto type = source ? source->getType() : group.type.isEmpty() ?
+					table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType() : PgSqlType::parseString(group.type);
+		if(!source && type.isSerialType())
+			type = type.getAliasType();
+		addColumn(table, name, type, source && source->isNotNull(), source ? source->getCollation() : nullptr, operations);
+	}
 }
 
 }
@@ -105,6 +137,158 @@ QString Mdm::primaryKeyType(TableKind kind)
 	if(kind == TableKind::Dictionary || kind == TableKind::Namespace)
 		return QStringLiteral("integer");
 	return QStringLiteral("bigint");
+}
+
+std::optional<Mdm::TableKind> Mdm::standardColumnKind(Table *table)
+{
+	if(translationOwner(table))
+		return TableKind::Translation;
+	if(!describe(table) || isNamespace(table))
+		return {};
+	const auto name = table->getName();
+	if(name == "stdDevice" || name == "std_device" || name == "stdusrSession" || name == "stdusr_session")
+		return {};
+	if(name.endsWith("_d"))
+		return TableKind::Dictionary;
+	if(name.endsWith("_e"))
+		return TableKind::Enum;
+	if(name.endsWith("_r"))
+		return TableKind::Register;
+	if(name.endsWith("_l"))
+		return {};
+	return TableKind::Business;
+}
+
+std::vector<Mdm::OptionalColumnGroup> Mdm::optionalColumnGroups(TableKind kind, Table *translation_owner)
+{
+	switch(kind)
+	{
+		case TableKind::Dictionary:
+			return {{{"description"}, "varchar", &ColumnOptions::description},
+					{{"ordinal"}, {}, &ColumnOptions::ordinal},
+					{{"activeFlag"}, "boolean", &ColumnOptions::active_flag}};
+		case TableKind::Enum:
+			return {{{"code"}, "varchar(30)", &ColumnOptions::code},
+					{{"description"}, "text", &ColumnOptions::description}};
+		case TableKind::Business:
+		case TableKind::Register:
+			return {{{"stdusr_changed", "changedDati"}, {}, &ColumnOptions::changes}};
+		case TableKind::Translation:
+		{
+			std::vector<OptionalColumnGroup> groups;
+			if(translation_owner)
+			{
+				for(auto *object : *translation_owner->getObjectList(ObjectType::Column))
+				{
+					auto *column = static_cast<Column *>(object);
+					if(isTranslatableColumn(translation_owner, column))
+						groups.push_back({{column->getName()}, {}, nullptr, column});
+				}
+			}
+			return groups;
+		}
+		case TableKind::Namespace:
+			return {};
+	}
+	return {};
+}
+
+QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operations, Table *table, TableKind kind,
+								  const std::vector<std::pair<OptionalColumnGroup, bool>> &changes, bool validate_only)
+{
+	if(changes.empty())
+		return {};
+	if(model->isProtected() || table->isProtected() || table->getSchema()->isProtected())
+		return tr("The module or schema is protected.");
+
+	auto *owner = kind == TableKind::Translation ? translationOwner(table) : nullptr;
+	const auto module = describe(owner ? owner : table);
+	if(!module || (kind == TableKind::Translation && !owner))
+		return tr("The module's standard columns cannot be determined.");
+	const auto mnemonic = module->fullMnemonic();
+	QSet<TableObject *> removed_keys, removed_indexes;
+	std::vector<Column *> removed_columns;
+	for(const auto &[group, enabled] : changes)
+	{
+		const bool audit = group.enabled == &ColumnOptions::changes;
+		if(enabled)
+		{
+			if(group.translated_from && (!owner || owner->getColumn(group.names.front()) != group.translated_from ||
+										!isTranslatableColumn(owner, group.translated_from)))
+				return tr("The selected column %1 is no longer available for translation.").arg(group.names.front());
+			if(audit && !table->getColumn(group.names.front()) && auditUserTable(model, table, kind, mnemonic))
+			{
+				const auto name = auditConstraintName(kind, mnemonic, group.names.front());
+				if(name.size() > BaseObject::ObjectNameMaxLength || table->getConstraint(name) ||
+						relationNameExists(model, table->getSchema(), name))
+					return tr("The generated index name %1 is invalid or already in use in the schema.").arg(name);
+			}
+			continue;
+		}
+
+		for(const auto &name : group.names)
+		{
+			auto *column = table->getColumn(name);
+			if(!column)
+				continue;
+			if(column->isProtected() || column->isAddedByRelationship() || table->isPartitionKeyRefColumn(column))
+				return tr("Column %1 is protected or used by a partition key.").arg(name);
+			if(audit && name == group.names.front())
+			{
+				auto *fk = table->getConstraint(auditConstraintName(kind, mnemonic, name));
+				auto *user = fk ? dynamic_cast<Table *>(fk->getReferencedTable()) : nullptr;
+				const auto identity = describe(user);
+				if(fk && fk->getConstraintType() == ConstraintType::ForeignKey && identity &&
+						identity->fullMnemonic() == "stdusr" && fk->getColumnCount(Constraint::SourceCols) == 1 &&
+						fk->getColumn(0, Constraint::SourceCols) == column)
+				{
+					removed_keys.insert(fk);
+					if(auto *index = foreignKeyIndex(table, fk))
+						removed_indexes.insert(index);
+				}
+			}
+			for(auto *reference : column->getReferences())
+			{
+				auto *related = dynamic_cast<TableObject *>(reference);
+				if(!related || (!removed_keys.contains(related) && !removed_indexes.contains(related)) ||
+						related->isProtected() || related->isAddedByRelationship())
+					return tr("Column %1 is used by %2. Remove that dependency first.").arg(name, reference->getName());
+			}
+			removed_columns.push_back(column);
+		}
+	}
+
+	if(validate_only)
+		return {};
+	const int initial_operation = operations->getCurrentIndex();
+	const auto remove = [&](auto *child) {
+		operations->registerObject(child, Operation::ObjRemoved, -1, table);
+		table->removeObject(child);
+	};
+	try
+	{
+		for(auto *index : removed_indexes)
+			remove(index);
+		for(auto *fk : removed_keys)
+			remove(fk);
+		for(auto *column : removed_columns)
+			remove(column);
+		for(const auto &[group, enabled] : changes)
+			if(enabled)
+				addColumnGroup(model, table, kind, mnemonic, group, operations);
+		return {};
+	}
+	catch(...)
+	{
+		operations->ignoreOperationChain(true);
+		while(operations->getCurrentIndex() > initial_operation)
+		{
+			operations->undoOperation();
+			operations->removeLastOperation();
+		}
+		operations->ignoreOperationChain(false);
+		throw;
+	}
 }
 
 std::unique_ptr<Index> Mdm::makeForeignKeyIndex(const QString &name, Column *column)
@@ -217,21 +401,19 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 	{
 		auto *name = addColumn(table, QStringLiteral("name"), PgSqlType::parseString(QStringLiteral("varchar(120)")), true);
 		addUnique(model, table, mnemonic + QStringLiteral("_name_u"), {name});
-		if(options.description)
-			addColumn(table, QStringLiteral("description"), PgSqlType(QStringLiteral("varchar")), false);
-		if(options.ordinal)
-			addColumn(table, QStringLiteral("ordinal"), table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType(), false);
-		if(options.active_flag)
-			addColumn(table, QStringLiteral("activeFlag"), PgSqlType(QStringLiteral("boolean")), false);
 	}
 	if(kind == TableKind::Enum)
 	{
 		addColumn(table, QStringLiteral("label"), PgSqlType::parseString(QStringLiteral("varchar(60)")), true);
-		if(options.code)
-			addColumn(table, QStringLiteral("code"), PgSqlType::parseString(QStringLiteral("varchar(30)")), false);
-		if(options.description)
-			addColumn(table, QStringLiteral("description"), PgSqlType(QStringLiteral("text")), false);
 	}
-	if(kind != TableKind::Enum)
-		addAuditColumns(model, table, kind, mnemonic, kind == TableKind::Dictionary || kind == TableKind::Translation || options.changes);
+	if(kind == TableKind::Business || kind == TableKind::Register)
+		addAuditPair(model, table, kind, mnemonic, QStringLiteral("created"), true);
+	for(const auto &group : optionalColumnGroups(kind))
+		if(options.*group.enabled)
+			addColumnGroup(model, table, kind, mnemonic, group);
+	if(kind == TableKind::Dictionary || kind == TableKind::Translation)
+	{
+		addAuditPair(model, table, kind, mnemonic, QStringLiteral("created"), true);
+		addAuditPair(model, table, kind, mnemonic, QStringLiteral("changed"), false);
+	}
 }

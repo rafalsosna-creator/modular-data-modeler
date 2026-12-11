@@ -220,11 +220,15 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	QLabel standard_columns;
 	standard_columns.setWordWrap(true);
 	standard_columns.setTextFormat(Qt::PlainText);
-	QCheckBox description(tr("description")), ordinal(tr("ordinal")), active_flag(tr("activeFlag")), code(tr("code"));
+	QCheckBox description(tr("description")), enum_description(tr("description")), ordinal(tr("ordinal")),
+		active_flag(tr("activeFlag")), code(tr("code"));
 	QCheckBox business_changes(tr("Last-change audit (stdusr_changed and changedDati)"));
 	QCheckBox register_changes(business_changes.text());
 	business_changes.setChecked(true);
+	description.setChecked(true);
+	ordinal.setChecked(true);
 	description.setObjectName(QStringLiteral("mdm_optional_description"));
+	enum_description.setObjectName(QStringLiteral("mdm_optional_enum_description"));
 	ordinal.setObjectName(QStringLiteral("mdm_optional_ordinal"));
 	active_flag.setObjectName(QStringLiteral("mdm_optional_active"));
 	code.setObjectName(QStringLiteral("mdm_optional_code"));
@@ -310,7 +314,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		layout.addRow(tr("Label"), &role);
 	}
 	layout.addRow(tr("Standard columns"), &standard_columns);
-	for(auto *option : {&description, &ordinal, &active_flag, &code, &business_changes, &register_changes})
+	for(auto *option : {&description, &enum_description, &ordinal, &active_flag, &code, &business_changes, &register_changes})
 		layout.addRow(option);
 	layout.addRow(tr("Text columns to translate"), &translated_columns);
 	layout.addRow(&preview);
@@ -339,7 +343,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			layout.setRowVisible(&mandatory, !translation);
 			layout.setRowVisible(&role, !translation);
 		}
-		layout.setRowVisible(&description, selected == TableKind::Dictionary || selected == TableKind::Enum);
+		layout.setRowVisible(&description, selected == TableKind::Dictionary);
+		layout.setRowVisible(&enum_description, selected == TableKind::Enum);
 		layout.setRowVisible(&ordinal, selected == TableKind::Dictionary);
 		layout.setRowVisible(&active_flag, selected == TableKind::Dictionary);
 		layout.setRowVisible(&code, selected == TableKind::Enum);
@@ -478,7 +483,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				if(item->checkState() == Qt::Checked)
 					selected_columns << item->data(Qt::UserRole).toString();
 			}
-			const ColumnOptions options {description.isChecked(), ordinal.isChecked(), active_flag.isChecked(), code.isChecked(),
+			const ColumnOptions options {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
+											ordinal.isChecked(), active_flag.isChecked(), code.isChecked(),
 											selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
 			addStandardColumns(model, table.get(), selected, full, options, translated_owner, selected_columns);
 

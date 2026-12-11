@@ -34,6 +34,8 @@
 #include "relationshipview.h"
 #include "guiutilsns.h"
 #include "pgsqlversions.h"
+#include <QGroupBox>
+#include <QScrollArea>
 
 TableWidget::TableWidget(QWidget *parent, ObjectType tab_type): BaseObjectWidget(parent, tab_type)
 {
@@ -261,9 +263,109 @@ void TableWidget::setAttributes(DatabaseModel *model, OperationList *op_list, Sc
 	}
 
 	__setAttributes(model, op_list, schema, table, pos_x, pos_y);
+	if(!new_object)
+		configureStandardColumns(table);
 	server_lbl->setVisible(false);
 	server_sel->setVisible(false);
 	attributes_tbw->removeTab(attributes_tbw->indexOf(ftab_options_tab)); // Removing the options tab
+}
+
+void TableWidget::configureStandardColumns(Table *table)
+{
+	standard_column_kind = Mdm::standardColumnKind(table);
+	if(!standard_column_kind)
+		return;
+
+	using Mdm::TableKind;
+	const auto kind = *standard_column_kind;
+	auto *translated = kind == TableKind::Translation ? Mdm::translationOwner(table) : nullptr;
+	standard_columns_tab = new QWidget(attributes_tbw);
+	standard_columns_tab->setObjectName(QStringLiteral("mdm_standard_columns_tab"));
+	auto *tab_layout = new QVBoxLayout(standard_columns_tab);
+	auto *scroll = new QScrollArea(standard_columns_tab);
+	scroll->setWidgetResizable(true);
+	scroll->setFrameShape(QFrame::NoFrame);
+	auto *content = new QWidget(scroll);
+	auto *layout = new QVBoxLayout(content);
+	scroll->setWidget(content);
+	tab_layout->addWidget(scroll);
+	standard_columns_error = new QLabel(standard_columns_tab);
+	standard_columns_error->setWordWrap(true);
+	standard_columns_error->setTextFormat(Qt::PlainText);
+	standard_columns_error->hide();
+	tab_layout->addWidget(standard_columns_error);
+
+	QStringList required;
+	if(kind == TableKind::Dictionary)
+		required << QStringLiteral("name");
+	if(kind == TableKind::Enum)
+		required << QStringLiteral("label");
+	if(translated)
+		required << Mdm::describe(translated)->fullMnemonic() + "__" << QStringLiteral("languageCode");
+	if(kind != TableKind::Enum)
+		required << QStringLiteral("stdusr_created") << QStringLiteral("createdDati");
+	if(kind == TableKind::Dictionary || translated)
+		required << QStringLiteral("stdusr_changed") << QStringLiteral("changedDati");
+
+	auto *required_group = new QGroupBox(tr("Required columns"), content);
+	auto *required_layout = new QVBoxLayout(required_group);
+	for(const auto &name : required)
+	{
+		auto *label = new QLabel(table->getColumn(name) ? name : tr("%1 (missing)").arg(name), required_group);
+		label->setTextFormat(Qt::PlainText);
+		required_layout->addWidget(label);
+	}
+	layout->addWidget(required_group);
+	if(translated)
+	{
+		auto *source = new QLabel(tr("Main table %1").arg(translated->getSignature()), content);
+		source->setTextFormat(Qt::PlainText);
+		layout->addWidget(source);
+	}
+	const auto groups = Mdm::optionalColumnGroups(kind, translated);
+	const auto column_state = [table](const Mdm::OptionalColumnGroup &group) {
+		const auto present = std::count_if(group.names.cbegin(), group.names.cend(), [&](const QString &name) {
+			return table->getColumn(name) != nullptr;
+		});
+		return present == group.names.size() ? Qt::Checked : present == 0 ? Qt::Unchecked : Qt::PartiallyChecked;
+	};
+	if(!groups.empty())
+	{
+		auto *options = new QGroupBox(translated ? tr("Text columns from the main table") : tr("Optional columns"), content);
+		auto *options_layout = new QVBoxLayout(options);
+		for(const auto &group : groups)
+		{
+			const auto state = column_state(group);
+			const auto title = group.enabled == &Mdm::ColumnOptions::changes ?
+								tr("Last-change audit (stdusr_changed and changedDati)") : group.names.front();
+			auto *checkbox = new QCheckBox(title, options);
+			checkbox->setObjectName("mdm_standard_" + group.names.front());
+			checkbox->setCheckState(state);
+			checkbox->setEnabled(!table->isProtected() && !model->isProtected() && !table->getSchema()->isProtected());
+			connect(checkbox, &QCheckBox::clicked, this, [checkbox]() {
+				if(checkbox->checkState() == Qt::PartiallyChecked)
+					checkbox->setChecked(true);
+				checkbox->setTristate(false);
+			});
+			options_layout->addWidget(checkbox);
+			standard_column_settings.push_back({group, checkbox, state});
+		}
+		layout->addWidget(options);
+	}
+	layout->addStretch();
+	attributes_tbw->addTab(standard_columns_tab, tr("Standard columns"));
+	connect(attributes_tbw, &QTabWidget::currentChanged, this, [this, column_state](int) {
+		if(attributes_tbw->currentWidget() != standard_columns_tab)
+			return;
+		for(auto &setting : standard_column_settings)
+		{
+			if(setting.checkbox->checkState() != setting.initial_state)
+				continue;
+			setting.initial_state = column_state(setting.group);
+			setting.checkbox->setCheckState(setting.initial_state);
+			setting.checkbox->setTristate(setting.initial_state == Qt::PartiallyChecked);
+		}
+	});
 }
 
 void TableWidget::setAttributes(DatabaseModel *model, OperationList *op_list, Schema *schema, ForeignTable *ftable, double pos_x, double pos_y)
@@ -956,6 +1058,25 @@ void TableWidget::applyConfiguration()
 		std::vector<PartitionKey> part_keys;
 		CustomTableWidget *col_tab = objects_tab_map[ObjectType::Column];
 		PartitioningType part_type;
+		std::vector<std::pair<Mdm::OptionalColumnGroup, bool>> standard_changes;
+		for(const auto &setting : standard_column_settings)
+			if(setting.checkbox->checkState() != setting.initial_state)
+				standard_changes.emplace_back(setting.group, setting.checkbox->isChecked());
+		const auto show_standard_error = [&](const QString &error) {
+			standard_columns_error->setText(error);
+			standard_columns_error->show();
+			attributes_tbw->setCurrentWidget(standard_columns_tab);
+		};
+		if(!standard_changes.empty())
+		{
+			const auto error = Mdm::updateOptionalColumns(model, op_list, static_cast<Table *>(this->object),
+														 *standard_column_kind, standard_changes, true);
+			if(!error.isEmpty())
+			{
+				show_standard_error(error);
+				return;
+			}
+		}
 
 		if(!this->new_object)
 			op_list->registerObject(this->object, Operation::ObjModified);
@@ -1060,6 +1181,16 @@ void TableWidget::applyConfiguration()
 			//Removing the primary key from the table when no column is checked as pk
 			op_list->registerObject(pk, Operation::ObjRemoved, -1, table);
 			table->removeObject(pk);
+		}
+
+		if(!standard_changes.empty())
+		{
+			const auto error = Mdm::updateOptionalColumns(model, op_list, aux_tab, *standard_column_kind, standard_changes);
+			if(!error.isEmpty())
+			{
+				show_standard_error(error);
+				return;
+			}
 		}
 
 		try

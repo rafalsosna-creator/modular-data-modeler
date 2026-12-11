@@ -32,6 +32,7 @@
 #include "ui_tablewidget.h"
 #include "widgets/customtablewidget.h"
 #include "elementstablewidget.h"
+#include "widgets/mdmstandardcolumns.h"
 
 class __libgui TableWidget: public BaseObjectWidget, public Ui::TableWidget {
 	Q_OBJECT
@@ -42,6 +43,18 @@ class __libgui TableWidget: public BaseObjectWidget, public Ui::TableWidget {
 		ElementsTableWidget *partition_keys_tab;
 
 		ObjectSelectorWidget *tag_sel, *server_sel;
+
+		QWidget *standard_columns_tab = nullptr;
+		QLabel *standard_columns_error = nullptr;
+		std::optional<Mdm::TableKind> standard_column_kind;
+		struct StandardColumnSetting
+		{
+			Mdm::OptionalColumnGroup group;
+			QCheckBox *checkbox;
+			Qt::CheckState initial_state;
+		};
+		std::vector<StandardColumnSetting> standard_column_settings;
+		void configureStandardColumns(Table *table);
 
 		//! \brief Stores the objects tables used to handle columns, constraints, indexes, rules and triggers
 		std::map<ObjectType, CustomTableWidget *> objects_tab_map;

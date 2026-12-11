@@ -6,6 +6,8 @@
 #include <QStringList>
 #include <memory>
 
+class OperationList;
+
 namespace Mdm
 {
 
@@ -19,6 +21,19 @@ struct ColumnOptions
 	bool code;
 	bool changes;
 };
+
+struct OptionalColumnGroup
+{
+	QStringList names;
+	QString type;
+	bool ColumnOptions::*enabled = nullptr;
+	Column *translated_from = nullptr;
+};
+
+std::optional<TableKind> standardColumnKind(Table *table);
+std::vector<OptionalColumnGroup> optionalColumnGroups(TableKind kind, Table *translation_owner = nullptr);
+QString updateOptionalColumns(DatabaseModel *model, OperationList *operations, Table *table, TableKind kind,
+							 const std::vector<std::pair<OptionalColumnGroup, bool>> &changes, bool validate_only = false);
 
 QString tableSuffix(TableKind kind);
 QString primaryKeyType(TableKind kind);

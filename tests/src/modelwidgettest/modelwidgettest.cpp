@@ -5197,7 +5197,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	const Scenario scenarios[] = {
 		{"customer", "cus", "", "customer", "cus_", "bigint", TableKind::Business, 5},
 		{"attribute", "atr", "cus", "cus_attribute_m", "cusatr_", "integer", TableKind::Namespace, 1},
-		{"status", "sts", "", "status_d", "sts_", "integer", TableKind::Dictionary, 6},
+		{"status", "sts", "", "status_d", "sts_", "integer", TableKind::Dictionary, 8},
 		{"rating", "rat", "", "rating_d", "rat_", "integer", TableKind::Dictionary, 9},
 		{"category", "cat", "", "category_e", "cat_", "smallint", TableKind::Enum, 3},
 		{"history", "his", "", "history_r", "his_", "bigint", TableKind::Register, 3},
@@ -5275,6 +5275,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(dictionary, "stdusr_changed", "bigint", false);
 	check_column(dictionary, "createdDati", "timestamp with time zone", true);
 	check_column(dictionary, "changedDati", "timestamp with time zone", false);
+	check_column(dictionary, "description", "varchar", false);
+	check_column(dictionary, "ordinal", "integer", false);
 	auto *rating = model->getTable("public.rating_d");
 	check_column(rating, "description", "varchar", false);
 	check_column(rating, "ordinal", "integer", false);
@@ -5290,7 +5292,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		if(column && column->getParentTable() == dictionary)
 			visible_columns.insert(column->getName());
 	}
-	QCOMPARE(visible_columns, QSet<QString>{QStringLiteral("name")});
+	const QSet<QString> dictionary_columns {"name", "description", "ordinal"};
+	QCOMPARE(visible_columns, dictionary_columns);
 	const auto add_column = [&](const QString &name, const QString &type) {
 		auto *column = new Column;
 		column->setName(name);
@@ -5306,7 +5309,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			return;
 		quick_form_found = true;
 		quick_default_optional = form->findChild<QCheckBox *>("mdm_column_optional")->isChecked();
-		form->findChild<QLineEdit *>("mdm_column_name")->setText("description");
+		form->findChild<QLineEdit *>("mdm_column_name")->setText("notePreview");
 		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 		if(form->result() != QDialog::Accepted)
 			form->reject();
@@ -5314,8 +5317,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	widget->showObjectForm(ObjectType::Column, nullptr, dictionary);
 	QVERIFY(quick_form_found);
 	QVERIFY(quick_default_optional);
-	QVERIFY(dictionary->getColumn("description"));
-	QVERIFY(!dictionary->getColumn("description")->isNotNull());
+	QVERIFY(dictionary->getColumn("notePreview"));
+	QVERIFY(!dictionary->getColumn("notePreview")->isNotNull());
 	bool defaults_unchecked = true;
 	int candidates = 0;
 	QString translation_error;
@@ -5332,7 +5335,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		{
 			auto *item = columns->item(row);
 			defaults_unchecked &= item->checkState() == Qt::Unchecked;
-			if(item->data(Qt::UserRole).toString() != "description")
+			const auto name = item->data(Qt::UserRole).toString();
+			if(name != "description" && name != "notePreview")
 				item->setCheckState(Qt::Checked);
 		}
 		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
@@ -5344,7 +5348,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	});
 	QTest::mouseClick(module_button, Qt::LeftButton);
 	QVERIFY2(translation_error.isEmpty(), qPrintable(translation_error));
-	QCOMPARE(candidates, 3);
+	QCOMPARE(candidates, 4);
 	QVERIFY(defaults_unchecked);
 	auto *extension = model->getTable("public.status_l");
 	QVERIFY(extension);
@@ -5359,6 +5363,100 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(!extension->getColumn("changedDati")->isNotNull());
 	QVERIFY(extension->getConstraint("sts_l_language_u"));
 	QVERIFY(extension->getIndex("sts_l0__"));
+
+	const auto edit_standard_columns = [&](Table *table, const std::initializer_list<std::pair<QString, bool>> &options) {
+		bool found = false;
+		QString error;
+		QTimer::singleShot(0, &window, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			auto *tab = form->findChild<QWidget *>("mdm_standard_columns_tab");
+			if(!tab)
+			{
+				form->reject();
+				return;
+			}
+			for(const auto &[name, checked] : options)
+			{
+				auto *box = tab->findChild<QCheckBox *>("mdm_standard_" + name);
+				if(!box || box->isChecked() == checked)
+				{
+					form->reject();
+					return;
+				}
+				box->setChecked(checked);
+			}
+			found = true;
+			form->findChild<QPushButton *>("accept_btn")->click();
+			if(form->result() != QDialog::Accepted)
+			{
+				for(auto *label : tab->findChildren<QLabel *>())
+					if(label->isVisible())
+						error += label->text() + '\n';
+				form->reject();
+			}
+		});
+		widget->showObjectForm(ObjectType::Table, table);
+		QVERIFY(found);
+		QVERIFY2(error.isEmpty(), qPrintable(error));
+	};
+	edit_standard_columns(dictionary, {{"ordinal", false}, {"activeFlag", true}});
+	QVERIFY(!dictionary->getColumn("ordinal"));
+	check_column(dictionary, "activeFlag", "boolean", false);
+	widget->getOperationList()->undoOperation();
+	check_column(dictionary, "ordinal", "integer", false);
+	QVERIFY(!dictionary->getColumn("activeFlag"));
+
+	edit_standard_columns(extension, {{"name", false}, {"description", true}});
+	QVERIFY(!extension->getColumn("name"));
+	check_column(extension, "description", "varchar", false);
+	check_column(extension, "languageCode", "varchar(35)", true);
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto file = directory.filePath("standard-columns.dbm");
+	widget->saveModel(file);
+	DatabaseModel restored;
+	restored.createSystemObjects(false);
+	restored.loadModel(file);
+	auto *restored_extension = restored.getTable("public.status_l");
+	QVERIFY(restored_extension);
+	QVERIFY(!restored_extension->getColumn("name"));
+	check_column(restored_extension, "description", "varchar", false);
+	check_column(restored_extension, "languageCode", "varchar(35)", true);
+	widget->getOperationList()->undoOperation();
+	check_column(extension, "name", "varchar(120)", true);
+	QVERIFY(!extension->getColumn("description"));
+
+	auto *user = new Table;
+	user->setName("std_user");
+	user->setSchema(dictionary->getSchema());
+	auto *user_key = new Column;
+	user_key->setName("stdusr_");
+	user_key->setType(PgSqlType("integer"));
+	user->addColumn(user_key);
+	auto *user_pk = new Constraint;
+	user_pk->setName("stdusr_");
+	user_pk->setConstraintType(ConstraintType::PrimaryKey);
+	user_pk->addColumn(user_key, Constraint::SourceCols);
+	user->addConstraint(user_pk);
+	model->addTable(user);
+	auto *history = model->getTable("public.history_r");
+	QVERIFY(history);
+	edit_standard_columns(history, {{"stdusr_changed", true}});
+	check_column(history, "stdusr_changed", "integer", false);
+	check_column(history, "changedDati", "timestamp with time zone", false);
+	QVERIFY(history->getConstraint("his_stdusr_changed"));
+	QVERIFY(history->getIndex("his_stdusr_changed"));
+	edit_standard_columns(history, {{"stdusr_changed", false}});
+	QVERIFY(!history->getConstraint("his_stdusr_changed"));
+	QVERIFY(!history->getIndex("his_stdusr_changed"));
+	QVERIFY(!history->getColumn("stdusr_changed"));
+	QVERIFY(!history->getColumn("changedDati"));
+	check_column(history, "createdDati", "timestamp with time zone", true);
+	widget->getOperationList()->undoOperation();
+	QVERIFY(history->getConstraint("his_stdusr_changed"));
+	QVERIFY(history->getIndex("his_stdusr_changed"));
 	widget->setModified(false);
 }
 
