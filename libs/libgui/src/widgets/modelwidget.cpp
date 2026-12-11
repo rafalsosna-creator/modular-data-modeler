@@ -671,7 +671,6 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	add_mdm_action(tr("Ownership"), "mdm_ownership", Mdm::Kind::Ownership);
 	add_mdm_action(tr("Ownership outside path"), "mdm_ownership_outside_path", Mdm::Kind::Ownership, true);
 	add_mdm_action(tr("Descriptive"), "mdm_descriptive", Mdm::Kind::Descriptive);
-	add_mdm_action(tr("Descriptive outside path"), "mdm_descriptive_outside_path", Mdm::Kind::Descriptive, true);
 	add_mdm_action(tr("Reference"), "mdm_reference", Mdm::Kind::Reference);
 
 	new_obj_overlay_wgt=new NewObjectOverlayWidget(this);
@@ -1554,7 +1553,7 @@ bool ModelWidget::handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *eve
 		const bool was_modified = isModified();
 		bool changed = false;
 		if(auto *destination = dynamic_cast<Table *>(item_object); destination &&
-				(destination != source || kind == Mdm::Kind::Ownership || kind == Mdm::Kind::Descriptive))
+				(destination != source || kind == Mdm::Kind::Ownership))
 		{
 			const auto membership = membership_parent && membership_child ?
 					std::optional<Mdm::MembershipEnds>{Mdm::MembershipEnds{membership_parent.data(), membership_child.data()}} : std::nullopt;

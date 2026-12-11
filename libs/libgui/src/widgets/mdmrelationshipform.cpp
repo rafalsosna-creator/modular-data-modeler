@@ -46,7 +46,6 @@ using Renames = QHash<BaseObject *, QString>;
 
 struct LinkIntent
 {
-	Mdm::Kind kind;
 	bool outside_path;
 	QString namespace_target;
 };
@@ -250,13 +249,10 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 
 		const auto owner_path = modulePath(owner, moves);
 		const auto graphical_full = fullMnemonic(link->graphical_target, moves);
-		bool outside = false;
-		if(link->kind == Mdm::Kind::Ownership)
-			outside = !link->in_path || owner->getSchema() != link->graphical_target->getSchema() || owner_path != graphical_full;
-		else if(link->kind == Mdm::Kind::Descriptive)
-			outside = !link->in_path || owner->getSchema() != target->getSchema() || modulePath(target, moves) != source_full;
+		const bool outside = link->kind == Mdm::Kind::Ownership &&
+					(!link->in_path || owner->getSchema() != link->graphical_target->getSchema() || owner_path != graphical_full);
 		if(outside || link->graphical_target != target)
-			intents.insert(column, {link->kind, outside, link->graphical_target != target ? graphical_full : QString()});
+			intents.insert(column, {outside, link->graphical_target != target ? graphical_full : QString()});
 	}
 }
 
@@ -465,7 +461,7 @@ void applyPlannedNames(DatabaseModel *model, OperationList *operations, const Re
 		if(modified.contains(it.key()))
 			it.key()->setName(it.value());
 	for(auto it = intents.cbegin(); it != intents.cend(); ++it)
-		Mdm::recordLinkIntent(it.key(), it->kind, it->outside_path, it->namespace_target);
+		Mdm::recordLinkIntent(it.key(), it->outside_path, it->namespace_target);
 	QHash<Constraint *, BaseRelationship *> previous_routes;
 	for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
 	{
@@ -505,10 +501,9 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 	const bool membership = kind == Kind::Membership;
 	const bool ownership = kind == Kind::Ownership;
 	const bool descriptive = kind == Kind::Descriptive;
-	const bool supports_detachment = ownership || descriptive;
 	const bool self_link = start == end;
-	require(starting && ending && (!self_link || supports_detachment), tr("Choose supported modules with MDM primary keys."));
-	outside_path |= self_link;
+	require(starting && ending && (!self_link || ownership), tr("Choose supported modules with MDM primary keys."));
+	outside_path = ownership && (outside_path || self_link);
 	require(!membership || isNamespace(start) || isNamespace(end), tr("Module membership needs a namespace-only endpoint."));
 	require(!descriptive || isDictionary(end), tr("Descriptive needs a dictionary or enum as its structural child."));
 	const auto old_link = previous ? describeLink(previous) : std::nullopt;
@@ -521,12 +516,12 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 				!old_owner->isProtected() && !old_fk->isAddedByRelationship() && !old_column->isAddedByRelationship(),
 				tr("The relationship cannot be edited in the module diagram."));
 		if(old_owner == (ownership ? end : start) && old_link->graphical_target == (ownership ? start : end) &&
-				old_link->role == role && old_link->mandatory == mandatory && (!supports_detachment || old_link->in_path != outside_path))
+				old_link->role == role && old_link->mandatory == mandatory && (!ownership || old_link->in_path != outside_path))
 			return false;
 	}
 
 	ModuleMoves moves;
-	if(membership || (supports_detachment && !outside_path))
+	if(membership || descriptive || (ownership && !outside_path))
 	{
 		require(start->getSchema() == end->getSchema(), tr("A structural parent must be in the same schema."));
 		if(!ending->path.isEmpty() && ending->path != starting->fullMnemonic())
@@ -603,7 +598,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 				names.insert(index, constraint_name);
 			else
 				new_index = makeForeignKeyIndex(constraint_name, old_column);
-			intents.insert(old_column, {kind, outside_path, graphical_mnemonic});
+			intents.insert(old_column, {outside_path, graphical_mnemonic});
 		}
 		else
 		{
@@ -616,7 +611,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			new_column = std::make_unique<Column>();
 			new_column->setType(target_type);
 			new_column->setNotNull(mandatory);
-			recordLinkIntent(new_column.get(), kind, outside_path, graphical_mnemonic);
+			recordLinkIntent(new_column.get(), outside_path, graphical_mnemonic);
 			new_fk = std::make_unique<Constraint>();
 			if(old_fk)
 			{
@@ -684,7 +679,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 		for(auto it = names.cbegin(); it != names.cend(); ++it)
 			it.key()->setName(it.value());
 		for(auto it = intents.cbegin(); it != intents.cend(); ++it)
-			recordLinkIntent(it.key(), it->kind, it->outside_path, it->namespace_target);
+			recordLinkIntent(it.key(), it->outside_path, it->namespace_target);
 		for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
 		{
 			auto *fk = it.key();
@@ -783,12 +778,13 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	}
 
 	const auto link = replaced ? describeLink(replaced) : std::nullopt;
-	const bool self_link = start == end && (kind == Kind::Ownership || kind == Kind::Descriptive);
+	const bool ownership = kind == Kind::Ownership;
+	const bool self_link = ownership && start == end;
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_relationship_form"));
 	const QStringList titles {tr("Module membership"), tr("Ownership"), tr("Descriptive"), tr("Reference")};
-	if(outside_path_selected || self_link)
-		form.setWindowTitle(kind == Kind::Descriptive ? tr("Descriptive outside path") : tr("Ownership outside path"));
+	if(ownership && (outside_path_selected || self_link))
+		form.setWindowTitle(tr("Ownership outside path"));
 	else
 		form.setWindowTitle(titles.at(static_cast<int>(kind)));
 	QFormLayout layout(&form);
@@ -801,14 +797,14 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	layout.addRow(tr("Ending module"), &target);
 	QCheckBox mandatory(tr("Mandatory"));
 	mandatory.setObjectName(QStringLiteral("mdm_mandatory"));
-	mandatory.setChecked(link ? link->mandatory : (kind == Kind::Ownership || kind == Kind::Descriptive));
+	mandatory.setChecked(link ? link->mandatory : (ownership || kind == Kind::Descriptive));
 	layout.addRow(&mandatory);
 	QLineEdit role(link ? link->role : QString());
 	role.setObjectName(QStringLiteral("mdm_relationship_role"));
 	layout.addRow(tr("Label"), &role);
 	QCheckBox outside_path(tr("Outside path"));
 	outside_path.setObjectName(QStringLiteral("mdm_outside_path"));
-	if(kind == Kind::Ownership || kind == Kind::Descriptive)
+	if(ownership)
 	{
 		outside_path.setChecked(outside_path_selected || self_link || (link && !link->in_path));
 		outside_path.setEnabled(!outside_path_selected && !self_link);

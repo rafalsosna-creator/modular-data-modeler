@@ -1065,7 +1065,7 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 		mdm_optionality_point = at_fk->map(QPointF(circle, 0));
 		if(!link->mandatory)
 			markers.addEllipse(QPointF(circle, 0), radius, radius);
-		if((link->kind == Mdm::Kind::Ownership || link->kind == Mdm::Kind::Descriptive) && !link->in_path)
+		if(link->kind == Mdm::Kind::Ownership && !link->in_path)
 		{
 			const double stroke = (link->mandatory ? length : circle + radius) + 4 * factor;
 			markers.moveTo(stroke, -half_width);

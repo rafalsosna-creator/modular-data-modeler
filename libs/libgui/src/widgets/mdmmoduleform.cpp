@@ -101,8 +101,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	const auto kind = origin ? std::optional<Kind>(origin->kind) : std::nullopt;
 	const bool ownership = kind == Kind::Ownership;
 	const bool descriptive = kind == Kind::Descriptive;
-	const bool supports_detachment = ownership || descriptive;
-	const bool outside_path_selected = supports_detachment && origin->outside_path;
+	const bool outside_path_selected = ownership && origin->outside_path;
 	const bool membership = kind == Kind::Membership;
 	const bool reference = kind == Kind::Reference;
 	const bool physical_link = origin && !membership;
@@ -113,7 +112,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_module_form"));
 	if(outside_path_selected)
-		form.setWindowTitle(ownership ? tr("New module through Ownership outside path") : tr("New module through Descriptive outside path"));
+		form.setWindowTitle(tr("New module through Ownership outside path"));
 	else
 		form.setWindowTitle(kind ? tr("New module through %1").arg(kinds.at(static_cast<int>(*kind))) : tr("New module"));
 	QFormLayout layout(&form);
@@ -200,7 +199,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		if(index >= 0)
 			path_choice.setCurrentIndex(index);
 	};
-	if(standalone || reference || supports_detachment)
+	if(standalone || reference || ownership)
 		populate_paths();
 	const auto populate_translation_owners = [&]() {
 		const QSignalBlocker blocker(&translated_table);
@@ -296,9 +295,9 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	layout.addRow(tr("Local mnemonic"), &mnemonic);
 	layout.addRow(tr("Table type"), &purpose_buttons);
 	layout.addRow(tr("Table to translate"), &translated_table);
-	if(supports_detachment)
+	if(ownership)
 		layout.addRow(&outside_path);
-	if(standalone || reference || supports_detachment)
+	if(standalone || reference || ownership)
 	{
 		layout.addRow(tr("Namespace"), &path_choice);
 		layout.setRowVisible(&path_choice, standalone || reference || outside_path.isChecked());
@@ -331,9 +330,9 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		layout.setRowVisible(&translated_table, translation);
 		translated_table.setEnabled(standalone);
 		layout.setRowVisible(&translated_columns, translation);
-		if(supports_detachment)
+		if(ownership)
 			layout.setRowVisible(&outside_path, !translation);
-		if(standalone || reference || supports_detachment)
+		if(standalone || reference || ownership)
 			layout.setRowVisible(&path_choice, !translation && (standalone || reference || outside_path.isChecked()));
 		if(physical_link)
 		{
@@ -368,7 +367,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	QObject::connect(&purpose, &QButtonGroup::idToggled, &form, [&](int, bool checked) {
 		if(!checked)
 			return;
-		if(standalone || reference || supports_detachment)
+		if(standalone || reference || ownership)
 			populate_paths();
 		update_fields();
 	});
@@ -519,7 +518,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 					namespace_target = full;
 				else if(ownership && outside_path.isChecked() && isNamespace(start))
 					namespace_target = starting_module->fullMnemonic();
-				recordLinkIntent(column.get(), *kind, outside_path.isChecked(), namespace_target);
+				recordLinkIntent(column.get(), outside_path.isChecked(), namespace_target);
 				foreign_key = std::make_unique<Constraint>();
 				foreign_key->setName(constraint_name);
 				foreign_key->setConstraintType(ConstraintType::ForeignKey);

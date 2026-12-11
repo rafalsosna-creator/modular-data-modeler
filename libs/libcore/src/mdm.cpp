@@ -171,14 +171,11 @@ Index *Mdm::foreignKeyIndex(Table *owner, Constraint *foreign_key)
 	return nullptr;
 }
 
-void Mdm::recordLinkIntent(Column *column, Kind kind, bool outside_path, const QString &namespace_target)
+void Mdm::recordLinkIntent(Column *column, bool outside_path, const QString &namespace_target)
 {
-	if(kind == Kind::Descriptive && outside_path)
-		column->setAlias(QStringLiteral("@d:"));
-	else if(outside_path || !namespace_target.isEmpty())
+	if(outside_path || !namespace_target.isEmpty())
 		column->setAlias((outside_path ? QStringLiteral("@x:") : QStringLiteral("@m:")) + namespace_target);
-	else if(column->getAlias().startsWith(QStringLiteral("@x:")) || column->getAlias().startsWith(QStringLiteral("@m:")) ||
-			column->getAlias() == QStringLiteral("@d:"))
+	else if(column->getAlias().startsWith(QStringLiteral("@x:")) || column->getAlias().startsWith(QStringLiteral("@m:")))
 		column->setAlias({});
 }
 
@@ -207,19 +204,18 @@ std::optional<Mdm::Link> Mdm::describeLink(BaseRelationship *relationship)
 
 	QString role = column->getName().mid(key_name.size());
 	const QString intent = column->getAlias();
-	const bool detached_descriptor = isDictionary(target) && intent == QStringLiteral("@d:");
-	const bool direct_dictionary = isDictionary(target) && source->getSchema() == target->getSchema() &&
+	const bool direct_dictionary = source != target && isDictionary(target) && source->getSchema() == target->getSchema() &&
 									  source_module->fullMnemonic() == target_module->path;
-	Kind kind = (direct_dictionary || detached_descriptor) ? Kind::Descriptive : Kind::Reference;
+	Kind kind = direct_dictionary ? Kind::Descriptive : Kind::Reference;
 	if(role.startsWith('_'))
 	{
 		kind = Kind::Ownership;
 		role.remove(0, 1);
 	}
-	bool in_path = kind == Kind::Descriptive && !detached_descriptor && source != target;
+	bool in_path = kind == Kind::Descriptive;
 	Table *graphical_target = target;
 	auto *model = dynamic_cast<DatabaseModel *>(source->getDatabase());
-	if(model && (intent.startsWith(QStringLiteral("@m:")) || intent.startsWith(QStringLiteral("@x:"))))
+	if(model && kind != Kind::Descriptive && (intent.startsWith(QStringLiteral("@m:")) || intent.startsWith(QStringLiteral("@x:"))))
 	{
 		auto *namespace_target = findModule(model, source->getSchema(), intent.mid(3));
 		if(isNamespace(namespace_target) && physicalTarget(model, namespace_target) == target)

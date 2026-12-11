@@ -5171,7 +5171,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		return nullptr;
 	};
 	const QStringList actions {"mdm_membership", "mdm_ownership", "mdm_ownership_outside_path", "mdm_descriptive",
-							   "mdm_descriptive_outside_path", "mdm_reference"};
+							   "mdm_reference"};
 	QSet<qint64> icons;
 	for(const auto &name : actions)
 	{
@@ -5183,7 +5183,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		QVERIFY(!action->icon().isNull());
 		icons.insert(action->icon().cacheKey());
 	}
-	QCOMPARE(icons.size(), 6);
+	QCOMPARE(icons.size(), 5);
+	QVERIFY(!widget->findChild<QAction *>("mdm_descriptive_outside_path"));
 	const auto module_action = action_named("mdm_new_module");
 	QVERIFY(module_action);
 	auto *module_button = qobject_cast<QToolButton *>(toolbar->widgetForAction(module_action));
@@ -5607,7 +5608,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 		auto *view = dynamic_cast<TableView *>(table->getOverlyingObject());
 		return viewport->mapFromScene(view->sceneBoundingRect().center());
 	};
-	bool found_form = false;
+	bool found_form = false, has_outside_path = false;
 	QString error;
 	const auto confirm = [&]() {
 		QTimer::singleShot(0, &widget, [&]() {
@@ -5615,6 +5616,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 			if(!form || form->objectName() != "mdm_relationship_form")
 				return;
 			found_form = true;
+			has_outside_path = form->findChild<QCheckBox *>("mdm_outside_path") != nullptr;
 			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 			if(form->result() != QDialog::Accepted)
 			{
@@ -5858,6 +5860,38 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(company->getColumn("com__secondary"));
 	QVERIFY(company->getIndex("com0__secondary"));
 	QCOMPARE(Mdm::describeLink(self_relationship)->role, QStringLiteral("secondary"));
+
+	auto *status = create_table("per_status_d", "persts_", {570, 0});
+	auto *original_description = create_fk(person, status, "per0sts_", "persts_", false);
+	const auto describe_fk = [&](Constraint *key) {
+		return Mdm::describeLink(model->getRelationship(key->getParentTable(), key->getReferencedTable(), key));
+	};
+	const auto original_link = describe_fk(original_description);
+	QVERIFY(original_link && original_link->kind == Mdm::Kind::Descriptive && original_link->in_path);
+	auto *descriptive_action = widget.findChild<QAction *>("mdm_descriptive");
+	QVERIFY(descriptive_action);
+	found_form = false;
+	descriptive_action->trigger();
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, center(vendor));
+	QTest::mouseMove(viewport->viewport(), center(status));
+	confirm();
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, center(status));
+	QVERIFY(found_form);
+	QVERIFY(!has_outside_path);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(status->getName(), QStringLiteral("ven_status_d"));
+	auto *new_description = vendor->getConstraint("ven0sts_");
+	QVERIFY(new_description);
+	const auto new_link = describe_fk(new_description);
+	QVERIFY(new_link && new_link->kind == Mdm::Kind::Descriptive && new_link->in_path && new_link->mandatory);
+	QCOMPARE(original_description->getName(), QStringLiteral("per_vensts_"));
+	QVERIFY(person->getIndex("per_vensts_"));
+	const auto reference = describe_fk(original_description);
+	QVERIFY(reference && reference->kind == Mdm::Kind::Reference && !reference->in_path);
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(status->getName(), QStringLiteral("per_status_d"));
+	const auto restored = describe_fk(original_description);
+	QVERIFY(restored && restored->kind == Mdm::Kind::Descriptive && restored->in_path);
 }
 
 void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
@@ -6205,10 +6239,6 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()
 		<< QStringLiteral("_d") << QStringLiteral("cus") << false << true << false << QStringLiteral("cus0val_relatedItem");
 	QTest::newRow("descriptive nullable") << QStringLiteral("mdm_descriptive") << QStringLiteral("customer")
 		<< QStringLiteral("_e") << QStringLiteral("cus") << false << false << false << QStringLiteral("cus0val_relatedItem");
-	QTest::newRow("descriptive outside path") << QStringLiteral("mdm_descriptive_outside_path") << QStringLiteral("customer")
-		<< QStringLiteral("_d") << QString() << true << true << false << QStringLiteral("cus_val_relatedItem");
-	QTest::newRow("descriptive outside path nullable") << QStringLiteral("mdm_descriptive_outside_path") << QStringLiteral("customer")
-		<< QStringLiteral("_e") << QString() << true << false << false << QStringLiteral("cus_val_relatedItem");
 	QTest::newRow("reference") << QStringLiteral("mdm_reference") << QStringLiteral("customer")
 		<< QStringLiteral("_r") << QString() << false << false << false << QStringLiteral("cus_val_relatedItem");
 	QTest::newRow("reference to external dictionary") << QStringLiteral("mdm_reference") << QStringLiteral("customer")
@@ -6230,7 +6260,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QFETCH(bool, cancel);
 	QFETCH(QString, constraint_name);
 	const bool ownership = action_name == "mdm_ownership" || action_name == "mdm_ownership_outside_path";
-	const bool descriptive = action_name == "mdm_descriptive" || action_name == "mdm_descriptive_outside_path";
+	const bool descriptive = action_name == "mdm_descriptive";
 
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
@@ -6276,15 +6306,18 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, from);
 	QTest::mouseMove(view->viewport(), to);
 
-	bool found_form = false, shown_outside_path = false, shown_mandatory = false;
+	bool found_form = false, has_outside_path = false, shown_outside_path = false, shown_mandatory = false;
 	QString shown_path, validation_error;
 	QTimer::singleShot(0, &widget, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		if(!form || form->objectName() != "mdm_module_form")
 			return;
 		found_form = true;
-		if(ownership || descriptive)
-			shown_outside_path = form->findChild<QCheckBox *>("mdm_outside_path")->isChecked();
+		if(auto *outside = form->findChild<QCheckBox *>("mdm_outside_path"))
+		{
+			has_outside_path = true;
+			shown_outside_path = outside->isChecked();
+		}
 		if(action_name == "mdm_reference")
 		{
 			auto *path_box = form->findChild<QComboBox *>("mdm_module_parent");
@@ -6313,6 +6346,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, to);
 	QVERIFY(found_form);
 	QCOMPARE(shown_path, path.isEmpty() ? QStringLiteral("Root") : path);
+	QCOMPARE(has_outside_path, ownership);
 	QCOMPARE(shown_outside_path, outside_path);
 	QCOMPARE(shown_mandatory, ownership || descriptive);
 	if(cancel)
@@ -6370,7 +6404,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 			});
 			QVERIFY(marker != items.end());
 			const auto glyph = static_cast<QGraphicsPathItem *>(*marker)->path();
-			QCOMPARE(glyph.toSubpathPolygons().size(), (mandatory ? 1 : 2) + (outside_path ? 1 : 0));
+			QCOMPARE(glyph.toSubpathPolygons().size(), mandatory ? 1 : 2);
 		}
 	}
 
