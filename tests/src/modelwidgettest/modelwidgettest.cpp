@@ -25,17 +25,21 @@
 #include <QPointer>
 #include <QGraphicsSceneMouseEvent>
 #include <QComboBox>
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QToolBar>
 #include <QToolButton>
 #include "mainwindow.h"
+#include "mdmstandardcolumns.h"
 #include "modelwidget.h"
 #include "modeloverviewwidget.h"
 #include "generalconfigwidget.h"
@@ -120,6 +124,10 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void selectAllObjectsOfTypeSpansMultipleScenes();
 		void cancelingRelationshipCreationClearsLogicalSelectionToo();
 		void createsRootAndNestedModulesFromToolbar();
+		void createsAndPersistsDefaultRoot();
+		void connectsAndRewiresExistingMdmModules();
+		void drawsMembershipEndpointDuringTableDrag();
+		void mdmRoutingMovesAcrossTableSidesWithFewestBends();
 		void creatingModuleByDraggingMdmRelationship_data();
 		void creatingModuleByDraggingMdmRelationship();
 		void switchingSceneMidRelationshipLineToolCancelsIt();
@@ -5162,7 +5170,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 				return action;
 		return nullptr;
 	};
-	const QStringList actions {"mdm_membership", "mdm_ownership", "mdm_descriptive", "mdm_reference"};
+	const QStringList actions {"mdm_membership", "mdm_ownership", "mdm_ownership_outside_path", "mdm_descriptive",
+							   "mdm_descriptive_outside_path", "mdm_reference"};
 	QSet<qint64> icons;
 	for(const auto &name : actions)
 	{
@@ -5174,7 +5183,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		QVERIFY(!action->icon().isNull());
 		icons.insert(action->icon().cacheKey());
 	}
-	QCOMPARE(icons.size(), 4);
+	QCOMPARE(icons.size(), 6);
 	const auto module_action = action_named("mdm_new_module");
 	QVERIFY(module_action);
 	auto *module_button = qobject_cast<QToolButton *>(toolbar->widgetForAction(module_action));
@@ -5182,31 +5191,44 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(module_button->isEnabled());
 	QCoreApplication::processEvents();
 
-	struct Scenario { QString name, mnemonic, purpose, path, table, key; };
+	using Mdm::TableKind;
+	struct Scenario { QString name, mnemonic, path, table, key, key_type; TableKind kind; unsigned columns; };
 	const Scenario scenarios[] = {
-		{"customer", "cus", "", "", "customer", "cus_"},
-		{"attribute", "atr", "_m", "cus", "cus_attribute_m", "cusatr_"},
-		{"address", "adr", "", "cusatr", "cusatr_address", "cusatradr_"}
+		{"customer", "cus", "", "customer", "cus_", "bigint", TableKind::Business, 5},
+		{"attribute", "atr", "cus", "cus_attribute_m", "cusatr_", "integer", TableKind::Namespace, 1},
+		{"status", "sts", "", "status_d", "sts_", "integer", TableKind::Dictionary, 6},
+		{"rating", "rat", "", "rating_d", "rat_", "integer", TableKind::Dictionary, 9},
+		{"category", "cat", "", "category_e", "cat_", "smallint", TableKind::Enum, 3},
+		{"history", "his", "", "history_r", "his_", "bigint", TableKind::Register, 3},
+		{"address", "adr", "cusatr", "cusatr_address", "cusatradr_", "bigint", TableKind::Business, 5}
 	};
 	for(const auto &scenario : scenarios)
 	{
 		bool path_found = false, foreign_key_visible = true;
-		QString preview, error;
+		QString preview, error, key_type;
+		int default_kind = -1, kind_count = 0;
 		QTimer::singleShot(0, &window, [&]() {
 			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 			if(!form || form->objectName() != "mdm_module_form")
 				return;
 			form->findChild<QLineEdit *>("mdm_module_name")->setText(scenario.name);
 			form->findChild<QLineEdit *>("mdm_module_mnemonic")->setText(scenario.mnemonic);
-			auto *purpose = form->findChild<QComboBox *>("mdm_module_purpose");
-			purpose->setCurrentIndex(purpose->findData(scenario.purpose));
+			auto *purpose = form->findChild<QButtonGroup *>("mdm_module_purpose");
+			default_kind = purpose->checkedId();
+			kind_count = purpose->buttons().size();
+			purpose->button(static_cast<int>(scenario.kind))->setChecked(true);
+			if(scenario.name == "rating")
+				for(const auto *option : {"mdm_optional_description", "mdm_optional_ordinal", "mdm_optional_active"})
+					form->findChild<QCheckBox *>(option)->setChecked(true);
+			if(scenario.kind == TableKind::Enum)
+				form->findChild<QCheckBox *>("mdm_optional_code")->setChecked(true);
 			auto *paths = form->findChild<QComboBox *>("mdm_module_parent");
 			const int index = paths->findData(scenario.path);
 			path_found = index >= 0;
 			paths->setCurrentIndex(index);
-			form->findChild<QComboBox *>("mdm_key_type")->setCurrentText("uuid");
+			key_type = form->findChild<QLabel *>("mdm_key_type")->text();
 			preview = form->findChild<QLabel *>("mdm_name_preview")->text();
-			const auto fk_options = form->findChild<QComboBox *>("mdm_required");
+			const auto fk_options = form->findChild<QCheckBox *>("mdm_mandatory");
 			foreign_key_visible = fk_options && fk_options->isVisible();
 			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 			if(form->result() != QDialog::Accepted)
@@ -5219,12 +5241,17 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		QVERIFY(path_found);
 		QVERIFY2(error.isEmpty(), qPrintable(error));
 		QVERIFY(!foreign_key_visible);
+		QCOMPARE(default_kind, static_cast<int>(TableKind::Business));
+		QCOMPARE(kind_count, 6);
+		QCOMPARE(key_type, scenario.key_type);
 		QVERIFY(preview.contains(scenario.table));
 		QVERIFY(preview.contains(scenario.key));
 		auto *table = model->getTable(QStringLiteral("public.") + scenario.table);
 		QVERIFY(table && table->getPrimaryKey());
-		QCOMPARE(table->getColumnCount(), 1u);
+		QCOMPARE(table->getColumnCount(), scenario.columns);
 		QCOMPARE(table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getName(), scenario.key);
+		QCOMPARE(~table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType(), scenario.key_type);
+		QCOMPARE(table->getPrimaryKey()->getName(), scenario.key);
 	}
 
 	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 0u);
@@ -5232,7 +5259,921 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(!model->getTable("public.cusatr_address"));
 	widget->getOperationList()->redoOperation();
 	QVERIFY(model->getTable("public.cusatr_address"));
+
+	auto *dictionary = model->getTable("public.status_d");
+	QVERIFY(dictionary && dictionary->getColumn("createdDati") && dictionary->getColumn("changedDati"));
+	const auto check_column = [](Table *table, const QString &name, const QString &type, bool required) {
+		QVERIFY(table);
+		auto *column = table->getColumn(name);
+		QVERIFY2(column, qPrintable(name));
+		QCOMPARE(column->getType().getTypeSql(), type);
+		QCOMPARE(column->isNotNull(), required);
+	};
+	check_column(dictionary, "name", "varchar(120)", true);
+	check_column(dictionary, "stdusr_created", "bigint", true);
+	check_column(dictionary, "stdusr_changed", "bigint", false);
+	check_column(dictionary, "createdDati", "timestamp with time zone", true);
+	check_column(dictionary, "changedDati", "timestamp with time zone", false);
+	auto *rating = model->getTable("public.rating_d");
+	check_column(rating, "description", "varchar", false);
+	check_column(rating, "ordinal", "integer", false);
+	check_column(rating, "activeFlag", "boolean", false);
+	auto *category = model->getTable("public.category_e");
+	check_column(category, "label", "varchar(60)", true);
+	check_column(category, "code", "varchar(30)", false);
+	QSet<QString> visible_columns;
+	for(auto *item : widget->getScene()->items())
+	{
+		auto *row = dynamic_cast<TableObjectView *>(item);
+		auto *column = row && row->isVisible() ? dynamic_cast<Column *>(row->getUnderlyingObject()) : nullptr;
+		if(column && column->getParentTable() == dictionary)
+			visible_columns.insert(column->getName());
+	}
+	QCOMPARE(visible_columns, QSet<QString>{QStringLiteral("name")});
+	const auto add_column = [&](const QString &name, const QString &type) {
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(PgSqlType::parseString(type));
+		dictionary->addColumn(column);
+	};
+	add_column("shortLabel", "varchar(51)");
+	add_column("priority", "integer");
+	bool quick_form_found = false, quick_default_optional = false;
+	QTimer::singleShot(0, &window, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form || form->objectName() != "mdm_column_form")
+			return;
+		quick_form_found = true;
+		quick_default_optional = form->findChild<QCheckBox *>("mdm_column_optional")->isChecked();
+		form->findChild<QLineEdit *>("mdm_column_name")->setText("description");
+		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+		if(form->result() != QDialog::Accepted)
+			form->reject();
+	});
+	widget->showObjectForm(ObjectType::Column, nullptr, dictionary);
+	QVERIFY(quick_form_found);
+	QVERIFY(quick_default_optional);
+	QVERIFY(dictionary->getColumn("description"));
+	QVERIFY(!dictionary->getColumn("description")->isNotNull());
+	bool defaults_unchecked = true;
+	int candidates = 0;
+	QString translation_error;
+	QTimer::singleShot(0, &window, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form || form->objectName() != "mdm_module_form")
+			return;
+		form->findChild<QButtonGroup *>("mdm_module_purpose")->button(static_cast<int>(TableKind::Translation))->setChecked(true);
+		auto *owners = form->findChild<QComboBox *>("mdm_translated_table");
+		owners->setCurrentIndex(owners->findData(dictionary->getSignature()));
+		auto *columns = form->findChild<QListWidget *>("mdm_translated_columns");
+		candidates = columns->count();
+		for(int row = 0; row < candidates; ++row)
+		{
+			auto *item = columns->item(row);
+			defaults_unchecked &= item->checkState() == Qt::Unchecked;
+			if(item->data(Qt::UserRole).toString() != "description")
+				item->setCheckState(Qt::Checked);
+		}
+		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+		if(form->result() != QDialog::Accepted)
+		{
+			translation_error = form->findChild<QLabel *>("mdm_form_error")->text();
+			form->reject();
+		}
+	});
+	QTest::mouseClick(module_button, Qt::LeftButton);
+	QVERIFY2(translation_error.isEmpty(), qPrintable(translation_error));
+	QCOMPARE(candidates, 3);
+	QVERIFY(defaults_unchecked);
+	auto *extension = model->getTable("public.status_l");
+	QVERIFY(extension);
+	QCOMPARE(Mdm::translationOwner(extension), dictionary);
+	QCOMPARE(extension->getPrimaryKey()->getName(), QStringLiteral("sts_l_"));
+	check_column(extension, "sts__", "integer", true);
+	check_column(extension, "name", "varchar(120)", true);
+	QCOMPARE(extension->getColumn("shortLabel")->isNotNull(), false);
+	QCOMPARE(extension->getColumn("shortLabel")->getType().getLength(), 51u);
+	QVERIFY(!extension->getColumn("description"));
+	check_column(extension, "languageCode", "varchar(35)", true);
+	QVERIFY(!extension->getColumn("changedDati")->isNotNull());
+	QVERIFY(extension->getConstraint("sts_l_language_u"));
+	QVERIFY(extension->getIndex("sts_l0__"));
 	widget->setModified(false);
+}
+
+static void verifyUpstreamMdmExport(const QString &file, bool expected_fk)
+{
+	const auto upstream_cli = qEnvironmentVariable("MDM_UPSTREAM_CLI");
+	if(upstream_cli.isEmpty())
+		return;
+	const auto sql_file = file + QStringLiteral(".sql");
+	QProcess exporter;
+	auto environment = QProcessEnvironment::systemEnvironment();
+#ifdef Q_OS_WIN
+	environment.insert("PATH", environment.value("SystemRoot") + "\\System32");
+#endif
+	exporter.setProcessEnvironment(environment);
+	exporter.start(upstream_cli, {"--export-to-file", "--input", file, "--output", sql_file});
+	QVERIFY2(exporter.waitForFinished(10000), qPrintable(exporter.errorString()));
+	QVERIFY2(exporter.exitCode() == 0, exporter.readAllStandardOutput().constData());
+	QCOMPARE(UtilsNs::loadFile(sql_file).contains("FOREIGN KEY"), expected_fk);
+}
+
+void ModelWidgetTest::createsAndPersistsDefaultRoot() try
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	widget.show();
+	auto *new_module = widget.findChild<QAction *>("mdm_new_module");
+	QVERIFY(new_module);
+	const auto create_module = [&](const QString &name, const QString &mnemonic, const QString &schema, bool namespace_only,
+								   const QString &path = {}) {
+		bool configured = false;
+		QString error;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form || form->objectName() != "mdm_module_form")
+				return;
+			form->findChild<QLineEdit *>("mdm_module_name")->setText(name);
+			form->findChild<QLineEdit *>("mdm_module_mnemonic")->setText(mnemonic);
+			if(namespace_only)
+				form->findChild<QButtonGroup *>("mdm_module_purpose")->button(static_cast<int>(Mdm::TableKind::Namespace))->setChecked(true);
+			auto *schemas = form->findChild<QComboBox *>("mdm_schema");
+			auto *paths = form->findChild<QComboBox *>("mdm_module_parent");
+			const int schema_index = schemas->findData(schema);
+			if(schema_index >= 0)
+				schemas->setCurrentIndex(schema_index);
+			const int path_index = paths->findData(path);
+			if(schema_index < 0 || path_index < 0)
+			{
+				form->reject();
+				return;
+			}
+			paths->setCurrentIndex(path_index);
+			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			configured = form->result() == QDialog::Accepted;
+			if(!configured)
+			{
+				error = form->findChild<QLabel *>("mdm_form_error")->text();
+				form->reject();
+			}
+		});
+		new_module->trigger();
+		QVERIFY2(configured, qPrintable(error));
+	};
+	const auto configure = [&](const QString &name, const QString &mnemonic) {
+		bool opened = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			auto *name_edit = form->findChild<QLineEdit *>("mdm_default_root_name");
+			auto *mnemonic_edit = form->findChild<QLineEdit *>("mdm_default_root_mnemonic");
+			opened = name_edit && mnemonic_edit;
+			if(!opened)
+			{
+				form->reject();
+				return;
+			}
+			name_edit->setText(name);
+			mnemonic_edit->setText(mnemonic);
+			form->findChild<QPushButton *>("accept_btn")->click();
+		});
+		widget.showObjectForm(ObjectType::Database, model);
+		QVERIFY(opened);
+	};
+	create_module("customer", "cus", "public", false);
+	create_module("catalog", "cat", "public", true);
+	create_module("product", "prd", "public", false, "cat");
+	create_module("account", "acc", "public", true, "cus");
+	auto *customer = model->getTable("public.customer");
+	auto *product = model->getTable("public.cat_product");
+	QVERIFY(customer && product);
+	auto *reference_column = new Column;
+	reference_column->setName("cus_customer");
+	reference_column->setType(PgSqlType("bigint"));
+	product->addColumn(reference_column);
+	auto *reference = new Constraint;
+	reference->setName("catprd_cus_customer");
+	reference->setConstraintType(ConstraintType::ForeignKey);
+	reference->setReferencedTable(customer);
+	reference->addColumn(reference_column, Constraint::SourceCols);
+	reference->addColumn(customer->getPrimaryKey()->getColumn(0, Constraint::SourceCols), Constraint::ReferencedCols);
+	product->addConstraint(reference);
+	auto *reference_index = new Index;
+	reference_index->setName(reference->getName());
+	reference_index->setIndexingType(IndexingType(IndexingType::Btree));
+	reference_index->addIndexElement(reference_column, nullptr, nullptr, false, true, false);
+	product->addIndex(reference_index);
+	model->updateTableFKRelationships(product);
+
+	configure("application", "app");
+	auto *root = Mdm::defaultRoot(model);
+	QVERIFY(root);
+	QCOMPARE(root->getName(), QStringLiteral("application_m"));
+	QVERIFY(!dynamic_cast<TableView *>(root->getOverlyingObject())->isVisible());
+	QCOMPARE(customer->getName(), QStringLiteral("app_customer"));
+	QCOMPARE(customer->getPrimaryKey()->getName(), QStringLiteral("appcus_"));
+	QVERIFY(model->getTable("public.appcus_account_m"));
+	QVERIFY(model->getTable("public.cat_product"));
+	QVERIFY(model->getTable("public.catalog_m"));
+	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 1u);
+	QCOMPARE(reference->getName(), QStringLiteral("catprd_appcus_customer"));
+	QVERIFY(product->getIndex("catprd_appcus_customer"));
+	QVERIFY(reference->getReferencedTable() == customer);
+
+	auto *operations = widget.getOperationList();
+	operations->undoOperation();
+	QVERIFY(!Mdm::defaultRoot(model));
+	QVERIFY(model->getTable("public.cus_account_m"));
+	QCOMPARE(reference_column->getName(), QStringLiteral("cus_customer"));
+	operations->redoOperation();
+	QVERIFY(Mdm::defaultRoot(model));
+	QVERIFY(model->getTable("public.appcus_account_m"));
+
+	create_module("history", "his", "public", false);
+	QVERIFY(model->getTable("public.app_history"));
+	create_module("labels", "lbl", "public", true);
+	QVERIFY(model->getTable("public.labels_m"));
+	auto *schema = new Schema;
+	schema->setName("billing");
+	model->addSchema(schema);
+	create_module("invoice", "inv", "billing", false);
+	QVERIFY(Mdm::defaultRoot(model, schema));
+	QVERIFY(model->getTable("billing.app_invoice"));
+
+	configure("suite", "ste");
+	QCOMPARE(Mdm::defaultRoot(model, schema)->getName(), QStringLiteral("suite_m"));
+	QCOMPARE(customer->getName(), QStringLiteral("ste_customer"));
+	QVERIFY(model->getTable("billing.ste_invoice"));
+	QVERIFY(product->getIndex("catprd_stecus_customer"));
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto file = directory.filePath("default-root.dbm");
+	widget.saveModel(file);
+	verifyUpstreamMdmExport(file, true);
+	ModelWidget loaded;
+	loaded.getDatabaseModel()->createSystemObjects(false);
+	loaded.loadModel(file);
+	auto *loaded_root = Mdm::defaultRoot(loaded.getDatabaseModel());
+	QVERIFY(loaded_root);
+	QCOMPARE(Mdm::describe(loaded_root)->mnemonic, QStringLiteral("ste"));
+	QVERIFY(!dynamic_cast<TableView *>(loaded_root->getOverlyingObject())->isVisible());
+	QVERIFY(loaded.getDatabaseModel()->getTable("billing.ste_invoice"));
+
+	configure({}, {});
+	QVERIFY(!Mdm::defaultRoot(model));
+	QVERIFY(model->getTable("public.cus_account_m"));
+	QVERIFY(model->getTable("billing.invoice"));
+	operations->undoOperation();
+	QVERIFY(Mdm::defaultRoot(model, schema));
+	QVERIFY(model->getTable("billing.ste_invoice"));
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
+}
+
+void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto create_table = [&](const QString &name, const QString &key_name, const QPointF &position) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model->getObject("public", ObjectType::Schema));
+		table->setPosition(position);
+		auto *key = new Column;
+		key->setName(key_name);
+		key->setType(PgSqlType("integer"));
+		table->addColumn(key);
+		auto *primary = new Constraint;
+		primary->setName(key_name);
+		primary->setConstraintType(ConstraintType::PrimaryKey);
+		primary->addColumn(key, Constraint::SourceCols);
+		table->addConstraint(primary);
+		model->addTable(table);
+		return table;
+	};
+	const auto create_fk = [&](Table *owner, Table *target, const QString &name, const QString &column_name, bool ownership) {
+		auto *column = new Column;
+		column->setName(column_name);
+		column->setType(PgSqlType("integer"));
+		owner->addColumn(column);
+		auto *fk = new Constraint;
+		fk->setName(name);
+		fk->setConstraintType(ConstraintType::ForeignKey);
+		fk->setReferencedTable(target);
+		fk->addColumn(column, Constraint::SourceCols);
+		fk->addColumn(target->getPrimaryKey()->getColumn(0, Constraint::SourceCols), Constraint::ReferencedCols);
+		if(ownership)
+			fk->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
+		owner->addConstraint(fk);
+		auto *index = new Index;
+		index->setName(name);
+		index->setIndexingType(IndexingType(IndexingType::Btree));
+		index->addIndexElement(column, nullptr, nullptr, false, true, false);
+		owner->addIndex(index);
+		model->updateTableFKRelationships(owner);
+		return fk;
+	};
+	auto *person = create_table("person", "per_", {0, 0});
+	auto *company = create_table("company", "com_", {280, 500});
+	auto *vendor = create_table("vendor", "ven_", {0, 370});
+	auto *employee = create_table("per_employee", "peremp_", {280, 150});
+	auto *address = create_table("peremp_address", "perempadr_", {540, 150});
+	auto *ledger = create_table("ledger", "led_", {540, 370});
+	auto *former_fk = create_fk(employee, person, "peremp1__", "per__", true);
+	create_fk(address, employee, "perempadr1__", "peremp__", true);
+	auto *billing = create_fk(ledger, address, "led_perempadr_billing", "perempadr_billing", false);
+
+	widget.resize(1040, 740);
+	widget.show();
+	QCoreApplication::processEvents();
+	auto *viewport = widget.getViewport();
+	widget.getScene()->setSceneRect(QRectF(-200, -200, 1100, 900));
+	viewport->centerOn(320, 210);
+	const auto center = [&](Table *table) {
+		auto *view = dynamic_cast<TableView *>(table->getOverlyingObject());
+		return viewport->mapFromScene(view->sceneBoundingRect().center());
+	};
+	bool found_form = false;
+	QString error;
+	const auto confirm = [&]() {
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form || form->objectName() != "mdm_relationship_form")
+				return;
+			found_form = true;
+			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			if(form->result() != QDialog::Accepted)
+			{
+				error = form->findChild<QLabel *>("mdm_form_error")->text();
+				form->reject();
+			}
+		});
+	};
+	auto *action = widget.findChild<QAction *>("mdm_ownership");
+	QVERIFY(action);
+	action->trigger();
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, center(company));
+	QTest::mouseMove(viewport->viewport(), center(employee));
+	confirm();
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, center(employee));
+	QVERIFY(found_form);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(model->getObjectCount(ObjectType::Table), 6u);
+	QCOMPARE(employee->getName(), QStringLiteral("com_employee"));
+	QCOMPARE(address->getPrimaryKey()->getName(), QStringLiteral("comempadr_"));
+	QCOMPARE(billing->getName(), QStringLiteral("led_comempadr_billing"));
+	QVERIFY(ledger->getIndex("led_comempadr_billing"));
+	QCOMPARE(billing->getColumn(0, Constraint::SourceCols)->getName(), QStringLiteral("comempadr_billing"));
+	const auto former = Mdm::describeLink(model->getRelationship(employee, former_fk->getReferencedTable(), former_fk));
+	QVERIFY(former && former->kind == Mdm::Kind::Ownership && !former->in_path);
+	QVERIFY(former_fk->getColumn(0, Constraint::SourceCols)->getAlias().startsWith("@x:"));
+
+	auto *fk = employee->getConstraint("comemp1__");
+	QVERIFY(fk);
+	QVERIFY(employee->getIndex("comemp1__"));
+	auto *relationship = model->getRelationship(employee, company, fk);
+	QVERIFY(relationship);
+	auto *relationship_view = dynamic_cast<RelationshipView *>(relationship->getOverlyingObject());
+	QVERIFY(relationship_view);
+	const auto saved_line_style = RelationshipView::getLineStyle();
+	const auto restore_line_style = qScopeGuard([&]() { RelationshipView::setLineStyle(saved_line_style); });
+	const bool saved_grid = ObjectsScene::isAlignObjectsToGrid();
+	const auto restore_grid = qScopeGuard([&]() { ObjectsScene::setAlignObjectsToGrid(saved_grid); });
+	ObjectsScene::setAlignObjectsToGrid(true);
+	RelationshipView::setLineStyle(RelationshipView::OrthogonalLines);
+	relationship_view->invalidateRoute();
+	QCOMPARE(relationship_view->getDiagramRoute().size(), size_t(2));
+	QVERIFY(relationship_view->getMdmOptionalityPoint().has_value());
+	const auto optionality_hit = viewport->mapFromScene(*relationship_view->getMdmOptionalityPoint());
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	const auto unmodified_layout = relationship->getDiagramLayout();
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
+	QVERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QVERIFY(!Mdm::describeLink(relationship)->mandatory);
+	QVERIFY(relationship->getDiagramLayout().anchors == unmodified_layout.anchors);
+	QVERIFY(relationship->getDiagramLayout().route == unmodified_layout.route);
+	widget.getOperationList()->undoOperation();
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	widget.getOperationList()->redoOperation();
+	QVERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+
+	QLineF longest_segment;
+	for(auto *item : relationship_view->childItems())
+	{
+		auto *line = dynamic_cast<QGraphicsLineItem *>(item);
+		if(line && line->line().length() > longest_segment.length())
+			longest_segment = QLineF(line->mapToScene(line->line().p1()), line->mapToScene(line->line().p2()));
+	}
+	QVERIFY(longest_segment.length() > 45);
+	const auto segment_start = viewport->mapFromScene(longest_segment.center());
+	const auto segment_end = segment_start + (std::abs(longest_segment.dx()) > std::abs(longest_segment.dy()) ? QPoint(0, 30) : QPoint(30, 0));
+	relationship_view->setSelected(true);
+	QVERIFY(relationship_view->contains(relationship_view->mapFromScene(longest_segment.center())));
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::ShiftModifier, segment_start);
+	auto *grabber = widget.getScene()->mouseGrabberItem();
+	QVERIFY(grabber);
+	QCOMPARE(grabber->topLevelItem(), static_cast<QGraphicsItem *>(relationship_view));
+	QTest::mouseMove(viewport->viewport(), segment_end);
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::ShiftModifier, segment_end);
+	QVERIFY(!relationship->getSegmentShifts().empty());
+	relationship_view->invalidateRoute();
+	const auto shifted_route = relationship_view->getDiagramRoute();
+	const bool horizontal = std::abs(longest_segment.dx()) > std::abs(longest_segment.dy());
+	const auto expected_shift = ObjectsScene::alignPointToGrid(longest_segment.center() + viewport->mapToScene(segment_end) -
+															   viewport->mapToScene(segment_start));
+	bool segment_on_grid = false;
+	for(size_t idx = 1; idx < shifted_route.size(); ++idx)
+	{
+		const auto a = horizontal ? shifted_route[idx - 1].y() : shifted_route[idx - 1].x();
+		const auto b = horizontal ? shifted_route[idx].y() : shifted_route[idx].x();
+		segment_on_grid |= std::abs(a - b) < 0.01 && std::abs(a - (horizontal ? expected_shift.y() : expected_shift.x())) < 0.01;
+	}
+	QVERIFY(segment_on_grid);
+	QVERIFY(relationship->getDiagramLayout().isEmpty());
+	widget.getOperationList()->undoOperation();
+	QVERIFY(relationship->getSegmentShifts().empty());
+	relationship_view->invalidateRoute();
+	const auto employee_position = employee->getPosition(), company_position = company->getPosition();
+	const auto source_before = relationship_view->getMdmEndpoint(BaseRelationship::SrcTable);
+	const auto target_before = relationship_view->getMdmEndpoint(BaseRelationship::DstTable);
+	const auto translated = segment_start + QPoint(34, 30);
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, segment_start);
+	QTest::mouseMove(viewport->viewport(), translated);
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, translated);
+	const auto translated_route = relationship->getDiagramLayout().route;
+	QVERIFY(translated_route.size() >= 2);
+	QVERIFY(relationship_view->getMdmEndpoint(BaseRelationship::SrcTable) != source_before);
+	QVERIFY(relationship_view->getMdmEndpoint(BaseRelationship::DstTable) != target_before);
+	QCOMPARE(employee->getPosition(), employee_position);
+	QCOMPARE(company->getPosition(), company_position);
+	const auto rendered_route = relationship_view->getDiagramRoute();
+	const auto pointer = viewport->mapToScene(translated);
+	const auto scene_delta = pointer - viewport->mapToScene(segment_start);
+	const auto grabbed = horizontal ? QPointF(pointer.x(), longest_segment.y1() + scene_delta.y()) :
+									  QPointF(longest_segment.x1() + scene_delta.x(), pointer.y());
+	const auto grid_point = ObjectsScene::alignPointToGrid(grabbed);
+	bool route_on_grid = false;
+	for(size_t idx = 1; idx < rendered_route.size(); ++idx)
+	{
+		QVERIFY(rendered_route[idx].x() == rendered_route[idx - 1].x() || rendered_route[idx].y() == rendered_route[idx - 1].y());
+		const auto segment = QRectF(rendered_route[idx - 1], rendered_route[idx]).normalized();
+		route_on_grid |= segment.adjusted(-0.01, -0.01, 0.01, 0.01).contains(grid_point);
+	}
+	QVERIFY(route_on_grid);
+	ObjectsScene::setAlignObjectsToGrid(false);
+	QTemporaryDir moved_model;
+	QVERIFY(moved_model.isValid());
+	const auto moved_file = moved_model.filePath("translated.dbm");
+	widget.saveModel(moved_file);
+	verifyUpstreamMdmExport(moved_file, true);
+
+	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, viewport->mapFromScene(grid_point));
+	QVERIFY(relationship->getDiagramLayout().isEmpty());
+	widget.getOperationList()->undoOperation();
+	QVERIFY(relationship->getDiagramLayout().route == translated_route);
+	widget.getOperationList()->undoOperation();
+	QVERIFY(relationship->getDiagramLayout().isEmpty());
+	auto *employee_view = dynamic_cast<TableView *>(employee->getOverlyingObject());
+	QVERIFY(employee_view);
+	const auto employee_bounds = employee_view->sceneBoundingRect();
+	const auto fixed_target = relationship_view->getMdmEndpoint(BaseRelationship::DstTable);
+	const auto resize_start = viewport->mapFromScene(employee_bounds.bottomRight() - QPointF(5, 5));
+	const auto resize_end = resize_start + QPoint(42, 33);
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, resize_start);
+	QTest::mouseMove(viewport->viewport(), resize_end);
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, resize_end);
+	QVERIFY(employee_view->sceneBoundingRect().width() > employee_bounds.width());
+	QCOMPARE(relationship->getDiagramLayout().anchors[0].side, DiagramSide::Automatic);
+	QVERIFY(QLineF(relationship_view->getMdmEndpoint(BaseRelationship::DstTable), fixed_target).length() < 0.01);
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(employee_view->sceneBoundingRect(), employee_bounds);
+	QVERIFY(relationship->getDiagramLayout().isEmpty());
+	RelationshipView::setLineStyle(saved_line_style);
+	relationship_view->invalidateRoute();
+	const auto from = viewport->mapFromScene(relationship_view->getMdmEndpoint(BaseRelationship::DstTable));
+	found_form = false;
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::AltModifier, from);
+	QTest::mouseMove(viewport->viewport(), center(vendor));
+	confirm();
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::AltModifier, center(vendor));
+	QVERIFY(found_form);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	QCOMPARE(fk->getReferencedTable(), static_cast<BaseTable *>(vendor));
+	QVERIFY(employee->getIndex("venemp1__"));
+	QVERIFY(!employee->getIndex("comemp1__"));
+	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("venemp_"));
+	QCOMPARE(address->getPrimaryKey()->getName(), QStringLiteral("venempadr_"));
+	QCOMPARE(billing->getName(), QStringLiteral("led_venempadr_billing"));
+	QVERIFY(ledger->getIndex("led_venempadr_billing"));
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(fk->getReferencedTable(), static_cast<BaseTable *>(company));
+	QCOMPARE(address->getPrimaryKey()->getName(), QStringLiteral("comempadr_"));
+	widget.getOperationList()->redoOperation();
+	QCOMPARE(fk->getReferencedTable(), static_cast<BaseTable *>(vendor));
+	QCOMPARE(address->getPrimaryKey()->getName(), QStringLiteral("venempadr_"));
+
+	auto *vendor_column = employee->getColumn("ven__");
+	QVERIFY(vendor_column);
+	const auto create_unique = [&](const QString &name, bool composite) {
+		auto *unique = new Constraint;
+		unique->setName(name);
+		unique->setConstraintType(ConstraintType::Unique);
+		unique->addColumn(vendor_column, Constraint::SourceCols);
+		if(composite)
+			unique->addColumn(employee->getPrimaryKey()->getColumn(0, Constraint::SourceCols), Constraint::SourceCols);
+		employee->addConstraint(unique);
+	};
+	create_unique("one_link_u", false);
+	create_unique("link_and_owner_u", true);
+	auto *rewired = dynamic_cast<RelationshipView *>(model->getRelationship(employee, vendor, fk)->getOverlyingObject());
+	QVERIFY(rewired);
+	const auto endpoint = viewport->mapFromScene(rewired->getMdmEndpoint(BaseRelationship::DstTable));
+	const auto empty = viewport->mapFromScene(QPointF(480, 440));
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::AltModifier, endpoint);
+	QTest::mouseMove(viewport->viewport(), empty);
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::AltModifier, empty);
+	QVERIFY(!employee->getColumn("ven__"));
+	QVERIFY(!employee->getIndex("venemp1__"));
+	QVERIFY(!employee->getConstraint("one_link_u"));
+	QCOMPARE(employee->getConstraint("link_and_owner_u")->getColumnCount(Constraint::SourceCols), 1u);
+	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("emp_"));
+	QCOMPARE(billing->getName(), QStringLiteral("led_empadr_billing"));
+	QVERIFY(ledger->getIndex("led_empadr_billing"));
+	widget.getOperationList()->undoOperation();
+	QVERIFY(employee->getColumn("ven__"));
+	QVERIFY(employee->getConstraint("one_link_u"));
+	QCOMPARE(employee->getConstraint("link_and_owner_u")->getColumnCount(Constraint::SourceCols), 2u);
+	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("venemp_"));
+
+	const auto company_pos = center(company);
+	const auto detour = company_pos + QPoint(40, 35);
+	found_form = false;
+	action->trigger();
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, company_pos);
+	QTest::mouseMove(viewport->viewport(), detour);
+	QTest::mouseMove(viewport->viewport(), company_pos);
+	confirm();
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, company_pos);
+	QVERIFY(found_form);
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	auto *self_fk = company->getConstraint("com0__");
+	QVERIFY(self_fk);
+	auto *self_relationship = model->getRelationship(company, company, self_fk);
+	const auto self_link = Mdm::describeLink(self_relationship);
+	QVERIFY(self_link && self_link->kind == Mdm::Kind::Ownership && !self_link->in_path);
+	bool found_label = false;
+	QTimer::singleShot(0, &widget, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		auto *label = form->findChild<QLineEdit *>("mdm_relationship_suffix");
+		found_label = label && label->isVisible();
+		if(!found_label)
+		{
+			form->reject();
+			return;
+		}
+		label->setText("secondary");
+		form->findChild<QPushButton *>("accept_btn")->click();
+	});
+	widget.showObjectForm(ObjectType::BaseRelationship, self_relationship);
+	QVERIFY(found_label);
+	QCOMPARE(self_fk->getName(), QStringLiteral("com0__secondary"));
+	QVERIFY(company->getColumn("com__secondary"));
+	QVERIFY(company->getIndex("com0__secondary"));
+	QCOMPARE(Mdm::describeLink(self_relationship)->role, QStringLiteral("secondary"));
+}
+
+void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
+{
+	const bool saved_placeholders = BaseObjectView::isPlaceholderEnabled();
+	const auto restore = qScopeGuard([&]() { BaseObjectView::setPlaceholderEnabled(saved_placeholders); });
+	BaseObjectView::setPlaceholderEnabled(false);
+
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto create_table = [&](const QString &name, const QString &key_name, const QPointF &position) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model->getObject("public", ObjectType::Schema));
+		table->setPosition(position);
+		auto *column = new Column;
+		column->setName(key_name);
+		column->setType(PgSqlType("integer"));
+		table->addColumn(column);
+		auto *primary = new Constraint;
+		primary->setName(key_name);
+		primary->setConstraintType(ConstraintType::PrimaryKey);
+		primary->addColumn(column, Constraint::SourceCols);
+		table->addConstraint(primary);
+		model->addTable(table);
+		return table;
+	};
+	auto *parent = create_table("crm_m", "crm_", {0, 0});
+	auto *child = create_table("crm_customer", "crmcus_", {280, 220});
+	widget.resize(1000, 700);
+	widget.show();
+	auto *scene = widget.getScene();
+	auto *view = widget.getViewport();
+	scene->setSceneRect(QRectF(-200, -150, 1000, 700));
+	view->centerOn(320, 170);
+
+	const auto find_membership = [&]() -> QGraphicsPathItem * {
+		for(auto *item : scene->items())
+			if(item->zValue() == -50)
+				return dynamic_cast<QGraphicsPathItem *>(item);
+		return nullptr;
+	};
+	QTRY_VERIFY(find_membership());
+	auto *edge = find_membership();
+	auto *child_view = dynamic_cast<TableView *>(child->getOverlyingObject());
+	auto *parent_view = dynamic_cast<TableView *>(parent->getOverlyingObject());
+	QVERIFY(child_view);
+	QVERIFY(parent_view);
+	QCOMPARE(edge->pen(), RelationshipView::mdmLinePen());
+	const auto initial_route = scene->moduleMembershipRoute(child_view);
+	QCOMPARE(initial_route.size(), size_t(3));
+	bool rounded = false;
+	for(int i = 0; i < edge->path().elementCount(); ++i)
+		rounded |= edge->path().elementAt(i).isCurveTo();
+	QVERIFY(rounded);
+	const auto old_parent_endpoint = initial_route.front();
+	const auto child_bounds = child_view->sceneBoundingRect();
+	const auto parent_bounds = parent_view->sceneBoundingRect();
+	child_view->setLayoutPosition(QPointF(child_bounds.left(), parent_bounds.top()));
+	scene->refreshModuleMemberships();
+	const auto straight = scene->moduleMembershipRoute(child_view);
+	QCOMPARE(straight.size(), size_t(2));
+	QVERIFY(std::abs(straight.front().y() - straight.back().y()) < 0.01);
+	child_view->setLayoutPosition(child_bounds.topLeft());
+	scene->refreshModuleMemberships();
+	const auto start = child_view->pos();
+	const auto original = edge->path();
+	QString diagnostic;
+	const auto visible_endpoint = [&]() {
+		const auto path = edge->path();
+		if(path.elementCount() < 5 || !edge->boundingRect().contains(path.controlPointRect()))
+		{
+			diagnostic = QStringLiteral("The membership item's bounding rectangle does not contain its painted path.");
+			return false;
+		}
+		const auto square = path.toSubpathPolygons().last().boundingRect();
+		const auto table = child_view->sceneBoundingRect();
+		const double distance = std::min({std::abs(square.left() - table.right()), std::abs(square.right() - table.left()),
+										  std::abs(square.top() - table.bottom()), std::abs(square.bottom() - table.top())});
+		if(distance >= 0.1)
+		{
+			diagnostic = QStringLiteral("Distance between the square and the table: %1").arg(distance);
+			return false;
+		}
+
+		const QImage image = view->viewport()->grab().toImage();
+		const auto marked_area = view->mapFromScene(square.adjusted(-1, -1, 1, 1)).boundingRect();
+		const auto ratio = image.devicePixelRatio();
+		const auto pixels = QRectF(QPointF(marked_area.topLeft()) * ratio, QSizeF(marked_area.size()) * ratio)
+							.toAlignedRect().intersected(image.rect());
+		const auto pen_color = edge->pen().color();
+		int painted_pixels = 0;
+		for(int y = pixels.top(); y <= pixels.bottom(); ++y)
+			for(int x = pixels.left(); x <= pixels.right(); ++x)
+			{
+				const auto color = image.pixelColor(x, y);
+				if(std::abs(color.red() - pen_color.red()) + std::abs(color.green() - pen_color.green()) +
+						std::abs(color.blue() - pen_color.blue()) < 72)
+					++painted_pixels;
+			}
+		diagnostic = QStringLiteral("Painted pixels at square: %1").arg(painted_pixels);
+		return painted_pixels > 8;
+	};
+	QVERIFY2(visible_endpoint(), qPrintable(diagnostic));
+	const bool saved_grid = ObjectsScene::isAlignObjectsToGrid();
+	const auto restore_grid = qScopeGuard([&]() { ObjectsScene::setAlignObjectsToGrid(saved_grid); });
+	ObjectsScene::setAlignObjectsToGrid(true);
+	const auto press = view->mapFromScene(child_view->sceneBoundingRect().center());
+	const auto drop = press + QPoint(100, 54);
+	const auto history_before_move = widget.getOperationList()->getCurrentIndex();
+	const QSignalSpy move_events(scene, &ObjectsScene::s_objectsMoved);
+	QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, press);
+	QTest::mouseMove(view->viewport(), drop);
+	QTRY_VERIFY(child_view->pos() != start && edge->path() != original);
+	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
+	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, drop);
+	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
+	QCOMPARE(child_view->pos(), ObjectsScene::alignPointToGrid(child_view->pos()));
+	QVERIFY2(!move_events.isEmpty(), qPrintable(QStringLiteral("selected=%1, grabber=%2, history=%3")
+			.arg(child_view->isSelected()).arg(scene->mouseGrabberItem() != nullptr).arg(widget.getOperationList()->getCurrentIndex())));
+	QVERIFY(QLineF(scene->moduleMembershipRoute(child_view).front(), old_parent_endpoint).length() < 0.01);
+	QVERIFY(child->getDiagramLayout().anchors[0].side != DiagramSide::Automatic);
+	QCOMPARE(child->getDiagramLayout().anchors[1].side, DiagramSide::Automatic);
+	QVERIFY(widget.getOperationList()->getCurrentIndex() > history_before_move);
+	const auto moved = child_view->pos();
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(widget.getOperationList()->getCurrentIndex(), history_before_move);
+	QCOMPARE(child->getPosition(), start);
+	QCOMPARE(child_view->pos(), start);
+	QVERIFY(child->getDiagramLayout().isEmpty());
+	widget.getOperationList()->redoOperation();
+	QCOMPARE(child_view->pos(), moved);
+	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
+
+	const auto square = edge->path().toSubpathPolygons().last().boundingRect();
+	const auto bounds = child_view->sceneBoundingRect();
+	const auto anchor_start = view->mapFromScene(square.center());
+	const double anchor_offset = square.center().y() < bounds.center().y() ? 0.8 : 0.2;
+	const auto anchor_end = view->mapFromScene(QPointF(bounds.left(), bounds.top() + anchor_offset * bounds.height()));
+	QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, anchor_start);
+	QTest::mouseMove(view->viewport(), anchor_end);
+	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, anchor_end);
+	QCOMPARE(child->getDiagramLayout().anchors[1].side, DiagramSide::Left);
+	QVERIFY(child->getDiagramLayout().anchors[0].side != DiagramSide::Automatic);
+	const auto anchored = RelationshipView::anchorGeometry(bounds, child->getDiagramLayout().anchors[1]).first;
+	QVERIFY(std::abs(anchored.y() - ObjectsScene::alignPointToGrid(anchored).y()) < 0.01);
+	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
+
+	child_view->setSelected(true);
+	const auto fixed_endpoint = scene->moduleMembershipRoute(child_view).front();
+	const auto original_bounds = child_view->sceneBoundingRect();
+	const struct { int x_sign; int y_sign; Qt::CursorShape cursor; } handles[] = {
+		{-1, -1, Qt::SizeFDiagCursor}, {0, -1, Qt::SizeVerCursor}, {1, -1, Qt::SizeBDiagCursor},
+		{-1, 0, Qt::SizeHorCursor}, {1, 0, Qt::SizeHorCursor},
+		{-1, 1, Qt::SizeBDiagCursor}, {0, 1, Qt::SizeVerCursor}, {1, 1, Qt::SizeFDiagCursor}
+	};
+	for(const auto &handle : handles)
+	{
+		const double x = handle.x_sign == 0 ? original_bounds.center().x() :
+					 handle.x_sign < 0 ? original_bounds.left() + 5 : original_bounds.right() - 5;
+		const double y = handle.y_sign == 0 ? original_bounds.center().y() :
+					 handle.y_sign < 0 ? original_bounds.top() + 5 : original_bounds.bottom() - 5;
+		const auto resize_start = view->mapFromScene(QPointF(x, y));
+		const auto resize_end = resize_start + QPoint(36 * handle.x_sign, 29 * handle.y_sign);
+		QMouseEvent hover(QEvent::MouseMove, resize_start, view->viewport()->mapToGlobal(resize_start),
+						  Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+		QApplication::sendEvent(view->viewport(), &hover);
+		QCOMPARE(view->viewport()->cursor().shape(), handle.cursor);
+		QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, resize_start);
+		QTest::mouseMove(view->viewport(), resize_end);
+		QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, resize_end);
+		const auto resized = child_view->sceneBoundingRect();
+		const auto geometry = QStringLiteral("Handle (%1, %2) initial (%3, %4, %5, %6) resized (%7, %8, %9, %10)")
+			.arg(handle.x_sign).arg(handle.y_sign)
+			.arg(original_bounds.x()).arg(original_bounds.y()).arg(original_bounds.width()).arg(original_bounds.height())
+			.arg(resized.x()).arg(resized.y()).arg(resized.width()).arg(resized.height());
+		QCOMPARE(resized.width() > original_bounds.width(), handle.x_sign != 0);
+		QCOMPARE(resized.height() > original_bounds.height(), handle.y_sign != 0);
+		if(handle.x_sign <= 0)
+			QVERIFY2(std::abs(resized.right() - original_bounds.right()) < 0.1, qPrintable(geometry));
+		if(handle.x_sign >= 0)
+			QVERIFY(std::abs(resized.left() - original_bounds.left()) < 0.1);
+		if(handle.y_sign <= 0)
+			QVERIFY(std::abs(resized.bottom() - original_bounds.bottom()) < 0.1);
+		if(handle.y_sign >= 0)
+			QVERIFY(std::abs(resized.top() - original_bounds.top()) < 0.1);
+		const QPointF moving_edge(handle.x_sign < 0 ? resized.left() : resized.right(),
+								  handle.y_sign < 0 ? resized.top() : resized.bottom());
+		const auto grid = ObjectsScene::alignPointToGrid(moving_edge);
+		if(handle.x_sign)
+			QVERIFY(std::abs(grid.x() - moving_edge.x()) < 0.1);
+		if(handle.y_sign)
+			QVERIFY(std::abs(grid.y() - moving_edge.y()) < 0.1);
+		QVERIFY(QLineF(scene->moduleMembershipRoute(child_view).front(), fixed_endpoint).length() < 0.01);
+		QCOMPARE(child->getDiagramLayout().anchors[1].side, DiagramSide::Automatic);
+		if(&handle != &handles[7])
+		{
+			widget.getOperationList()->undoOperation();
+			QCOMPARE(child_view->sceneBoundingRect(), original_bounds);
+			QCOMPARE(child->getDiagramLayout().anchors[1].side, DiagramSide::Left);
+		}
+	}
+	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
+
+	ObjectsScene::setAlignObjectsToGrid(false);
+	const auto membership_route = scene->moduleMembershipRoute(child_view);
+	QVERIFY(membership_route.size() >= 2);
+	QLineF longest;
+	for(size_t idx = 1; idx < membership_route.size(); ++idx)
+	{
+		const QLineF segment(membership_route[idx - 1], membership_route[idx]);
+		if(segment.length() > longest.length())
+			longest = segment;
+	}
+	const auto route_start = view->mapFromScene(longest.center());
+	const auto route_end = route_start + QPoint(38, -25);
+	QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, route_start);
+	QTest::mouseMove(view->viewport(), route_end);
+	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, route_end);
+	QVERIFY(child->getDiagramLayout().route.size() >= 2);
+	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
+
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	const auto file = temporary.filePath("layout.dbm");
+	widget.saveModel(file);
+	DatabaseModel loaded;
+	loaded.createSystemObjects(false);
+	loaded.loadModel(file);
+	auto *restored = loaded.getTable("public.crm_customer");
+	QVERIFY(restored);
+	QCOMPARE(restored->getDiagramLayout().table_size, child->getDiagramLayout().table_size);
+	QVERIFY(restored->getDiagramLayout().anchors == child->getDiagramLayout().anchors);
+	QVERIFY(restored->getDiagramLayout().route == child->getDiagramLayout().route);
+	verifyUpstreamMdmExport(file, false);
+
+	QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier, route_end);
+	QVERIFY(child->getDiagramLayout().route.empty());
+	QCOMPARE(child->getDiagramLayout().anchors[1].side, DiagramSide::Automatic);
+	QCOMPARE(child->getDiagramLayout().table_size, restored->getDiagramLayout().table_size);
+
+	// A straight route must stay possible when the child moves below the parent.
+	auto layout = child->getDiagramLayout();
+	layout.anchors[0] = {DiagramSide::Right, 0.5};
+	child->setDiagramLayout(layout);
+	scene->refreshModuleMemberships();
+	const auto current_child = child_view->sceneBoundingRect();
+	const auto current_parent = parent_view->sceneBoundingRect();
+	const auto aligned_start = view->mapFromScene(current_child.center());
+	const auto aligned_end = view->mapFromScene(QPointF(current_parent.center().x(), current_child.center().y()));
+	QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, aligned_start);
+	QTest::mouseMove(view->viewport(), aligned_end);
+	QCOMPARE(child->getDiagramLayout().anchors[0].side, DiagramSide::Bottom);
+	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, aligned_end);
+	QCOMPARE(child->getDiagramLayout().anchors[0].side, DiagramSide::Bottom);
+	QCOMPARE(scene->moduleMembershipRoute(child_view).size(), size_t(2));
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(child_view->sceneBoundingRect(), current_child);
+	QCOMPARE(child->getDiagramLayout().anchors[0].side, DiagramSide::Right);
+}
+
+void ModelWidgetTest::mdmRoutingMovesAcrossTableSidesWithFewestBends()
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto add_table = [&](const QString &name, const QPointF &position, const QSizeF &size) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model->getObject("public", ObjectType::Schema));
+		table->setPosition(position);
+		DiagramLayout layout;
+		layout.table_size = size;
+		table->setDiagramLayout(layout);
+		model->addTable(table);
+		return dynamic_cast<TableView *>(table->getOverlyingObject());
+	};
+	auto *left = add_table("route_left", {0, 0}, {180, 360});
+	auto *right = add_table("route_right", {400, 70}, {200, 170});
+	QVERIFY(left && right);
+	const auto stubs = RelationshipView::mdmRouteClearance(false);
+	const auto automatic = RelationshipView::routeMdmLink(left, right, {}, stubs);
+	QCOMPARE(automatic.points.size(), size_t(2));
+	QCOMPARE(automatic.directions[0], QPointF(1, 0));
+	QCOMPARE(automatic.directions[1], QPointF(-1, 0));
+
+	const auto left_bounds = left->sceneBoundingRect(), right_bounds = right->sceneBoundingRect();
+	const auto drag_point = QPointF((left_bounds.right() + right_bounds.left()) / 2, left_bounds.bottom() + 100);
+	const auto whole = RelationshipView::routeMdmLink(left, right, {}, stubs, drag_point);
+	QCOMPARE(whole.points.size(), size_t(4));
+	QCOMPARE(whole.directions[0], QPointF(0, 1));
+	QCOMPARE(whole.directions[1], QPointF(0, 1));
+	QVERIFY(std::abs(whole.points[1].y() - drag_point.y()) < 0.01);
+	QVERIFY(std::abs(whole.points[2].y() - drag_point.y()) < 0.01);
+
+	DiagramLayout pinned;
+	pinned.anchors[1] = {DiagramSide::Bottom, 0.2};
+	const auto single = RelationshipView::routeMdmLink(left, right, pinned, stubs, {},
+													  {DiagramAnchor{DiagramSide::Right, 0.5}, DiagramAnchor{}});
+	QCOMPARE(single.points.size(), size_t(3));
+	QCOMPARE(single.directions[0], QPointF(1, 0));
+	QCOMPARE(single.directions[1], QPointF(0, 1));
+	QCOMPARE(single.points.back(), RelationshipView::anchorGeometry(right_bounds, pinned.anchors[1]).first);
+	QVERIFY(single.points.front().y() > right_bounds.bottom());
+
+	const std::array<DiagramAnchor, 2> stationary {DiagramAnchor{}, {DiagramSide::Left, 0.3}};
+	const auto retained = RelationshipView::anchorsAfterMdmTableChange(left, right, stationary, false);
+	QVERIFY(retained == stationary);
+
+	left->setLayoutPosition({0, right_bounds.center().y()});
+	const auto slid = RelationshipView::anchorsAfterMdmTableChange(left, right, stationary, false);
+	QCOMPARE(slid[1].side, DiagramSide::Left);
+	QVERIFY(slid[1].offset > stationary[1].offset);
+	DiagramLayout after_sliding;
+	after_sliding.anchors = slid;
+	QCOMPARE(RelationshipView::routeMdmLink(left, right, after_sliding, stubs).points.size(), size_t(2));
+
+	left->setLayoutPosition({right_bounds.left() + 20, right_bounds.bottom() + 140});
+	const auto changed_edge = RelationshipView::anchorsAfterMdmTableChange(left, right, stationary, false);
+	QCOMPARE(changed_edge[1].side, DiagramSide::Bottom);
+	DiagramLayout after_changing_edge;
+	after_changing_edge.anchors = changed_edge;
+	QCOMPARE(RelationshipView::routeMdmLink(left, right, after_changing_edge, stubs).points.size(), size_t(2));
 }
 
 void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()
@@ -5244,25 +6185,30 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()
 	QTest::addColumn<bool>("outside_path");
 	QTest::addColumn<bool>("mandatory");
 	QTest::addColumn<bool>("cancel");
+	QTest::addColumn<QString>("constraint_name");
 
 	QTest::newRow("membership") << QStringLiteral("mdm_membership") << QStringLiteral("customer")
-		<< QStringLiteral("_m") << QStringLiteral("cus") << false << false << false;
+		<< QStringLiteral("_m") << QStringLiteral("cus") << false << false << false << QString();
 	QTest::newRow("ownership with namespace endpoint") << QStringLiteral("mdm_ownership") << QStringLiteral("cus_attribute_m")
-		<< QStringLiteral("_r") << QStringLiteral("cusatr") << false << true << false;
-	QTest::newRow("ownership outside path") << QStringLiteral("mdm_ownership") << QStringLiteral("cus_attribute_m")
-		<< QStringLiteral("_r") << QString() << true << false << false;
+		<< QStringLiteral("_r") << QStringLiteral("cusatr") << false << true << false << QStringLiteral("cusatrval2__relatedItem");
+	QTest::newRow("ownership outside path") << QStringLiteral("mdm_ownership_outside_path") << QStringLiteral("cus_attribute_m")
+		<< QStringLiteral("_r") << QString() << true << false << false << QStringLiteral("val_cus__relatedItem");
 	QTest::newRow("descriptive") << QStringLiteral("mdm_descriptive") << QStringLiteral("customer")
-		<< QStringLiteral("_d") << QStringLiteral("cus") << false << true << false;
+		<< QStringLiteral("_d") << QStringLiteral("cus") << false << true << false << QStringLiteral("cus0val_relatedItem");
 	QTest::newRow("descriptive nullable") << QStringLiteral("mdm_descriptive") << QStringLiteral("customer")
-		<< QStringLiteral("_e") << QStringLiteral("cus") << false << false << false;
+		<< QStringLiteral("_e") << QStringLiteral("cus") << false << false << false << QStringLiteral("cus0val_relatedItem");
+	QTest::newRow("descriptive outside path") << QStringLiteral("mdm_descriptive_outside_path") << QStringLiteral("customer")
+		<< QStringLiteral("_d") << QString() << true << true << false << QStringLiteral("cus_val_relatedItem");
+	QTest::newRow("descriptive outside path nullable") << QStringLiteral("mdm_descriptive_outside_path") << QStringLiteral("customer")
+		<< QStringLiteral("_e") << QString() << true << false << false << QStringLiteral("cus_val_relatedItem");
 	QTest::newRow("reference") << QStringLiteral("mdm_reference") << QStringLiteral("customer")
-		<< QStringLiteral("_r") << QString() << false << false << false;
+		<< QStringLiteral("_r") << QString() << false << false << false << QStringLiteral("cus_val_relatedItem");
 	QTest::newRow("reference to external dictionary") << QStringLiteral("mdm_reference") << QStringLiteral("customer")
-		<< QStringLiteral("_d") << QString() << false << true << false;
+		<< QStringLiteral("_d") << QString() << false << true << false << QStringLiteral("cus_val_relatedItem");
 	QTest::newRow("reference to namespace without physical FK to it") << QStringLiteral("mdm_reference") << QStringLiteral("customer")
-		<< QStringLiteral("_m") << QStringLiteral("cusatr") << false << false << false;
+		<< QStringLiteral("_m") << QStringLiteral("cusatr") << false << false << false << QStringLiteral("cus0_relatedItem");
 	QTest::newRow("invalid and canceled") << QStringLiteral("mdm_descriptive") << QStringLiteral("customer")
-		<< QStringLiteral("_d") << QStringLiteral("cus") << false << true << true;
+		<< QStringLiteral("_d") << QStringLiteral("cus") << false << true << true << QString();
 }
 
 void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
@@ -5274,6 +6220,9 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QFETCH(bool, outside_path);
 	QFETCH(bool, mandatory);
 	QFETCH(bool, cancel);
+	QFETCH(QString, constraint_name);
+	const bool ownership = action_name == "mdm_ownership" || action_name == "mdm_ownership_outside_path";
+	const bool descriptive = action_name == "mdm_descriptive" || action_name == "mdm_descriptive_outside_path";
 
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
@@ -5319,15 +6268,15 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, from);
 	QTest::mouseMove(view->viewport(), to);
 
-	bool found_form = false;
+	bool found_form = false, shown_outside_path = false, shown_mandatory = false;
 	QString shown_path, validation_error;
 	QTimer::singleShot(0, &widget, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		if(!form || form->objectName() != "mdm_module_form")
 			return;
 		found_form = true;
-		if(outside_path)
-			form->findChild<QCheckBox *>("mdm_outside_path")->setChecked(true);
+		if(ownership || descriptive)
+			shown_outside_path = form->findChild<QCheckBox *>("mdm_outside_path")->isChecked();
 		if(action_name == "mdm_reference")
 		{
 			auto *path_box = form->findChild<QComboBox *>("mdm_module_parent");
@@ -5336,13 +6285,15 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 		shown_path = form->findChild<QLabel *>("mdm_path")->text();
 		form->findChild<QLineEdit *>("mdm_module_name")->setText("value");
 		form->findChild<QLineEdit *>("mdm_module_mnemonic")->setText(cancel ? "12" : "val");
-		auto *purpose_box = form->findChild<QComboBox *>("mdm_module_purpose");
-		purpose_box->setCurrentIndex(purpose_box->findData(purpose));
-		form->findChild<QComboBox *>("mdm_key_type")->setCurrentText("uuid");
+		const QStringList suffixes {"", "_d", "_e", "_r", "_l", "_m"};
+		auto *purpose_box = form->findChild<QButtonGroup *>("mdm_module_purpose");
+		purpose_box->button(suffixes.indexOf(purpose))->setChecked(true);
 		if(action_name != "mdm_membership")
 		{
-			form->findChild<QComboBox *>("mdm_required")->setCurrentIndex(mandatory ? 0 : 1);
-			form->findChild<QLineEdit *>("mdm_relationship_role")->setText("related");
+			auto *mandatory_checkbox = form->findChild<QCheckBox *>("mdm_mandatory");
+			shown_mandatory = mandatory_checkbox->isChecked();
+			mandatory_checkbox->setChecked(mandatory);
+			form->findChild<QLineEdit *>("mdm_relationship_role")->setText("relatedItem");
 		}
 		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 		if(form->result() != QDialog::Accepted)
@@ -5354,6 +6305,8 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, to);
 	QVERIFY(found_form);
 	QCOMPARE(shown_path, path.isEmpty() ? QStringLiteral("Root") : path);
+	QCOMPARE(shown_outside_path, outside_path);
+	QCOMPARE(shown_mandatory, ownership || descriptive);
 	if(cancel)
 	{
 		QVERIFY(!validation_error.isEmpty());
@@ -5368,12 +6321,11 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	auto *created = model->getTable(signature);
 	QVERIFY(created);
 	QCOMPARE(created->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getName(), path + "val_");
+	QCOMPARE(created->getPrimaryKey()->getName(), path + "val_");
 	QVERIFY(QLineF(created->getPosition(), QPointF(480, 300)).length() < 3.0);
 	const bool membership = action_name == "mdm_membership";
-	const bool ownership = action_name == "mdm_ownership";
-	const bool descriptive = action_name == "mdm_descriptive";
 	const bool namespace_reference = action_name == "mdm_reference" && purpose == "_m";
-	const auto fk_name = (ownership ? QStringLiteral("cus__") : namespace_reference ? QStringLiteral("cus_") : path + "val_") + "related";
+	const auto fk_name = (ownership ? QStringLiteral("cus__") : namespace_reference ? QStringLiteral("cus_") : path + "val_") + "relatedItem";
 	if(membership)
 	{
 		QCOMPARE(created->getColumnCount(), 1u);
@@ -5383,8 +6335,11 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	{
 		auto *owner = ownership ? created : customer;
 		auto *target = (ownership || namespace_reference) ? customer : created;
-		auto *fk = dynamic_cast<Constraint *>(owner->getObject("fk_" + fk_name, ObjectType::Constraint));
+		auto *fk = dynamic_cast<Constraint *>(owner->getObject(constraint_name, ObjectType::Constraint));
 		QVERIFY(fk);
+		auto *index = Mdm::foreignKeyIndex(owner, fk);
+		QVERIFY(index);
+		QCOMPARE(index->getName(), constraint_name);
 		QCOMPARE(fk->getReferencedTable(), target);
 		QCOMPARE(owner->getColumn(fk_name)->isNotNull(), mandatory);
 		if(ownership)
@@ -5394,9 +6349,9 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 		const auto link = Mdm::describeLink(relationship);
 		QVERIFY(link);
 		QCOMPARE(link->kind, ownership ? Mdm::Kind::Ownership : descriptive ? Mdm::Kind::Descriptive : Mdm::Kind::Reference);
-		QCOMPARE(link->in_path, descriptive || (ownership && !outside_path));
+		QCOMPARE(link->in_path, (ownership || descriptive) && !outside_path);
 		QCOMPARE(link->graphical_target, ownership ? attributes : created);
-		QCOMPARE(link->role, QStringLiteral("related"));
+		QCOMPARE(link->role, QStringLiteral("relatedItem"));
 		if(descriptive)
 		{
 			auto *relationship_view = dynamic_cast<RelationshipView *>(relationship->getOverlyingObject());
@@ -5407,7 +6362,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 			});
 			QVERIFY(marker != items.end());
 			const auto glyph = static_cast<QGraphicsPathItem *>(*marker)->path();
-			QCOMPARE(glyph.toSubpathPolygons().size(), mandatory ? 1 : 2);
+			QCOMPARE(glyph.toSubpathPolygons().size(), (mandatory ? 1 : 2) + (outside_path ? 1 : 0));
 		}
 	}
 
@@ -5432,25 +6387,12 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	{
 		const auto link = Mdm::describeLink(loaded.getRelationship(0, ObjectType::BaseRelationship));
 		QVERIFY(link);
+		QCOMPARE(link->kind, ownership ? Mdm::Kind::Ownership : descriptive ? Mdm::Kind::Descriptive : Mdm::Kind::Reference);
+		QCOMPARE(link->in_path, (ownership || descriptive) && !outside_path);
 		QCOMPARE(link->graphical_target->getSignature(), ownership ? QStringLiteral("public.cus_attribute_m") : signature);
 		QVERIFY(loaded.getSourceCode(SchemaParser::SqlCode).contains("FOREIGN KEY"));
 	}
-	const auto upstream_cli = qEnvironmentVariable("MDM_UPSTREAM_CLI");
-	if(!upstream_cli.isEmpty())
-	{
-		const auto sql_file = temporary.filePath("upstream.sql");
-		QProcess exporter;
-		auto environment = QProcessEnvironment::systemEnvironment();
-	#ifdef Q_OS_WIN
-		environment.insert("PATH", environment.value("SystemRoot") + "\\System32");
-	#endif
-		exporter.setProcessEnvironment(environment);
-		exporter.start(upstream_cli, {"--export-to-file", "--input", file, "--output", sql_file});
-		QVERIFY2(exporter.waitForFinished(10000), qPrintable(exporter.errorString()));
-		QVERIFY2(exporter.exitCode() == 0, exporter.readAllStandardOutput().constData());
-		const auto sql = UtilsNs::loadFile(sql_file);
-		QCOMPARE(sql.contains("FOREIGN KEY"), !membership);
-	}
+	verifyUpstreamMdmExport(file, !membership);
 }
 
 QTEST_MAIN(ModelWidgetTest)

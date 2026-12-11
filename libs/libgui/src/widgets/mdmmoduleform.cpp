@@ -1,15 +1,22 @@
 /* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
 #include "mdmmoduleform.h"
+#include "mdmstandardcolumns.h"
 #include "databasemodel.h"
+#include "index.h"
 #include "operationlist.h"
+#include "objectsscene.h"
+#include <QButtonGroup>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
+#include <QRadioButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
 #include <memory>
@@ -30,17 +37,21 @@ void require(bool valid, const QString &message)
 }
 
 void addTableWithLink(DatabaseModel *model, OperationList *operations, std::unique_ptr<Table> table,
-					  Table *owner, std::unique_ptr<Column> column, std::unique_ptr<Constraint> foreign_key)
+					  Table *owner, std::unique_ptr<Column> column, std::unique_ptr<Constraint> foreign_key,
+					  std::unique_ptr<Index> index, std::unique_ptr<Table> default_root)
 {
 	// Validate and allocate beforehand. Register the edits in dependency order only after
 	// the native model has accepted them. This preserves the redo history on validation errors.
 	try
 	{
+		if(default_root)
+			model->addTable(default_root.get());
 		model->addTable(table.get());
 		if(owner)
 		{
 			owner->addColumn(column.get());
 			owner->addConstraint(foreign_key.get());
+			owner->addIndex(index.get());
 			model->updateTableFKRelationships(owner);
 			owner->setModified(true);
 		}
@@ -49,6 +60,8 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 	{
 		if(owner)
 		{
+			if(owner->getObjectIndex(index.get(), true) >= 0)
+				owner->removeObject(index.get());
 			if(owner->getObjectIndex(foreign_key.get(), true) >= 0)
 				owner->removeObject(foreign_key.get());
 			foreign_key->clearDependencies();
@@ -59,15 +72,20 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 		}
 		if(model->getObjectIndex(table.get()) >= 0)
 			model->removeTable(table.get());
+		if(default_root && model->getObjectIndex(default_root.get()) >= 0)
+			model->removeTable(default_root.get());
 		throw;
 	}
 
 	operations->startOperationChain();
+	if(default_root)
+		operations->registerObject(default_root.release(), Operation::ObjCreated);
 	operations->registerObject(table.release(), Operation::ObjCreated);
 	if(owner)
 	{
 		operations->registerObject(column.release(), Operation::ObjCreated, -1, owner);
 		operations->registerObject(foreign_key.release(), Operation::ObjCreated, -1, owner);
+		operations->registerObject(index.release(), Operation::ObjCreated, -1, owner);
 	}
 	operations->finishOperationChain();
 }
@@ -83,6 +101,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	const auto kind = origin ? std::optional<Kind>(origin->kind) : std::nullopt;
 	const bool ownership = kind == Kind::Ownership;
 	const bool descriptive = kind == Kind::Descriptive;
+	const bool supports_detachment = ownership || descriptive;
+	const bool outside_path_selected = supports_detachment && origin->outside_path;
 	const bool membership = kind == Kind::Membership;
 	const bool reference = kind == Kind::Reference;
 	const bool physical_link = origin && !membership;
@@ -92,7 +112,10 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_module_form"));
-	form.setWindowTitle(kind ? tr("New module through %1").arg(kinds.at(static_cast<int>(*kind))) : tr("New module"));
+	if(outside_path_selected)
+		form.setWindowTitle(ownership ? tr("New module through Ownership outside path") : tr("New module through Descriptive outside path"));
+	else
+		form.setWindowTitle(kind ? tr("New module through %1").arg(kinds.at(static_cast<int>(*kind))) : tr("New module"));
 	QFormLayout layout(&form);
 	QLineEdit name, mnemonic, role;
 	name.setObjectName(QStringLiteral("mdm_module_name"));
@@ -100,40 +123,46 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	mnemonic.setMaxLength(3);
 	role.setObjectName(QStringLiteral("mdm_relationship_role"));
 
-	QComboBox purpose, key_type, required, schema_choice, path_choice;
+	QComboBox schema_choice, path_choice, translated_table;
+	QLabel key_type;
+	QWidget purpose_buttons;
+	QGridLayout purpose_layout(&purpose_buttons);
+	purpose_layout.setContentsMargins(0, 0, 0, 0);
+	QButtonGroup purpose(&form);
+	purpose.setObjectName(QStringLiteral("mdm_module_purpose"));
+	const bool allow_data = !membership || isNamespace(start);
+	const struct { TableKind kind; QString label; bool enabled; } purposes[] = {
+		{TableKind::Business, tr("Business"), !descriptive && allow_data},
+		{TableKind::Dictionary, tr("Dictionary (_d)"), allow_data},
+		{TableKind::Enum, tr("Enum (_e)"), allow_data},
+		{TableKind::Register, tr("Register (_r)"), !descriptive && allow_data},
+		{TableKind::Translation, tr("Translation (_l)"), standalone || (ownership && !outside_path_selected && starting_module && !isNamespace(start))},
+		{TableKind::Namespace, tr("Namespace (_m)"), standalone || membership || reference}
+	};
+	for(const auto &item : purposes)
+	{
+		const int index = static_cast<int>(item.kind);
+		auto *button = new QRadioButton(item.label, &purpose_buttons);
+		button->setEnabled(item.enabled);
+		purpose.addButton(button, index);
+		purpose_layout.addWidget(button, index / 3, index % 3);
+		if(item.enabled && purpose.checkedId() < 0)
+			button->setChecked(true);
+	}
+	const auto table_kind = [&]() { return static_cast<TableKind>(purpose.checkedId()); };
+	const auto translating = [&]() { return table_kind() == TableKind::Translation; };
+	QCheckBox mandatory(tr("Mandatory"));
+	mandatory.setObjectName(QStringLiteral("mdm_mandatory"));
+	mandatory.setChecked(ownership || descriptive);
 	QCheckBox outside_path(tr("Outside path"));
 	outside_path.setObjectName(QStringLiteral("mdm_outside_path"));
-	purpose.setObjectName(QStringLiteral("mdm_module_purpose"));
+	outside_path.setChecked(outside_path_selected);
+	outside_path.setEnabled(!outside_path_selected);
 	key_type.setObjectName(QStringLiteral("mdm_key_type"));
-	required.setObjectName(QStringLiteral("mdm_required"));
 	schema_choice.setObjectName(QStringLiteral("mdm_schema"));
 	path_choice.setObjectName(QStringLiteral("mdm_module_parent"));
-	purpose.setPlaceholderText(tr("Choose purpose"));
-	if(!descriptive)
-	{
-		if(standalone || membership || reference)
-			purpose.addItem(tr("Namespace only (_m)"), QStringLiteral("_m"));
-		if(!membership || isNamespace(start))
-		{
-			purpose.addItem(tr("Business module (no suffix)"), QString());
-			purpose.addItem(tr("Registry (_r)"), QStringLiteral("_r"));
-		}
-	}
-	if(!membership || isNamespace(start))
-	{
-		purpose.addItem(tr("Dictionary (_d)"), QStringLiteral("_d"));
-		purpose.addItem(tr("Enum (_e)"), QStringLiteral("_e"));
-	}
-	purpose.setCurrentIndex(-1);
-
-	key_type.setPlaceholderText(tr("Choose type"));
-	key_type.addItems({QStringLiteral("smallint"), QStringLiteral("integer"), QStringLiteral("bigint"),
-					   QStringLiteral("uuid"), QStringLiteral("text")});
-	key_type.setCurrentIndex(-1);
-	required.setPlaceholderText(tr("Choose optionality"));
-	required.addItem(tr("Mandatory"), true);
-	required.addItem(tr("Optional"), false);
-	required.setCurrentIndex(ownership ? 0 : -1);
+	translated_table.setObjectName(QStringLiteral("mdm_translated_table"));
+	translated_table.setPlaceholderText(tr("Choose the table to translate"));
 
 	if(standalone)
 	{
@@ -155,22 +184,74 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		const QSignalBlocker blocker(&path_choice);
 		const auto previous = path_choice.currentData();
 		path_choice.clear();
-		path_choice.addItem(tr("Root module"), QString());
-		const bool namespace_child = standalone && purpose.currentData().toString() == QStringLiteral("_m");
+		const bool namespace_child = standalone && table_kind() == TableKind::Namespace;
+		auto *root = defaultRoot(model);
+		path_choice.addItem(root && table_kind() != TableKind::Namespace ?
+							tr("Default root (%1)").arg(root->getName().chopped(2)) : tr("Root module"), QString());
 		const auto *schema = selected_schema();
 		for(auto *object : *model->getObjectList(ObjectType::Table))
 		{
 			auto *table = static_cast<Table *>(object);
 			const auto module = describe(table);
-			if(table->getSchema() == schema && module && (namespace_child || isNamespace(table)))
+			if(table->getSchema() == schema && module && !isDefaultRoot(table) && (namespace_child || isNamespace(table)))
 				path_choice.addItem(QStringLiteral("%1 (%2)").arg(table->getName(), module->fullMnemonic()), module->fullMnemonic());
 		}
 		const auto index = path_choice.findData(previous);
 		if(index >= 0)
 			path_choice.setCurrentIndex(index);
 	};
-	if(standalone || reference || ownership)
+	if(standalone || reference || supports_detachment)
 		populate_paths();
+	const auto populate_translation_owners = [&]() {
+		const QSignalBlocker blocker(&translated_table);
+		const auto previous = translated_table.currentData();
+		translated_table.clear();
+		for(auto *object : *model->getObjectList(ObjectType::Table))
+		{
+			auto *table = static_cast<Table *>(object);
+			const auto module = describe(table);
+			if(module && !isNamespace(table) && table->getSchema() == selected_schema() && (standalone || start == table))
+				translated_table.addItem(QStringLiteral("%1 [%2]").arg(table->getName(), module->mnemonic), table->getSignature());
+		}
+		translated_table.setCurrentIndex(standalone ? translated_table.findData(previous) : 0);
+	};
+	const auto translation_owner = [&]() { return model->getTable(translated_table.currentData().toString()); };
+	populate_translation_owners();
+
+	QLabel standard_columns;
+	standard_columns.setWordWrap(true);
+	standard_columns.setTextFormat(Qt::PlainText);
+	QCheckBox description(tr("description")), ordinal(tr("ordinal")), active_flag(tr("activeFlag")), code(tr("code"));
+	QCheckBox business_changes(tr("Last-change audit (stdusr_changed and changedDati)"));
+	QCheckBox register_changes(business_changes.text());
+	business_changes.setChecked(true);
+	description.setObjectName(QStringLiteral("mdm_optional_description"));
+	ordinal.setObjectName(QStringLiteral("mdm_optional_ordinal"));
+	active_flag.setObjectName(QStringLiteral("mdm_optional_active"));
+	code.setObjectName(QStringLiteral("mdm_optional_code"));
+	business_changes.setObjectName(QStringLiteral("mdm_business_last_change"));
+	register_changes.setObjectName(QStringLiteral("mdm_register_last_change"));
+	QListWidget translated_columns;
+	translated_columns.setObjectName(QStringLiteral("mdm_translated_columns"));
+	translated_columns.setMaximumHeight(135);
+	const auto populate_translated_columns = [&]() {
+		translated_columns.clear();
+		if(auto *owner = translation_owner())
+		{
+			for(auto *object : *owner->getObjectList(ObjectType::Column))
+			{
+				auto *column = static_cast<Column *>(object);
+				if(!isTranslatableColumn(owner, column))
+					continue;
+				const auto type = column->getType().getTypeSql();
+				auto *entry = new QListWidgetItem(QStringLiteral("%1 (%2%3)").arg(column->getName(), type,
+																 column->isNotNull() ? QStringLiteral(" NOT NULL") : QString()), &translated_columns);
+				entry->setData(Qt::UserRole, column->getName());
+				entry->setCheckState(Qt::Unchecked);
+			}
+		}
+	};
+	populate_translated_columns();
 
 	QLabel source_label(source_signature), path_label, preview, error;
 	for(auto *label : {&source_label, &path_label, &preview, &error})
@@ -180,14 +261,28 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	preview.setObjectName(QStringLiteral("mdm_name_preview"));
 	path_label.setObjectName(QStringLiteral("mdm_path"));
 	const auto current_path = [&]() {
-		return (standalone || reference || outside_path.isChecked()) ? path_choice.currentData().toString() :
-						   (starting_module ? starting_module->fullMnemonic() : QString());
+		if(!standalone && !reference && !outside_path.isChecked())
+			return starting_module ? starting_module->fullMnemonic() : QString();
+		const auto chosen = path_choice.currentData().toString();
+		auto *root = chosen.isEmpty() && table_kind() != TableKind::Namespace ? defaultRoot(model) : nullptr;
+		return root ? describe(root)->mnemonic : chosen;
 	};
 	const auto table_name = [&]() {
+		if(translating())
+		{
+			auto *owner = translation_owner();
+			return owner ? translationTableName(owner->getName()) : QString();
+		}
 		const QString path = current_path();
-		return (path.isEmpty() ? QString() : path + '_') + name.text().trimmed() + purpose.currentData().toString();
+		return (path.isEmpty() ? QString() : path + '_') + name.text().trimmed() + tableSuffix(table_kind());
 	};
 	const auto update_preview = [&]() {
+		if(translating())
+		{
+			const auto owner = describe(translation_owner());
+			preview.setText(owner ? tr("Table %1 · PK %2").arg(table_name(), owner->fullMnemonic() + "_l_") : QString());
+			return;
+		}
 		const auto path = current_path();
 		path_label.setText(path.isEmpty() ? tr("Root") : path);
 		preview.setText(tr("Table %1 · PK %2").arg(table_name(), path + mnemonic.text() + '_'));
@@ -199,21 +294,26 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		layout.addRow(tr("Starting module"), &source_label);
 	layout.addRow(tr("Module name"), &name);
 	layout.addRow(tr("Local mnemonic"), &mnemonic);
-	layout.addRow(tr("Purpose"), &purpose);
-	if(ownership)
+	layout.addRow(tr("Table type"), &purpose_buttons);
+	layout.addRow(tr("Table to translate"), &translated_table);
+	if(supports_detachment)
 		layout.addRow(&outside_path);
-	if(standalone || reference || ownership)
+	if(standalone || reference || supports_detachment)
 	{
 		layout.addRow(tr("Namespace"), &path_choice);
-		layout.setRowVisible(&path_choice, standalone || reference);
+		layout.setRowVisible(&path_choice, standalone || reference || outside_path.isChecked());
 	}
 	layout.addRow(tr("Path"), &path_label);
 	layout.addRow(tr("Primary key type"), &key_type);
 	if(physical_link)
 	{
-		layout.addRow(tr("Foreign key"), &required);
-		layout.addRow(tr("Role (optional)"), &role);
+		layout.addRow(&mandatory);
+		layout.addRow(tr("Label"), &role);
 	}
+	layout.addRow(tr("Standard columns"), &standard_columns);
+	for(auto *option : {&description, &ordinal, &active_flag, &code, &business_changes, &register_changes})
+		layout.addRow(option);
+	layout.addRow(tr("Text columns to translate"), &translated_columns);
 	layout.addRow(&preview);
 	layout.addRow(&error);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -221,21 +321,73 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, update_preview);
 	QObject::connect(&mnemonic, &QLineEdit::textChanged, &form, update_preview);
-	QObject::connect(&purpose, &QComboBox::currentIndexChanged, &form, [&]() {
-		if(standalone)
-			populate_paths();
+	const auto update_fields = [&]() {
+		const auto selected = table_kind();
+		const bool translation = translating();
+		key_type.setText(primaryKeyType(selected));
+		layout.setRowVisible(&name, !translation);
+		layout.setRowVisible(&mnemonic, !translation);
+		layout.setRowVisible(&path_label, !translation);
+		layout.setRowVisible(&translated_table, translation);
+		translated_table.setEnabled(standalone);
+		layout.setRowVisible(&translated_columns, translation);
+		if(supports_detachment)
+			layout.setRowVisible(&outside_path, !translation);
+		if(standalone || reference || supports_detachment)
+			layout.setRowVisible(&path_choice, !translation && (standalone || reference || outside_path.isChecked()));
+		if(physical_link)
+		{
+			layout.setRowVisible(&mandatory, !translation);
+			layout.setRowVisible(&role, !translation);
+		}
+		layout.setRowVisible(&description, selected == TableKind::Dictionary || selected == TableKind::Enum);
+		layout.setRowVisible(&ordinal, selected == TableKind::Dictionary);
+		layout.setRowVisible(&active_flag, selected == TableKind::Dictionary);
+		layout.setRowVisible(&code, selected == TableKind::Enum);
+		layout.setRowVisible(&business_changes, selected == TableKind::Business);
+		layout.setRowVisible(&register_changes, selected == TableKind::Register);
+		QStringList columns;
+		if(selected == TableKind::Dictionary)
+			columns << QStringLiteral("name");
+		else if(selected == TableKind::Enum)
+			columns << QStringLiteral("label");
+		else if(translation)
+		{
+			if(const auto owner = describe(translation_owner()))
+				columns << owner->fullMnemonic() + QStringLiteral("__");
+			columns << QStringLiteral("languageCode");
+		}
+		if(selected != TableKind::Enum && selected != TableKind::Namespace)
+			columns << QStringLiteral("stdusr_created") << QStringLiteral("createdDati");
+		if(selected == TableKind::Dictionary || translation)
+			columns << QStringLiteral("stdusr_changed") << QStringLiteral("changedDati");
+		layout.setRowVisible(&standard_columns, !columns.isEmpty());
+		standard_columns.setText(columns.join(QStringLiteral(", ")));
 		update_preview();
+	};
+	QObject::connect(&purpose, &QButtonGroup::idToggled, &form, [&](int, bool checked) {
+		if(!checked)
+			return;
+		if(standalone || reference || supports_detachment)
+			populate_paths();
+		update_fields();
 	});
 	QObject::connect(&schema_choice, &QComboBox::currentIndexChanged, &form, [&]() {
 		populate_paths();
-		update_preview();
+		populate_translation_owners();
+		populate_translated_columns();
+		update_fields();
+	});
+	QObject::connect(&translated_table, &QComboBox::currentIndexChanged, &form, [&]() {
+		populate_translated_columns();
+		update_fields();
 	});
 	QObject::connect(&path_choice, &QComboBox::currentIndexChanged, &form, update_preview);
 	QObject::connect(&outside_path, &QCheckBox::toggled, &form, [&](bool checked) {
 		layout.setRowVisible(&path_choice, reference || checked);
-		update_preview();
+		update_fields();
 	});
-	update_preview();
+	update_fields();
 
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
 		try
@@ -248,59 +400,94 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			}
 			auto *schema = selected_schema();
 			require(schema && !schema->isProtected(), tr("Choose an editable schema."));
-			require(purpose.currentIndex() >= 0 && key_type.currentIndex() >= 0,
-					tr("Choose the module purpose and primary key type."));
+			const auto selected = table_kind();
+			const bool translation = translating();
+			auto *translated_owner = translation ? translation_owner() : nullptr;
+			const auto translated_module = describe(translated_owner);
+			require(!translation || (translated_module && !isNamespace(translated_owner) && translated_owner->getSchema() == schema),
+					tr("Choose a data-bearing module to translate."));
 			static const QRegularExpression name_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
 			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
-			require(name_pattern.match(name.text().trimmed()).hasMatch(), tr("Enter a module name beginning with a letter."));
-			require(mnemonic_pattern.match(mnemonic.text()).hasMatch(), tr("Enter a three-character mnemonic beginning with a letter."));
-			const auto path = current_path();
-			require(!outside_path.isChecked() || path != starting_module->fullMnemonic(),
+			require(translation || name_pattern.match(name.text().trimmed()).hasMatch(), tr("Enter a module name beginning with a letter."));
+			require(translation || mnemonic_pattern.match(mnemonic.text()).hasMatch(), tr("Enter a three-character mnemonic beginning with a letter."));
+			const auto path = translated_module ? translated_module->path : current_path();
+			require(translation || !outside_path.isChecked() || path != starting_module->fullMnemonic(),
 					tr("Choose a namespace outside the starting module's path."));
-			const auto full = path + mnemonic.text();
+			const auto full = translated_module ? translated_module->fullMnemonic() : path + mnemonic.text();
 			const auto physical_name = table_name();
-			require(physical_name.size() <= BaseObject::ObjectNameMaxLength && full.size() < BaseObject::ObjectNameMaxLength,
+			const auto primary_name = full + (translation ? QStringLiteral("_l_") : QStringLiteral("_"));
+			require(physical_name.size() <= BaseObject::ObjectNameMaxLength && primary_name.size() <= BaseObject::ObjectNameMaxLength,
 					tr("The generated table or key name is longer than PostgreSQL allows."));
-			bool ambiguous = false;
 			auto *path_parent = findModule(model, schema, path);
-			require(path.isEmpty() || path_parent, tr("The module path has no unique parent in this schema."));
-			const auto suffix = purpose.currentData().toString();
-			require(!suffix.isEmpty() || !QRegularExpression(QStringLiteral("_[medr]$")).match(physical_name).hasMatch(),
-					tr("Select the corresponding purpose to use a reserved module suffix."));
-			const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
-			require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
-			require(!physical_link || required.currentIndex() >= 0, tr("Select whether the foreign key is mandatory."));
+			std::unique_ptr<Table> new_root;
+			if(auto *root = defaultRoot(model); root && selected != TableKind::Namespace && !defaultRoot(model, schema))
+			{
+				const auto root_mnemonic = describe(root)->mnemonic;
+				bool ambiguous = false;
+				require(!findModule(model, schema, root_mnemonic, &ambiguous) && !ambiguous,
+						tr("The default root mnemonic is already in use in this schema."));
+				new_root = makeDefaultRoot(model, schema, root->getName().chopped(2), root_mnemonic);
+				const auto root_name = new_root->getName();
+				const auto root_key = new_root->getPrimaryKey()->getName();
+				require(!relationNameExists(model, schema, root_name) && !relationNameExists(model, schema, root_key) &&
+						physical_name != root_name && physical_name != root_key && primary_name != root_name && primary_name != root_key,
+						tr("The default root table or key name is already in use in this schema."));
+				if(path == root_mnemonic)
+					path_parent = new_root.get();
+			}
+			if(!translation)
+			{
+				require(path.isEmpty() || path_parent, tr("The module path has no unique parent in this schema."));
+				require(selected != TableKind::Business || !QRegularExpression(QStringLiteral("_[medrl]$")).match(physical_name).hasMatch(),
+						tr("Select the corresponding table type to use a reserved module suffix."));
+				bool ambiguous = false;
+				const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
+				require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
+			}
 			const auto role_name = role.text().trimmed();
-			require(role_name.isEmpty() || name_pattern.match(role_name).hasMatch(), tr("The role must begin with a letter."));
+			static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+			require(translation || role_name.isEmpty() || role_pattern.match(role_name).hasMatch(),
+					tr("Use camelCase without underscores for the label."));
 
 			auto table = std::make_unique<Table>();
 			table->setName(physical_name);
 			table->setSchema(schema);
-			table->setPosition(position);
+			table->setPosition(ObjectsScene::isAlignObjectsToGrid() ? ObjectsScene::alignPointToGrid(position) : position);
 			table->setSceneIndex(scene_index);
 			if(isNamespace(table.get()))
 				table->setCollapseMode(BaseTable::AllAttribsCollapsed);
-			require(!model->getTable(table->getSignature()) &&
-					!model->getObject(table->getSignature(), ObjectType::View) &&
-					!model->getObject(table->getSignature(), ObjectType::ForeignTable),
+			require(!relationNameExists(model, schema, physical_name),
 					tr("The generated table name is already in use in the schema."));
+			require(primary_name != physical_name && !relationNameExists(model, schema, primary_name),
+					tr("The generated primary key index name is already in use in the schema."));
 			auto key = std::make_unique<Column>();
-			key->setName(full + '_');
-			key->setType(PgSqlType(key_type.currentText()));
+			key->setName(primary_name);
+			key->setType(PgSqlType(primaryKeyType(selected)));
 			key->setNotNull(true);
 			auto primary = std::make_unique<Constraint>();
-			primary->setName(QStringLiteral("pk_") + mnemonic.text());
+			primary->setName(primary_name);
 			primary->setConstraintType(ConstraintType::PrimaryKey);
 			primary->addColumn(key.get(), Constraint::SourceCols);
 			table->addColumn(key.get());
 			key.release();
 			table->addConstraint(primary.get());
 			primary.release();
+			QStringList selected_columns;
+			for(int row = 0; translation && row < translated_columns.count(); ++row)
+			{
+				const auto *item = translated_columns.item(row);
+				if(item->checkState() == Qt::Checked)
+					selected_columns << item->data(Qt::UserRole).toString();
+			}
+			const ColumnOptions options {description.isChecked(), ordinal.isChecked(), active_flag.isChecked(), code.isChecked(),
+											selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
+			addStandardColumns(model, table.get(), selected, full, options, translated_owner, selected_columns);
 
 			std::unique_ptr<Column> column;
 			std::unique_ptr<Constraint> foreign_key;
+			std::unique_ptr<Index> fk_index;
 			Table *owner = nullptr;
-			if(physical_link)
+			if(physical_link && !translation)
 			{
 				owner = ownership ? table.get() : start;
 				require(!isNamespace(owner) && !owner->isProtected(), tr("The foreign key needs an editable, data-bearing owner."));
@@ -314,20 +501,25 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 
 				const auto fk_name = foreignKeyColumn(target_module->key->getName(), *kind, role_name);
 				require(fk_name.size() <= BaseObject::ObjectNameMaxLength && !owner->getColumn(fk_name),
-						tr("The generated foreign key column is too long or already exists. Choose a different role."));
-				const auto constraint_name = QStringLiteral("fk_") + fk_name.left(BaseObject::ObjectNameMaxLength - 3);
+						tr("The generated foreign key column is too long or already exists. Choose a different suffix."));
+				const auto source_mnemonic = ownership ? full : starting_module->fullMnemonic();
+				const auto constraint_name = foreignKeyConstraintName(source_mnemonic, fk_name);
+				require(constraint_name.size() <= BaseObject::ObjectNameMaxLength,
+						tr("The generated foreign key constraint name is longer than PostgreSQL allows. Choose a shorter suffix."));
 				require(!owner->getObject(constraint_name, ObjectType::Constraint), tr("The generated constraint name already exists."));
+				require(constraint_name != physical_name && constraint_name != primary_name && !owner->getIndex(constraint_name) &&
+						!relationNameExists(model, owner->getSchema(), constraint_name), tr("The generated foreign key index name is already in use."));
 				column = std::make_unique<Column>();
 				column->setName(fk_name);
 				auto type = target_module->key->getType();
 				column->setType(type.isSerialType() ? type.getAliasType() : type);
-				column->setNotNull(required.currentData().toBool());
+				column->setNotNull(mandatory.isChecked());
 				QString namespace_target;
 				if(reference && isNamespace(table.get()))
 					namespace_target = full;
 				else if(ownership && outside_path.isChecked() && isNamespace(start))
 					namespace_target = starting_module->fullMnemonic();
-				recordLinkIntent(column.get(), outside_path.isChecked(), namespace_target);
+				recordLinkIntent(column.get(), *kind, outside_path.isChecked(), namespace_target);
 				foreign_key = std::make_unique<Constraint>();
 				foreign_key->setName(constraint_name);
 				foreign_key->setConstraintType(ConstraintType::ForeignKey);
@@ -336,8 +528,10 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				foreign_key->addColumn(target_module->key, Constraint::ReferencedCols);
 				if(ownership)
 					foreign_key->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
+				fk_index = makeForeignKeyIndex(constraint_name, column.get());
 			}
-			addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key));
+			addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
+							 std::move(fk_index), std::move(new_root));
 			form.accept();
 		}
 		catch(const std::runtime_error &failure)

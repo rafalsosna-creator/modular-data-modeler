@@ -771,10 +771,15 @@ void OperationList::executeOperation(Operation *oper, bool redo)
 			if(op_type == Operation::ObjModified)
 				orig_obj->clearDependencies();
 
+			const bool reindex = !parent_obj && op_type == Operation::ObjModified;
+			const auto previous_name = reindex ? orig_obj->getName() : QString();
+			const auto previous_signature = reindex ? orig_obj->getSignature() : QString();
 			CoreUtilsNs::copyObject((&bkp_obj), orig_obj, obj_type);
 			CoreUtilsNs::copyObject((&orig_obj), object, obj_type);
 			CoreUtilsNs::copyObject((&object), bkp_obj, obj_type);
 			object = orig_obj;
+			if(reindex && (object->getName() != previous_name || object->getSignature() != previous_signature))
+				model->updateObjectIndex(object, previous_name, previous_signature);
 
 			// Updating the original object dependencies after restoring the previous state
 			if(op_type != Operation::ObjMoved)

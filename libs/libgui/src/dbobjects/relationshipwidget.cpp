@@ -20,6 +20,9 @@
 */
 
 #include "relationshipwidget.h"
+#include "mdm.h"
+#include "widgets/mdmrelationshipform.h"
+#include <QMessageBox>
 #include "constraintwidget.h"
 #include "columnwidget.h"
 #include "tablewidget.h"
@@ -33,6 +36,14 @@
 RelationshipWidget::RelationshipWidget(QWidget *parent): BaseObjectWidget(parent, ObjectType::Relationship)
 {
 	Ui_RelationshipWidget::setupUi(this);
+	mdm_suffix_label = new QLabel(tr("Label"), general_pg);
+	mdm_suffix_edit = new QLineEdit(general_pg);
+	mdm_suffix_edit->setObjectName(QStringLiteral("mdm_relationship_suffix"));
+	const auto suffix_row = rel_attribs_grid->rowCount();
+	rel_attribs_grid->addWidget(mdm_suffix_label, suffix_row, 0);
+	rel_attribs_grid->addWidget(mdm_suffix_edit, suffix_row, 1);
+	mdm_suffix_label->hide();
+	mdm_suffix_edit->hide();
 
 	ref_table_sel = new ObjectSelectorWidget({ ObjectType::Table,
 																						 ObjectType::View,
@@ -389,6 +400,26 @@ void RelationshipWidget::setAttributes(DatabaseModel *model, OperationList *op_l
 	table1_mand_chk->setVisible(rel1n);
 	table2_mand_chk->setEnabled(rel_type == BaseRelationship::Relationship11);
 	table2_mand_chk->setVisible(rel1n);
+	table1_mand_chk->setText(tr("Required"));
+	mdm_suffix_label->hide();
+	mdm_suffix_edit->hide();
+	if(const auto link = Mdm::describeLink(base_rel))
+	{
+		auto *fk = base_rel->getReferenceForeignKey();
+		auto *column = fk->getColumn(0, Constraint::SourceCols);
+		auto *owner = static_cast<Table *>(column->getParentTable());
+		table1_mand_chk->setText(tr("Mandatory"));
+		table1_mand_chk->setChecked(link->mandatory);
+		table1_mand_chk->setVisible(true);
+		mdm_suffix_label->show();
+		mdm_suffix_edit->show();
+		mdm_suffix_edit->setText(link->role);
+		mdm_suffix_edit->setEnabled(!model->isProtected() && !base_rel->isProtected() && !owner->isProtected() &&
+								   !fk->isProtected() && !fk->isAddedByRelationship() && !column->isProtected());
+		table1_mand_chk->setEnabled(!model->isProtected() && !base_rel->isProtected() && !owner->isProtected() &&
+								  !fk->isProtected() && !column->isProtected() && !column->isAddedByRelationship() &&
+								  !owner->isConstraintRefColumn(column, ConstraintType::PrimaryKey));
+	}
 
 	identifier_chk->setVisible(rel1n && !base_rel->isSelfRelationship());
 	foreign_key_gb->setVisible(rel1n || relnn);
@@ -1204,6 +1235,25 @@ void RelationshipWidget::applyConfiguration()
 					Messagebox::error(e, PGM_FUNC, PGM_FILE, PGM_LINE);
 				else
 					throw Exception(e.getErrorMessage(),e.getErrorCode(),PGM_FUNC,PGM_FILE,PGM_LINE, &e);
+			}
+		}
+
+		if(mdm_suffix_edit->isVisible() && mdm_suffix_edit->isEnabled())
+		{
+			const auto error = Mdm::setRelationshipSuffix(model, op_list, base_rel, mdm_suffix_edit->text().trimmed());
+			if(!error.isEmpty())
+			{
+				QMessageBox::warning(this, tr("Label"), error);
+				return;
+			}
+		}
+		if(table1_mand_chk->isEnabled() && Mdm::describeLink(base_rel))
+		{
+			const auto error = Mdm::setRelationshipMandatory(model, op_list, base_rel, table1_mand_chk->isChecked());
+			if(!error.isEmpty())
+			{
+				QMessageBox::warning(this, tr("Mandatory"), error);
+				return;
 			}
 		}
 

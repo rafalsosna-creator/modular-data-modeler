@@ -22,6 +22,8 @@
 #include "baseform.h"
 #include "modelwidget.h"
 #include "mdmmoduleform.h"
+#include "mdmcolumnform.h"
+#include "mdmrelationshipform.h"
 #include "customuistyle.h"
 #include "codepreviewwidget.h"
 #include "dbobjects/databasewidget.h"
@@ -81,7 +83,38 @@
 
 namespace
 {
-QIcon mdmRelationshipIcon(Mdm::Kind kind, const QColor &color)
+Qt::CursorShape resizeCursor(Qt::Edges edges)
+{
+	const bool horizontal = edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge);
+	const bool vertical = edges.testFlag(Qt::TopEdge) || edges.testFlag(Qt::BottomEdge);
+	if(horizontal && vertical)
+		return edges.testFlag(Qt::LeftEdge) == edges.testFlag(Qt::TopEdge) ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor;
+	return horizontal ? Qt::SizeHorCursor : Qt::SizeVerCursor;
+}
+
+DiagramAnchor moveDiagramAnchor(const QRectF &bounds, DiagramAnchor anchor, const QPointF &delta)
+{
+	const auto position = RelationshipView::anchorGeometry(bounds, anchor).first + delta;
+	const bool vertical = anchor.side == DiagramSide::Left || anchor.side == DiagramSide::Right;
+	const double start = vertical ? bounds.top() : bounds.left();
+	const double length = vertical ? bounds.height() : bounds.width();
+	double coordinate = vertical ? position.y() : position.x();
+	if(ObjectsScene::isAlignObjectsToGrid())
+	{
+		const double grid = ObjectsScene::getGridSize();
+		const double first = std::ceil((start + 0.05 * length) / grid) * grid;
+		const double last = std::floor((start + 0.95 * length) / grid) * grid;
+		if(first <= last)
+		{
+			const auto snapped = ObjectsScene::alignPointToGrid(position);
+			coordinate = std::clamp(vertical ? snapped.y() : snapped.x(), first, last);
+		}
+	}
+	anchor.offset = std::clamp((coordinate - start) / length, 0.05, 0.95);
+	return anchor;
+}
+
+QIcon mdmRelationshipIcon(Mdm::Kind kind, const QColor &color, bool outside_path)
 {
 	QPixmap pixmap(48, 48);
 	pixmap.fill(Qt::transparent);
@@ -97,6 +130,8 @@ QIcon mdmRelationshipIcon(Mdm::Kind kind, const QColor &color)
 	else
 	{
 		painter.drawLine(QPointF(3, 12), QPointF(12, 12));
+		if(outside_path)
+			painter.drawLine(QPointF(8, 8), QPointF(8, 16));
 		const QPolygonF shape {QPointF(21, 6), QPointF(12, 12), QPointF(21, 18)};
 		if(kind == Mdm::Kind::Reference)
 		{
@@ -215,6 +250,8 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	viewport->centerOn(0,0);
 	viewport->setMouseTracking(true);
 	viewport->installEventFilter(this);
+	viewport->viewport()->setMouseTracking(true);
+	viewport->viewport()->installEventFilter(this);
 	viewport->setAcceptDrops(true);
 	viewport->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 
@@ -613,17 +650,18 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	}
 
 	auto *mdm_menu = rels_menu->addMenu(tr("Modular Data Modeling"));
-	const auto add_mdm_action = [this, mdm_menu](const QString &label, const char *name, Mdm::Kind kind) {
-		auto *mdm_action = mdm_menu->addAction(mdmRelationshipIcon(kind, palette().color(QPalette::ButtonText)), label);
+	const auto add_mdm_action = [this, mdm_menu](const QString &label, const char *name, Mdm::Kind kind, bool outside_path = false) {
+		auto *mdm_action = mdm_menu->addAction(mdmRelationshipIcon(kind, palette().color(QPalette::ButtonText), outside_path), label);
 		mdm_action->setObjectName(QString::fromLatin1(name));
-		mdm_action->setToolTip(tr("%1. Drag from a module to an empty point to create a related module.").arg(label));
+		mdm_action->setToolTip(tr("%1. Drag to another module to connect it, or to an empty point to create one. Alt-drag a relationship end to reconnect it.").arg(label));
 		mdm_action->setCheckable(true);
 		mdm_relationship_actions.append(mdm_action);
-		connect(mdm_action, &QAction::triggered, this, [this, kind, mdm_action]() {
+		connect(mdm_action, &QAction::triggered, this, [this, kind, outside_path, mdm_action]() {
 			if(!viewport->isInteractive() || db_model->isProtected())
 				return;
 			cancelObjectAddition();
 			mdm_drag_kind = kind;
+			mdm_outside_path_selected = outside_path;
 			mdm_action->setChecked(true);
 			viewport->setFocus();
 			viewport->setCursor(Qt::CrossCursor);
@@ -631,7 +669,9 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	};
 	add_mdm_action(tr("Module membership"), "mdm_membership", Mdm::Kind::Membership);
 	add_mdm_action(tr("Ownership"), "mdm_ownership", Mdm::Kind::Ownership);
+	add_mdm_action(tr("Ownership outside path"), "mdm_ownership_outside_path", Mdm::Kind::Ownership, true);
 	add_mdm_action(tr("Descriptive"), "mdm_descriptive", Mdm::Kind::Descriptive);
+	add_mdm_action(tr("Descriptive outside path"), "mdm_descriptive_outside_path", Mdm::Kind::Descriptive, true);
 	add_mdm_action(tr("Reference"), "mdm_reference", Mdm::Kind::Reference);
 
 	new_obj_overlay_wgt=new NewObjectOverlayWidget(this);
@@ -865,6 +905,29 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 {
 	ObjectsScene *evt_scene = qobject_cast<ObjectsScene *>(object);
 	bool is_scene_event = evt_scene && scenes.contains(evt_scene);
+	if(object == viewport->viewport() && !diagram_drag_object)
+	{
+		if(event->type() == QEvent::Leave)
+			setDiagramResizeCursor({});
+		else if(event->type() == QEvent::MouseMove)
+		{
+			const auto *mouse = static_cast<QMouseEvent *>(event);
+			const auto position = viewport->mapToScene(mouse->position().toPoint());
+			Qt::Edges edges;
+			bool at_optionality = false;
+			if(mouse->buttons() == Qt::NoButton && mouse->modifiers() == Qt::NoModifier &&
+					!panning_mode && !mdm_drag_kind && viewport->isInteractive() && !db_model->isProtected())
+			{
+				at_optionality = diagramOptionalityAt(position) != nullptr;
+				if(!at_optionality)
+					edges = diagramResizeTarget(position).second;
+			}
+			const bool at_endpoint = edges && diagramLinkEndAt(position, 12.0 / viewport->transform().m11(), false).first.object;
+			setDiagramResizeCursor(edges, at_endpoint, at_optionality);
+			if(edges || at_optionality)
+				return true;
+		}
+	}
 
 	/* Emitting a signal when the scene successfully made a drag & drop event
 	 * This signal is handled in main window so the mime data containing the url
@@ -942,7 +1005,30 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 
 		if(!m_event)
 			return false;
-		if(evt_scene == scene && mdm_drag_kind && handleMdmDrag(event->type(), m_event))
+		if(evt_scene == scene && !mdm_drag_kind && !diagram_drag_object && !panning_mode &&
+				viewport->isInteractive() && !db_model->isProtected() && m_event->button() == Qt::LeftButton)
+		{
+			if(event->type() == QEvent::GraphicsSceneMouseDoubleClick && m_event->modifiers() == Qt::ControlModifier &&
+					resetDiagramRoute(m_event->scenePos()))
+				return true;
+			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->modifiers() == Qt::NoModifier)
+			{
+				if(auto *view = diagramOptionalityAt(m_event->scenePos()); view &&
+						beginDiagramRouteDrag(m_event->scenePos(), m_event->screenPos(), view))
+				{
+					diagram_optionality_click = view->getUnderlyingObject();
+					return true;
+				}
+				if(beginMdmRewire(m_event))
+					return true;
+			}
+		}
+		if(evt_scene == scene && handleDiagramDrag(event->type(), m_event))
+			return true;
+		if(evt_scene == scene &&
+				(mdm_drag_kind || (event->type() == QEvent::GraphicsSceneMousePress &&
+			 m_event->modifiers() == Qt::AltModifier)) &&
+				handleMdmDrag(event->type(), m_event))
 			return true;
 
 		if(m_event->button() != Qt::NoButton)
@@ -1023,11 +1109,406 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 	return QWidget::eventFilter(object, event);
 }
 
+QPair<TableView *, Qt::Edges> ModelWidget::diagramResizeTarget(const QPointF &position)
+{
+	const double margin = 9.0 / viewport->transform().m11();
+	const QRectF area(position - QPointF(margin, margin), QSizeF(2 * margin, 2 * margin));
+	for(auto *item : scene->items(area, Qt::IntersectsItemBoundingRect, Qt::DescendingOrder, viewport->transform()))
+	{
+		auto *table = dynamic_cast<TableView *>(item);
+		if(!table)
+			continue;
+		const auto edges = table->resizeEdgesAt(position, margin);
+		if(edges)
+			return {table, edges};
+		if(table->sceneBoundingRect().contains(position))
+			break;
+	}
+	return {};
+}
+
+void ModelWidget::setDiagramResizeCursor(Qt::Edges edges, bool at_endpoint, bool at_optionality)
+{
+	if(edges || at_optionality)
+	{
+		viewport->viewport()->setCursor(at_optionality ? Qt::PointingHandCursor :
+										at_endpoint ? Qt::OpenHandCursor : resizeCursor(edges));
+		diagram_resize_hover = true;
+	}
+	else if(diagram_resize_hover)
+	{
+		viewport->viewport()->unsetCursor();
+		diagram_resize_hover = false;
+	}
+}
+
+ModelWidget::DiagramLink ModelWidget::diagramLinkAt(const QPointF &position, double tolerance)
+{
+	for(auto *item : scene->items(position, Qt::IntersectsItemShape, Qt::DescendingOrder, viewport->transform()))
+	{
+		auto *top = item->topLevelItem();
+		if(dynamic_cast<BaseTableView *>(top))
+			return {};
+		auto *view = dynamic_cast<RelationshipView *>(top);
+		if(view && Mdm::describeLink(view->getUnderlyingObject()))
+			return {view->getUnderlyingObject(), view, {view->getDiagramTable(BaseRelationship::SrcTable),
+														view->getDiagramTable(BaseRelationship::DstTable)}};
+	}
+	const auto [parent, child] = scene->moduleMembershipAt(position, tolerance);
+	return child ? DiagramLink{static_cast<BaseTable *>(child->getUnderlyingObject()), nullptr, {parent, child}} : DiagramLink{};
+}
+
+std::pair<ModelWidget::DiagramLink, unsigned> ModelWidget::diagramLinkEndAt(const QPointF &position, double tolerance,
+																		  bool allow_table_interior)
+{
+	const auto can_grab = [&](BaseTableView *table) {
+		const double inset = 3.0 / viewport->transform().m11();
+		return table && table->isVisible() &&
+				(allow_table_interior || !table->sceneBoundingRect().adjusted(inset, inset, -inset, -inset).contains(position));
+	};
+	DiagramLink selected;
+	unsigned endpoint = 0;
+	for(auto *view : scene->getRelationshipViews())
+	{
+		auto *relationship = view->getUnderlyingObject();
+		if(!view->isVisible() || relationship->isProtected())
+			continue;
+		for(auto end : {BaseRelationship::SrcTable, BaseRelationship::DstTable})
+		{
+			const double distance = QLineF(position, view->getMdmEndpoint(end)).length();
+			if(distance > tolerance || !can_grab(view->getDiagramTable(end)) || !Mdm::describeLink(relationship))
+				continue;
+			selected = {relationship, view, {view->getDiagramTable(BaseRelationship::SrcTable), view->getDiagramTable(BaseRelationship::DstTable)}};
+			endpoint = end;
+			tolerance = distance;
+		}
+	}
+	bool at_child = false;
+	const auto [parent, child] = scene->moduleMembershipAtEnd(position, tolerance, at_child);
+	if(child && can_grab(at_child ? child : parent) && !child->getUnderlyingObject()->isProtected())
+		return {DiagramLink{static_cast<BaseTable *>(child->getUnderlyingObject()), nullptr, {parent, child}}, at_child ? 1u : 0u};
+	return {selected, endpoint};
+}
+
+RelationshipView *ModelWidget::diagramOptionalityAt(const QPointF &position)
+{
+	double tolerance = 8.0 / viewport->transform().m11();
+	const QRectF area(position - QPointF(tolerance, tolerance), QSizeF(2 * tolerance, 2 * tolerance));
+	RelationshipView *hit = nullptr;
+	for(auto *item : scene->items(area, Qt::IntersectsItemBoundingRect, Qt::DescendingOrder, viewport->transform()))
+	{
+		auto *view = dynamic_cast<RelationshipView *>(item->topLevelItem());
+		if(!view || view == hit || view->getUnderlyingObject()->isProtected())
+			continue;
+		const auto point = view->getMdmOptionalityPoint();
+		if(point)
+		{
+			const auto distance = QLineF(position, *point).length();
+			if(distance < tolerance)
+			{
+				tolerance = distance;
+				hit = view;
+			}
+		}
+	}
+	return hit;
+}
+
+bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position, RelationshipView *known)
+{
+	const auto link = known ? DiagramLink{known->getUnderlyingObject(), known,
+					{known->getDiagramTable(BaseRelationship::SrcTable), known->getDiagramTable(BaseRelationship::DstTable)}} :
+					diagramLinkAt(position, 6.0 / viewport->transform().m11());
+	if(!link.object || link.object->isProtected() || !link.tables[0] || !link.tables[1])
+		return false;
+	const auto route = link.relationship ? link.relationship->getDiagramRoute() : scene->moduleMembershipRoute(link.tables[1]);
+	if(route.size() < 2)
+		return false;
+	diagram_route_grab_point = route.front();
+	for(size_t idx = 1; idx < route.size(); ++idx)
+	{
+		const auto segment = route[idx] - route[idx - 1];
+		const auto squared_length = QPointF::dotProduct(segment, segment);
+		if(squared_length == 0)
+			continue;
+		const auto fraction = std::clamp(QPointF::dotProduct(position - route[idx - 1], segment) / squared_length, 0.0, 1.0);
+		const auto point = route[idx - 1] + fraction * segment;
+		if(QLineF(position, point).length() < QLineF(position, diagram_route_grab_point).length())
+			diagram_route_grab_point = point;
+	}
+
+	for(unsigned idx = 0; idx < diagram_route_tables.size(); ++idx)
+		diagram_route_tables[idx] = link.tables[idx];
+	diagram_previous_anchors = {};
+	if(link.relationship && !link.relationship->isSelected())
+	{
+		scene->clearSelection();
+		link.relationship->setSelected(true);
+	}
+	diagram_drag_object = link.object;
+	diagram_press_position = position;
+	diagram_press_screen = screen_position;
+	viewport->setCursor(Qt::ClosedHandCursor);
+	return true;
+}
+
+bool ModelWidget::resetDiagramRoute(const QPointF &position)
+{
+	const double tolerance = 8.0 / viewport->transform().m11();
+	auto link = diagramLinkAt(position, tolerance);
+	if(!link.object)
+		link = diagramLinkEndAt(position, tolerance, false).first;
+	if(!link.object || link.object->isProtected())
+		return false;
+	auto layout = link.object->getDiagramLayout();
+	auto *relationship = dynamic_cast<BaseRelationship *>(link.object);
+	if(layout.anchors != decltype(layout.anchors){} || !layout.route.empty() ||
+			(relationship && (!relationship->getPoints().empty() || !relationship->getSegmentShifts().empty())))
+	{
+		handleObjectModification(link.object);
+		layout.anchors = {};
+		layout.route.clear();
+		link.object->setDiagramLayout(layout);
+		if(relationship)
+		{
+			relationship->resetSegmentShifts();
+			relationship->setPoints({});
+		}
+	}
+	if(link.relationship)
+		link.relationship->invalidateRoute();
+	else
+		scene->refreshModuleMemberships();
+	return true;
+}
+
+bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event)
+{
+	if(diagram_drag_object)
+	{
+		if(type == QEvent::GraphicsSceneMouseRelease && event->button() == Qt::LeftButton)
+		{
+			const auto pending_click = diagram_optionality_click;
+			const bool click = pending_click && !diagram_drag_registered && event->modifiers() == Qt::NoModifier &&
+					(event->screenPos() - diagram_press_screen).manhattanLength() < QApplication::startDragDistance();
+			diagram_optionality_click.clear();
+			if(diagram_drag_registered && diagram_resize_edges)
+			{
+				table_route_edits.clear();
+				op_list->finishOperationChain();
+				emit s_sceneInteracted(scene->adjustSceneRect(true).size());
+			}
+			const bool ending_resize = bool(diagram_resize_edges);
+			diagram_drag_object.clear();
+			diagram_drag_table.clear();
+			diagram_route_tables = {};
+			diagram_resize_edges = {};
+			diagram_drag_registered = false;
+			if(ending_resize && event->modifiers() == Qt::NoModifier)
+				setDiagramResizeCursor(diagramResizeTarget(event->scenePos()).second);
+			else if(ending_resize)
+				setDiagramResizeCursor({});
+			else
+				viewport->unsetCursor();
+			if(click)
+				if(auto *view = diagramOptionalityAt(event->scenePos()); view && view->getUnderlyingObject() == pending_click)
+					if(const auto link = Mdm::describeLink(pending_click))
+					{
+						const auto error = Mdm::setRelationshipMandatory(db_model, op_list, pending_click, !link->mandatory);
+						if(error.isEmpty())
+						{
+							setModified(true);
+							emit s_objectModified();
+						}
+						else
+							Messagebox::alert(error);
+					}
+			return true;
+		}
+		if(type != QEvent::GraphicsSceneMouseMove)
+			return false;
+		if(!diagram_drag_registered && (event->screenPos() - diagram_press_screen).manhattanLength() < QApplication::startDragDistance())
+			return true;
+
+		auto layout = diagram_drag_object->getDiagramLayout();
+		if(diagram_resize_edges)
+		{
+			const auto delta = event->scenePos() - diagram_press_position;
+			const auto resize_position = [&](const QPointF &edge) {
+				const auto position = edge + delta;
+				return ObjectsScene::isAlignObjectsToGrid() ? ObjectsScene::alignPointToGrid(position) : position;
+			};
+			double width = diagram_initial_bounds.width(), height = diagram_initial_bounds.height();
+			if(diagram_resize_edges.testFlag(Qt::LeftEdge))
+				width = diagram_initial_bounds.right() - resize_position(diagram_initial_bounds.topLeft()).x();
+			else if(diagram_resize_edges.testFlag(Qt::RightEdge))
+				width = resize_position(diagram_initial_bounds.bottomRight()).x() - diagram_initial_bounds.left();
+			if(diagram_resize_edges.testFlag(Qt::TopEdge))
+				height = diagram_initial_bounds.bottom() - resize_position(diagram_initial_bounds.topLeft()).y();
+			else if(diagram_resize_edges.testFlag(Qt::BottomEdge))
+				height = resize_position(diagram_initial_bounds.bottomRight()).y() - diagram_initial_bounds.top();
+			const QSizeF size(std::max(1.0, width), std::max(1.0, height));
+			if(size == layout.table_size)
+				return true;
+			layout.table_size = size;
+		}
+		else if(diagram_route_tables[0] && diagram_route_tables[1])
+		{
+			const auto old_layout = layout;
+			layout.anchors = {};
+			layout.route.clear();
+			std::optional<QPointF> through;
+			if(diagram_drag_table)
+			{
+				const auto bounds = diagram_drag_table->sceneBoundingRect();
+				auto anchor = RelationshipView::anchorAt(bounds, event->scenePos());
+				if(ObjectsScene::isAlignObjectsToGrid())
+					anchor = moveDiagramAnchor(bounds, anchor, {});
+				if(anchor == old_layout.anchors[diagram_anchor_index])
+					return true;
+				layout.anchors[diagram_anchor_index] = anchor;
+			}
+			else
+			{
+				const auto position = diagram_route_grab_point + event->scenePos() - diagram_press_position;
+				through = ObjectsScene::isAlignObjectsToGrid() ? ObjectsScene::alignPointToGrid(position) : position;
+			}
+			const bool membership = !dynamic_cast<BaseRelationship *>(diagram_drag_object.data());
+			auto routed = RelationshipView::routeMdmLink(diagram_route_tables[0], diagram_route_tables[1], layout,
+														RelationshipView::mdmRouteClearance(membership), through, diagram_previous_anchors);
+			if(routed.points.size() < 2)
+				return true;
+			layout.anchors[0] = RelationshipView::anchorAt(diagram_route_tables[0]->sceneBoundingRect(), routed.points.front());
+			layout.anchors[1] = RelationshipView::anchorAt(diagram_route_tables[1]->sceneBoundingRect(), routed.points.back());
+			const auto center = (routed.points.front() + routed.points.back()) / 2;
+			for(auto &point : routed.points)
+				point -= center;
+			if(layout.anchors == old_layout.anchors && routed.points == old_layout.route)
+				return true;
+			layout.route = std::move(routed.points);
+		}
+		else
+			return true;
+
+		if(!diagram_drag_registered)
+		{
+			if(diagram_resize_edges)
+			{
+				op_list->startOperationChain();
+				handleObjectModification(diagram_drag_object);
+				prepareMdmTableRouting(scene, {diagram_drag_table.data()});
+				const auto size = layout.table_size;
+				layout = diagram_drag_object->getDiagramLayout();
+				layout.table_size = size;
+			}
+			else
+			{
+				handleObjectModification(diagram_drag_object);
+				if(auto *relationship = dynamic_cast<BaseRelationship *>(diagram_drag_object.data()))
+					relationship->resetSegmentShifts();
+			}
+			diagram_drag_registered = true;
+		}
+		diagram_drag_object->setDiagramLayout(layout);
+		if(auto *relationship = dynamic_cast<RelationshipView *>(diagram_drag_object->getOverlyingObject()))
+			relationship->invalidateRoute();
+		if(diagram_resize_edges)
+		{
+			static_cast<BaseTable *>(diagram_drag_object.data())->resetHashCode();
+			diagram_drag_object->setModified(true);
+			const auto bounds = diagram_drag_table->sceneBoundingRect();
+			const double dx = diagram_resize_edges.testFlag(Qt::LeftEdge) ? diagram_initial_bounds.right() - bounds.right() : 0;
+			const double dy = diagram_resize_edges.testFlag(Qt::TopEdge) ? diagram_initial_bounds.bottom() - bounds.bottom() : 0;
+			diagram_drag_table->setLayoutPosition(diagram_drag_table->scenePos() + QPointF(dx, dy));
+			updateMdmTableRouting(scene);
+		}
+		scene->refreshModuleMemberships();
+		return true;
+	}
+
+	const bool can_resize = !panning_mode && !mdm_drag_kind && viewport->isInteractive() &&
+			!db_model->isProtected() && event->modifiers() == Qt::NoModifier;
+	if(type != QEvent::GraphicsSceneMousePress || event->button() != Qt::LeftButton)
+		return false;
+	const auto [table, edges] = can_resize ? diagramResizeTarget(event->scenePos()) : QPair<TableView *, Qt::Edges>();
+	setDiagramResizeCursor(edges);
+	if(!table)
+		return can_resize && beginDiagramRouteDrag(event->scenePos(), event->screenPos());
+	diagram_drag_object = static_cast<BaseTable *>(table->getUnderlyingObject());
+	diagram_drag_table = table;
+	diagram_initial_bounds = table->sceneBoundingRect();
+	diagram_press_position = event->scenePos();
+	diagram_press_screen = event->screenPos();
+	diagram_resize_edges = edges;
+	return true;
+}
+
+bool ModelWidget::beginMdmRewire(QGraphicsSceneMouseEvent *event)
+{
+	if(db_model->isProtected() || panning_mode || !viewport->isInteractive())
+		return false;
+
+	const bool adjust_anchor = event->modifiers() == Qt::NoModifier;
+	const auto position = event->scenePos();
+	const double tolerance = (adjust_anchor ? 12.0 : 18.0) / viewport->transform().m11();
+	const auto [link, endpoint] = diagramLinkEndAt(position, tolerance, !adjust_anchor);
+	if(!link.object || !link.tables[endpoint])
+		return false;
+
+	if(adjust_anchor)
+	{
+		const auto route = link.relationship ? link.relationship->getDiagramRoute() : scene->moduleMembershipRoute(link.tables[1]);
+		if(route.size() < 2 || !link.tables[0] || !link.tables[1])
+			return false;
+		setDiagramResizeCursor({});
+		diagram_drag_object = link.object;
+		diagram_drag_table = link.tables[endpoint];
+		diagram_anchor_index = endpoint;
+		for(unsigned i = 0; i < diagram_route_tables.size(); ++i)
+			diagram_route_tables[i] = link.tables[i];
+		diagram_previous_anchors = {};
+		const unsigned opposite = 1 - endpoint;
+		diagram_previous_anchors[opposite] = RelationshipView::anchorAt(link.tables[opposite]->sceneBoundingRect(),
+																		 opposite == 0 ? route.front() : route.back());
+		diagram_press_screen = event->screenPos();
+		viewport->setCursor(Qt::ClosedHandCursor);
+		return true;
+	}
+
+	const unsigned fixed = 1 - endpoint;
+	if(link.relationship)
+	{
+		const auto description = Mdm::describeLink(link.relationship->getUnderlyingObject());
+		mdm_replaced_relationship = link.relationship->getUnderlyingObject();
+		mdm_drag_kind = description->kind;
+		mdm_drag_start = fixed == BaseRelationship::DstTable ? description->graphical_target :
+						 static_cast<Table *>(mdm_replaced_relationship->getTable(BaseRelationship::SrcTable));
+		mdm_replace_first_end = endpoint == (description->kind == Mdm::Kind::Ownership ? BaseRelationship::DstTable : BaseRelationship::SrcTable);
+		scene->showRelationshipLine(true, link.relationship->getMdmEndpoint(static_cast<BaseRelationship::TableId>(fixed)));
+	}
+	else
+	{
+		mdm_membership_parent = static_cast<Table *>(link.tables[0]->getUnderlyingObject());
+		mdm_membership_child = static_cast<Table *>(link.tables[1]->getUnderlyingObject());
+		mdm_replace_first_end = endpoint == 0;
+		mdm_drag_kind = Mdm::Kind::Membership;
+		mdm_drag_start = static_cast<Table *>(link.tables[fixed]->getUnderlyingObject());
+		scene->showRelationshipLine(true, link.tables[fixed]->sceneBoundingRect().center());
+	}
+	mdm_drag_origin = event->screenPos();
+	mdm_drag_moved = false;
+	return true;
+}
+
 bool ModelWidget::handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
+	if(type == QEvent::GraphicsSceneMouseMove && mdm_drag_start)
+		mdm_drag_moved |= (event->screenPos() - mdm_drag_origin).manhattanLength() >= QApplication::startDragDistance();
 	if(event->button() != Qt::LeftButton ||
 			(type != QEvent::GraphicsSceneMousePress && type != QEvent::GraphicsSceneMouseRelease))
 		return false;
+	if(!mdm_drag_kind)
+		return beginMdmRewire(event);
 
 	BaseObject *item_object = nullptr;
 	for(auto *item : scene->items(event->scenePos(), Qt::IntersectsItemShape, Qt::DescendingOrder, viewport->transform()))
@@ -1036,17 +1517,20 @@ bool ModelWidget::handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *eve
 			item = item->parentItem();
 		auto *view = dynamic_cast<BaseObjectView *>(item);
 		auto *underlying = view ? view->getUnderlyingObject() : nullptr;
-		if(underlying && underlying->getObjectType() != ObjectType::Schema)
+		if(dynamic_cast<Table *>(underlying))
 		{
 			item_object = underlying;
 			break;
 		}
+		if(!item_object && underlying && underlying->getObjectType() != ObjectType::Schema)
+			item_object = underlying;
 	}
 
 	if(type == QEvent::GraphicsSceneMousePress)
 	{
 		mdm_drag_start = dynamic_cast<Table *>(item_object);
 		mdm_drag_origin = event->screenPos();
+		mdm_drag_moved = false;
 		if(mdm_drag_start)
 			scene->showRelationshipLine(true, event->scenePos());
 		return true;
@@ -1056,15 +1540,34 @@ bool ModelWidget::handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *eve
 		return true;
 
 	const auto kind = *mdm_drag_kind;
+	const bool outside_path_selected = mdm_outside_path_selected;
 	const QPointer<Table> source = mdm_drag_start;
+	const QPointer<BaseRelationship> replaced = mdm_replaced_relationship;
+	const auto membership_parent = mdm_membership_parent;
+	const auto membership_child = mdm_membership_child;
+	const auto replace_first_end = mdm_replace_first_end;
 	const auto position = event->scenePos();
-	const bool dragged = (event->screenPos() - mdm_drag_origin).manhattanLength() >= QApplication::startDragDistance();
+	const bool dragged = mdm_drag_moved || (event->screenPos() - mdm_drag_origin).manhattanLength() >= QApplication::startDragDistance();
 	cancelObjectAddition();
-	if(dragged && !item_object && source && !db_model->isProtected())
+	if(dragged && source && !db_model->isProtected())
 	{
 		const bool was_modified = isModified();
-		if(Mdm::createModule(this, db_model, op_list, source->getSchema(), position, active_scene_idx,
-							 Mdm::DragOrigin {source, kind}))
+		bool changed = false;
+		if(auto *destination = dynamic_cast<Table *>(item_object); destination &&
+				(destination != source || kind == Mdm::Kind::Ownership || kind == Mdm::Kind::Descriptive))
+		{
+			const auto membership = membership_parent && membership_child ?
+					std::optional<Mdm::MembershipEnds>{Mdm::MembershipEnds{membership_parent.data(), membership_child.data()}} : std::nullopt;
+			changed = Mdm::connectModules(this, db_model, op_list, kind,
+										  replace_first_end ? destination : source.data(),
+										  replace_first_end ? source.data() : destination, replaced.data(), membership, outside_path_selected);
+		}
+		else if(!item_object && !replaced && !membership_parent)
+			changed = Mdm::createModule(this, db_model, op_list, source->getSchema(), position, active_scene_idx,
+											Mdm::DragOrigin {source, kind, outside_path_selected});
+		else if(!item_object && replaced)
+			changed = Mdm::disconnectModuleRelationship(this, db_model, op_list, replaced);
+		if(changed)
 		{
 			adjustSceneRect(false, true);
 			setModified(true);
@@ -1253,6 +1756,9 @@ ObjectsScene *ModelWidget::addScene(bool auto_activate)
 
 	connect(new_scene, &ObjectsScene::s_objectsMoved, this, [this, new_scene](bool end_moviment){
 		handleObjectsMovement(new_scene, end_moviment);
+	});
+	connect(new_scene, &ObjectsScene::s_objectsMoving, this, [this, new_scene](){
+		updateMdmTableRouting(new_scene);
 	});
 	connect(new_scene, &ObjectsScene::s_objectModified, this,  &ModelWidget::handleObjectModification);
 	connect(new_scene, &ObjectsScene::s_objectDoubleClicked, this,  &ModelWidget::handleObjectDoubleClick);
@@ -1820,6 +2326,73 @@ void ModelWidget::showTableRelationships(BaseTable *table)
 	GeneralConfigWidget::saveWidgetGeometry(&base_form, table_rels_wgt->metaObject()->className());
 }
 
+void ModelWidget::prepareMdmTableRouting(ObjectsScene *source, const QSet<BaseTableView *> &changed)
+{
+	table_route_edits.clear();
+	if(changed.isEmpty())
+		return;
+	const auto reroute = [&](BaseGraphicObject *object, BaseTableView *first, BaseTableView *second, const std::vector<QPointF> &points) {
+		const bool first_changed = changed.contains(first), second_changed = changed.contains(second);
+		if(!first || !second || (!first_changed && !second_changed) || points.size() < 2)
+			return;
+		auto layout = object->getDiagramLayout();
+		std::array<DiagramAnchor, 2> anchors;
+		if(!first_changed)
+			anchors[0] = RelationshipView::anchorAt(first->sceneBoundingRect(), points.front());
+		if(!second_changed)
+			anchors[1] = RelationshipView::anchorAt(second->sceneBoundingRect(), points.back());
+		if(!first_changed || !second_changed)
+			table_route_edits.push_back({object, {first, second}, anchors});
+		auto *relationship = dynamic_cast<BaseRelationship *>(object);
+		if(first_changed && second_changed && anchors == layout.anchors && layout.route.empty() &&
+				(!relationship || relationship->getSegmentShifts().empty()))
+			return;
+		// Membership layout belongs to the child table, whose position/size operation
+		// already includes its layout when that table is the one being changed.
+		if(relationship || !second_changed)
+			op_list->registerObject(object, Operation::ObjModified);
+		layout.anchors = anchors;
+		layout.route.clear();
+		object->setDiagramLayout(layout);
+		if(relationship)
+			relationship->resetSegmentShifts();
+	};
+	for(auto *view : source->getRelationshipViews())
+	{
+		auto *first = view->getDiagramTable(BaseRelationship::SrcTable);
+		auto *second = view->getDiagramTable(BaseRelationship::DstTable);
+		if((changed.contains(first) || changed.contains(second)) && Mdm::describeLink(view->getUnderlyingObject()))
+			reroute(view->getUnderlyingObject(), first, second, view->getDiagramRoute());
+	}
+	for(const auto &[parent, child] : source->moduleMemberships())
+		if(changed.contains(parent) || changed.contains(child))
+			reroute(static_cast<BaseTable *>(child->getUnderlyingObject()), parent, child, source->moduleMembershipRoute(child));
+}
+
+void ModelWidget::updateMdmTableRouting(ObjectsScene *source)
+{
+	bool refresh_memberships = false;
+	for(const auto &edit : table_route_edits)
+	{
+		if(!edit.object || !edit.tables[0] || !edit.tables[1] ||
+				edit.tables[0]->scene() != source || edit.tables[1]->scene() != source)
+			continue;
+		auto *relationship = dynamic_cast<RelationshipView *>(edit.object->getOverlyingObject());
+		auto layout = edit.object->getDiagramLayout();
+		const auto anchors = RelationshipView::anchorsAfterMdmTableChange(edit.tables[0], edit.tables[1], edit.stationary, !relationship);
+		if(anchors == layout.anchors)
+			continue;
+		layout.anchors = anchors;
+		edit.object->setDiagramLayout(layout);
+		if(relationship)
+			relationship->invalidateRoute();
+		else
+			refresh_memberships = true;
+	}
+	if(refresh_memberships)
+		source->refreshModuleMemberships();
+}
+
 void ModelWidget::handleObjectsMovement(ObjectsScene *src_scene, bool end_moviment)
 {
 	std::vector<BaseObject *>::iterator itr, itr_end;
@@ -1834,14 +2407,17 @@ void ModelWidget::handleObjectsMovement(ObjectsScene *src_scene, bool end_movime
 	 * cross-scene) selection belongs in this operation */
 	std::vector<BaseObject *> moved_objs;
 
-	for(auto &sel_obj : selected_objects)
+	auto items = src_scene->selectedItems();
+	if(!end_moviment && src_scene->mouseGrabberItem())
 	{
-		BaseGraphicObject *sel_graph_obj = dynamic_cast<BaseGraphicObject *>(sel_obj);
-		QGraphicsItem *sel_item = sel_graph_obj ? dynamic_cast<QGraphicsItem *>(sel_graph_obj->getOverlyingObject()) : nullptr;
-
-		if(sel_item && sel_item->scene() == src_scene)
-			moved_objs.push_back(sel_obj);
+		auto *table = dynamic_cast<BaseTableView *>(src_scene->mouseGrabberItem()->topLevelItem());
+		if(table && !items.contains(table))
+			items.push_back(table);
 	}
+	for(auto *item : items)
+		if(auto *selected = dynamic_cast<BaseObjectView *>(item))
+			if(auto *object = dynamic_cast<BaseGraphicObject *>(selected->getUnderlyingObject()))
+				moved_objs.push_back(object);
 
 	itr=moved_objs.begin();
 	itr_end=moved_objs.end();
@@ -1853,7 +2429,19 @@ void ModelWidget::handleObjectsMovement(ObjectsScene *src_scene, bool end_movime
 	if(!end_moviment)
 	{
 		op_list->startOperationChain();
-
+		QSet<BaseTableView *> changed_tables;
+		for(auto *object : moved_objs)
+		{
+			if(object->isProtected())
+				continue;
+			auto *graphic = static_cast<BaseGraphicObject *>(object);
+			if(auto *table = dynamic_cast<BaseTableView *>(graphic->getOverlyingObject()))
+				changed_tables.insert(table);
+			else if(auto *schema_view = dynamic_cast<SchemaView *>(graphic->getOverlyingObject()))
+				for(auto *child : schema_view->getChildren())
+					if(auto *table = dynamic_cast<BaseTableView *>(child); table && !table->getUnderlyingObject()->isProtected())
+						changed_tables.insert(table);
+		}
 		while(itr!=itr_end)
 		{
 			obj=dynamic_cast<BaseGraphicObject *>(*itr);
@@ -1881,6 +2469,7 @@ void ModelWidget::handleObjectsMovement(ObjectsScene *src_scene, bool end_movime
 				}
 			}			
 		}
+		prepareMdmTableRouting(src_scene, changed_tables);
 	}
 	else
 	{
@@ -1907,6 +2496,8 @@ void ModelWidget::handleObjectsMovement(ObjectsScene *src_scene, bool end_movime
 			}
 		}
 
+		updateMdmTableRouting(src_scene);
+		table_route_edits.clear();
 		op_list->finishOperationChain();
 		setModified(true);
 
@@ -3531,7 +4122,21 @@ void ModelWidget::showObjectForm(ObjectType obj_type, BaseObject *object, BaseOb
 			TableObject *tab_obj=dynamic_cast<TableObject *>(object);
 
 			if(obj_type==ObjectType::Column)
+			{
+				auto *module = dynamic_cast<Table *>(parent_obj);
+				if(!object && Mdm::canAddColumn(module))
+				{
+					const auto result = Mdm::createColumn(this, db_model, op_list, module);
+					if(result == Mdm::ColumnDialogResult::Created)
+					{
+						setModified(true);
+						return;
+					}
+					if(result == Mdm::ColumnDialogResult::Cancelled)
+						return;
+				}
 				res=openEditingForm<Column, ColumnWidget, BaseObject>(object, parent_obj);
+			}
 			else
 				res=openEditingForm<Constraint, ConstraintWidget, BaseObject>(object, parent_obj);
 
@@ -3594,7 +4199,7 @@ void ModelWidget::showObjectForm(ObjectType obj_type, BaseObject *object, BaseOb
 		else
 		{
 			DatabaseWidget *database_wgt=new DatabaseWidget;
-			database_wgt->setAttributes(db_model);
+			database_wgt->setAttributes(db_model, op_list);
 			res=openEditingForm(database_wgt);
 		}
 
@@ -3646,7 +4251,24 @@ void ModelWidget::cancelObjectAddition()
 	//Reset the new object type to a invalid one forcing the user to select a correct type again
 	new_obj_type=ObjectType::BaseObject;
 	mdm_drag_kind.reset();
+	diagram_optionality_click.clear();
+	if(diagram_drag_registered && diagram_resize_edges)
+	{
+		table_route_edits.clear();
+		op_list->finishOperationChain();
+	}
+	diagram_drag_object.clear();
+	diagram_drag_table.clear();
+	diagram_route_tables = {};
+	diagram_resize_edges = {};
+	diagram_resize_hover = false;
+	diagram_drag_registered = false;
+	mdm_outside_path_selected = false;
 	mdm_drag_start.clear();
+	mdm_replaced_relationship.clear();
+	mdm_membership_parent.clear();
+	mdm_membership_child.clear();
+	mdm_replace_first_end = false;
 	for(auto *action : mdm_relationship_actions)
 		action->setChecked(false);
 
@@ -5207,6 +5829,16 @@ void ModelWidget::removeObjects(bool cascade)
 		//If the user confirmed the removal or its a cut operation
 		if(msg_box.isAccepted() || ModelWidget::cut_operation)
 		{
+			if(!cascade && !ModelWidget::cut_operation && sel_objs.size() == 1)
+			{
+				auto *relationship = dynamic_cast<BaseRelationship *>(sel_objs.front());
+				if(Mdm::describeLink(relationship))
+				{
+					if(Mdm::disconnectModuleRelationship(this, db_model, op_list, relationship))
+						setModified(true);
+					return;
+				}
+			}
 			qApp->setOverrideCursor(Qt::WaitCursor);
 
 			try

@@ -323,6 +323,60 @@ QPointF RelationshipView::getConnectionPoint(BaseRelationship::TableId table_idx
 	return conn_points[table_idx];
 }
 
+QPointF RelationshipView::getMdmEndpoint(BaseRelationship::TableId table_idx) const
+{
+	return mapToScene(mdm_endpoints[table_idx]);
+}
+
+std::optional<QPointF> RelationshipView::getMdmOptionalityPoint() const
+{
+	if(mdm_optionality_point)
+		return mapToScene(*mdm_optionality_point);
+	return {};
+}
+
+std::vector<QPointF> RelationshipView::getDiagramRoute() const
+{
+	std::vector<QPointF> points;
+	if(!lines.empty())
+	{
+		points.push_back(lines.front()->mapToScene(lines.front()->line().p1()));
+		for(auto *line : lines)
+			points.push_back(line->mapToScene(line->line().p2()));
+	}
+	return points;
+}
+
+BaseTableView *RelationshipView::getDiagramTable(BaseRelationship::TableId table_idx) const
+{
+	return table_idx == BaseRelationship::DstTable && mdm_display_target ? mdm_display_target.data() : tables[table_idx];
+}
+
+DiagramAnchor RelationshipView::anchorAt(const QRectF &bounds, const QPointF &position)
+{
+	const double distances[] = {std::abs(position.x() - bounds.left()), std::abs(position.y() - bounds.top()),
+								std::abs(position.x() - bounds.right()), std::abs(position.y() - bounds.bottom())};
+	const auto index = std::min_element(std::begin(distances), std::end(distances)) - std::begin(distances);
+	const bool vertical = index == 0 || index == 2;
+	const double offset = vertical ? (position.y() - bounds.top()) / bounds.height() :
+									   (position.x() - bounds.left()) / bounds.width();
+	return {static_cast<DiagramSide>(index + 1), std::clamp(offset, 0.05, 0.95)};
+}
+
+QPair<QPointF, QPointF> RelationshipView::anchorGeometry(const QRectF &bounds, const DiagramAnchor &anchor)
+{
+	const auto x = bounds.left() + anchor.offset * bounds.width();
+	const auto y = bounds.top() + anchor.offset * bounds.height();
+	switch(anchor.side)
+	{
+		case DiagramSide::Left: return {QPointF(bounds.left(), y), QPointF(-1, 0)};
+		case DiagramSide::Top: return {QPointF(x, bounds.top()), QPointF(0, -1)};
+		case DiagramSide::Right: return {QPointF(bounds.right(), y), QPointF(1, 0)};
+		case DiagramSide::Bottom: return {QPointF(x, bounds.bottom()), QPointF(0, 1)};
+		default: return {bounds.center(), QPointF()};
+	}
+}
+
 BaseRelationship *RelationshipView::getUnderlyingObject()
 {
 	return dynamic_cast<BaseRelationship *>(this->BaseObjectView::getUnderlyingObject());
@@ -354,7 +408,7 @@ QVariant RelationshipView::itemChange(GraphicsItemChange change, const QVariant 
 	 * look for the tables in the way of an orthogonal line. So we redo it when the scene is assigned */
 	else if(change==ItemSceneHasChanged)
 	{
-		if(scene() && line_style == OrthogonalLines && tables[0] && tables[1])
+		if(scene() && tables[0] && tables[1] && (line_style == OrthogonalLines || mdm_route_active))
 			invalidateRoute();
 	}
 	else if(change==ItemSelectedHasChanged)
@@ -503,7 +557,7 @@ void RelationshipView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 			bool pnt_rem=false;
 			std::vector<QPointF> points = base_rel->getPoints();
 
-			if(line_style == OrthogonalLines)
+			if(line_style == OrthogonalLines || mdm_route_active)
 			{
 				//In orthogonal lines SHIFT and dragging moves the segment next to the mouse
 				if(event->buttons()==Qt::LeftButton)
@@ -794,7 +848,8 @@ bool RelationshipView::isLineUpdateNeeded()
 						(!tab_hashes[dst_tab].isEmpty() &&
 						 tab_hashes[dst_tab] == base_rel->getTable(dst_tab)->getHashCode()) &&
 
-						applied_custom_color == base_rel->getCustomColor()));
+					 applied_custom_color == base_rel->getCustomColor() && applied_anchors == base_rel->getDiagramLayout().anchors &&
+					 applied_route == base_rel->getDiagramLayout().route));
 }
 
 void RelationshipView::updateTablesHashes()
@@ -804,6 +859,8 @@ void RelationshipView::updateTablesHashes()
 	tab_hashes[BaseRelationship::SrcTable] = base_rel->getTable(BaseRelationship::SrcTable)->getHashCode();
 	tab_hashes[BaseRelationship::DstTable] = base_rel->getTable(BaseRelationship::DstTable)->getHashCode();
 	applied_custom_color = base_rel->getCustomColor();
+	applied_anchors = base_rel->getDiagramLayout().anchors;
+	applied_route = base_rel->getDiagramLayout().route;
 }
 
 void RelationshipView::syncPlaceholderConnection()
@@ -845,6 +902,7 @@ void RelationshipView::configureLine()
 
 	configuring_line=true;
 
+	mdm_route_active = bool(Mdm::describeLink(getUnderlyingObject()));
 	LineGeometry geom = computeLineGeometry();
 
 	//Configuring the relationship line, its connectors, end circles and curves
@@ -870,9 +928,11 @@ void RelationshipView::configureLine()
 
 bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 {
+	mdm_optionality_point.reset();
 	const auto link = Mdm::describeLink(getUnderlyingObject());
 	if(!link)
 	{
+		labels[BaseRelationship::RelNameLabel]->setRotation(0);
 		if(mdm_symbols)
 		{
 			mdm_symbols->hide();
@@ -908,9 +968,16 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 		if(geometry.points.size() >= 2)
 		{
 			double angle = 0;
-			const auto extent = label->boundingRect().width() / 2;
-			const auto center = getDescriptorPosition(geometry.points, extent, VertSpacing, angle);
-			configureLabelPosition(BaseRelationship::RelNameLabel, center.x() - extent, center.y() + VertSpacing);
+			const auto pivot = label->boundingRect().center();
+			const auto center = getDescriptorPosition(geometry.points, pivot.x(), VertSpacing, angle);
+			angle = std::remainder(angle, 180.0);
+			const auto offset = QTransform().rotate(angle).map(QPointF(0, pivot.y() + VertSpacing));
+			label->setTransformOriginPoint(pivot);
+			label->setRotation(angle);
+			const auto position = center + offset - pivot;
+			configureLabelPosition(BaseRelationship::RelNameLabel, position.x(), position.y());
+			label->setColorStyle(Qt::NoBrush, QPen(Qt::NoPen));
+			textbox->setModified(true);
 		}
 	}
 
@@ -927,14 +994,17 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 	}
 
 	const auto &points = geometry.points;
-	const auto boundary = [&]() -> std::optional<QTransform> {
-		const auto end = BaseRelationship::SrcTable;
-		const QRectF box = tables[end]->mapRectToItem(this, tables[end]->boundingRect());
+	const auto boundary = [&](BaseRelationship::TableId end) -> std::optional<QTransform> {
+		auto *table = end == BaseRelationship::DstTable && mdm_display_target ? mdm_display_target.data() : tables[end];
+		const QRectF box = table->mapRectToItem(this, table->boundingRect());
 		const QLineF edges[] = {{box.topLeft(), box.topRight()}, {box.topRight(), box.bottomRight()},
 								{box.bottomRight(), box.bottomLeft()}, {box.bottomLeft(), box.topLeft()}};
+		const auto point_from_end = [&](size_t index) {
+			return points[end == BaseRelationship::SrcTable ? index : points.size() - 1 - index];
+		};
 		for(size_t i = 1; i < points.size(); ++i)
 		{
-			const QLineF segment(points[i - 1], points[i]);
+			const QLineF segment(point_from_end(i - 1), point_from_end(i));
 			if(qFuzzyIsNull(segment.length()))
 				continue;
 			for(const auto &edge : edges)
@@ -951,9 +1021,9 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 		{
 			// Column-to-column geometry can begin just outside the entity boundary.
 			// Extend the initial segment back to the edge without changing the route.
-			const auto delta = points[1] - points[0];
+			const auto delta = point_from_end(1) - point_from_end(0);
 			const bool horizontal = std::abs(delta.x()) >= std::abs(delta.y());
-			const auto anchor = points.front();
+			const auto anchor = point_from_end(0);
 			const auto along = horizontal ? QPointF(delta.x() < 0 ? -1 : 1, 0) :
 												 QPointF(0, delta.y() < 0 ? -1 : 1);
 			const auto hit = horizontal ? QPointF(along.x() < 0 ? box.left() : box.right(),
@@ -968,7 +1038,10 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 	const double factor = std::max(0.5, getFontFactor()) * getScreenDpiFactor();
 	const double length = 14 * factor, half_width = 6 * factor, radius = 4 * factor;
 	QPainterPath open, filled;
-	const auto at_fk = boundary();
+	const auto at_fk = boundary(BaseRelationship::SrcTable);
+	const auto at_target = boundary(BaseRelationship::DstTable);
+	mdm_endpoints[BaseRelationship::SrcTable] = at_fk ? QPointF(at_fk->dx(), at_fk->dy()) : geometry.p_central[0];
+	mdm_endpoints[BaseRelationship::DstTable] = at_target ? QPointF(at_target->dx(), at_target->dy()) : geometry.p_central[1];
 	if(at_fk)
 	{
 		QPainterPath kind;
@@ -989,9 +1062,10 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 
 		QPainterPath markers;
 		const double circle = length + radius + factor;
+		mdm_optionality_point = at_fk->map(QPointF(circle, 0));
 		if(!link->mandatory)
 			markers.addEllipse(QPointF(circle, 0), radius, radius);
-		if(link->kind == Mdm::Kind::Ownership && !link->in_path)
+		if((link->kind == Mdm::Kind::Ownership || link->kind == Mdm::Kind::Descriptive) && !link->in_path)
 		{
 			const double stroke = (link->mandatory ? length : circle + radius) + 4 * factor;
 			markers.moveTo(stroke, -half_width);
@@ -1035,12 +1109,32 @@ RelationshipView::LineGeometry RelationshipView::computeLineGeometry()
 
 	end_zones.clear();
 
-	if(base_rel->isSelfRelationship() && !mdm_display_target)
+	const auto &anchors = base_rel->getDiagramLayout().anchors;
+	const bool manual = anchors[0].side != DiagramSide::Automatic || anchors[1].side != DiagramSide::Automatic;
+	if(mdm_route_active)
+	{
+		const auto stubs = mdmRouteClearance(false);
+		const auto route = routeMdmLink(tables[0], tables[1], base_rel->getDiagramLayout(), stubs);
+		geom.points = route.points;
+		for(auto &point : geom.points)
+			point = mapFromScene(point);
+		if(geom.points.size() >= 2)
+		{
+			geom.p_central[0] = conn_points[0] = geom.points.front();
+			geom.p_central[1] = conn_points[1] = geom.points.back();
+		}
+		configureGraphicPoints({});
+		direct_route = base_route = geom.points;
+		route_stubs[0] = geom.end_lens[0] = stubs[0] - mdmCornerRadius();
+		route_stubs[1] = 0;
+		geom.points = applySegmentShifts(geom.points, route_stubs, nullptr, &route_seg_keys);
+	}
+	else if(base_rel->isSelfRelationship() && !mdm_display_target && !manual)
 	{
 		configureSelfRelGeometry(geom);
 		addEndPoints(geom);
 	}
-	else if(line_style == OrthogonalLines || mdm_display_target)
+	else if(line_style == OrthogonalLines || mdm_display_target || manual)
 		configureOrthogonalGeometry(geom);
 	else
 	{
@@ -1431,7 +1525,16 @@ void RelationshipView::configureOrthogonalGeometry(LineGeometry &geom)
 
 	swapIdentifierTables();
 
-	const bool mdm_edges = !mdm_display_target.isNull();
+	const auto &layout = getUnderlyingObject()->getDiagramLayout();
+	auto anchors = layout.anchors;
+	const bool manual = anchors[0].side != DiagramSide::Automatic || anchors[1].side != DiagramSide::Automatic;
+	const bool mdm_edges = !mdm_display_target.isNull() || manual;
+	if(manual && getUnderlyingObject()->isSelfRelationship() && !mdm_display_target)
+	{
+		for(unsigned idx = 0; idx < anchors.size(); ++idx)
+			if(anchors[idx].side == DiagramSide::Automatic)
+				anchors[idx] = {anchors[1 - idx].side == DiagramSide::Right ? DiagramSide::Top : DiagramSide::Right, 0.65};
+	}
 	if(!mdm_edges && line_conn_mode == ConnectFkToPk && rel_1n)
 		configureFkToPkGeometry(geom);
 	else
@@ -1441,6 +1544,15 @@ void RelationshipView::configureOrthogonalGeometry(LineGeometry &geom)
 		if(mdm_edges || line_conn_mode == ConnectTableEdges)
 			configureOrthogonalEdges(geom, stubs, mid_shift);
 	}
+	for(unsigned idx = 0; idx < anchors.size(); ++idx)
+	{
+		if(anchors[idx].side == DiagramSide::Automatic)
+			continue;
+		const auto [point, direction] = anchorGeometry(tables[idx]->mapRectToItem(this, tables[idx]->boundingRect()), anchors[idx]);
+		geom.p_central[idx] = point;
+		geom.conn_dirs[idx] = direction;
+		stubs[idx] = std::max(stubs[idx], 24.0 * getScreenDpiFactor());
+	}
 
 	//The points added by the user are ignored in orthogonal lines
 	configureGraphicPoints({});
@@ -1448,12 +1560,16 @@ void RelationshipView::configureOrthogonalGeometry(LineGeometry &geom)
 	conn_points[0] = geom.p_central[0];
 	conn_points[1] = geom.p_central[1];
 
-	geom.points = getOrthogonalRoute(geom.p_central[0], geom.conn_dirs[0], stubs[0],
-																	 geom.p_central[1], geom.conn_dirs[1], stubs[1], mid_shift);
+	const auto router = manual ? getAnchoredRoute : getOrthogonalRoute;
+	geom.points = router(geom.p_central[0], geom.conn_dirs[0], stubs[0], geom.p_central[1], geom.conn_dirs[1], stubs[1], mid_shift);
 
 	direct_route = geom.points;
 
-	if(isObstacleAvoidanceEnabled())
+	if(!layout.route.empty())
+		geom.points = getPositionedRoute(geom.p_central[0], geom.conn_dirs[0], stubs[0],
+										geom.p_central[1], geom.conn_dirs[1], stubs[1], layout.route,
+										(geom.p_central[0] + geom.p_central[1]) / 2);
+	else if(isObstacleAvoidanceEnabled())
 		geom.points = avoidObstacles(geom.points, geom.conn_dirs, stubs);
 
 	base_route = geom.points;
@@ -1557,7 +1673,7 @@ int RelationshipView::pickSegment(const QPointF &pnt, bool &horiz, int *jog_end)
 	if(jog_end)
 		*jog_end = -1;
 
-	if(line_style != OrthogonalLines || getUnderlyingObject()->isSelfRelationship() ||
+	if((line_style != OrthogonalLines && !mdm_route_active) || getUnderlyingObject()->isSelfRelationship() ||
 		 getUnderlyingObject()->isProtected() || base_route.size() < 2 || route_seg_keys.size() != seg_cnt)
 		return -1;
 
@@ -1662,6 +1778,7 @@ bool RelationshipView::startSegmentDrag(const QPointF &pnt)
 		return false;
 	}
 
+	drag_segment_origin = route_points[disp_idx];
 	if(drag_jog_end >= 0)
 	{
 		/* The jog moves along the base segment, away from the table when it gets longer: the first end moves in the direction
@@ -1688,7 +1805,13 @@ void RelationshipView::dragSegment(const QPointF &pnt)
 	std::map<unsigned, BaseRelationship::SegmentShift> shifts = getUnderlyingObject()->getSegmentShifts();
 	std::vector<QPointF> preview;
 	std::vector<int> preview_keys;
-	double delta = (drag_horiz ? pnt.y() - drag_ini_pos.y() : pnt.x() - drag_ini_pos.x());
+	auto displacement = pnt - drag_ini_pos;
+	if(ObjectsScene::isAlignObjectsToGrid())
+	{
+		const auto position = mapToScene(drag_segment_origin + displacement);
+		displacement = mapFromScene(ObjectsScene::alignPointToGrid(position)) - drag_segment_origin;
+	}
+	const double delta = drag_horiz ? displacement.y() : displacement.x();
 	auto cur_shift = shifts.find(drag_seg_idx);
 	int code = (drag_jog_end >= 0 ? getJogKey(drag_seg_idx, drag_jog_end == 1) : drag_seg_idx);
 
@@ -2216,7 +2339,7 @@ void RelationshipView::configureOrthogonalEdges(LineGeometry &geom, double stubs
 	}
 }
 
-std::vector<QPointF> RelationshipView::cleanRoute(const std::vector<QPointF> &route)
+std::vector<QPointF> RelationshipView::cleanRoute(const std::vector<QPointF> &route, bool preserve_reversals)
 {
 	std::vector<QPointF> pts;
 	QPointF a, b;
@@ -2232,7 +2355,8 @@ std::vector<QPointF> RelationshipView::cleanRoute(const std::vector<QPointF> &ro
 			a = pts[pts.size() - 2];
 			b = pts.back();
 
-			if(std::fabs(((b.x() - a.x()) * (pnt.y() - b.y())) - ((b.y() - a.y()) * (pnt.x() - b.x()))) < 0.01)
+			if((!preserve_reversals || QPointF::dotProduct(b - a, pnt - b) >= 0) &&
+					std::fabs(((b.x() - a.x()) * (pnt.y() - b.y())) - ((b.y() - a.y()) * (pnt.x() - b.x()))) < 0.01)
 				pts.pop_back();
 		}
 
@@ -2402,6 +2526,8 @@ bool RelationshipView::isRouteNear(const QRectF &region) const
 {
 	if(route_points.size() < 2)
 		return true;
+	if(mdm_route_active && QRectF(route_points.front(), route_points.back()).normalized().adjusted(-1, -1, 1, 1).intersects(region))
+		return true;
 
 	/* A line that goes around a table doesn't need to pass close to it, so the route it would take
 	 * without the obstacles is checked too. The segments are horizontal or vertical, so their
@@ -2445,12 +2571,11 @@ std::vector<QRectF> RelationshipView::getEndZones(const QRectF &region)
 }
 
 std::vector<QPointF> RelationshipView::findOrthogonalPath(const QPointF &start, const QPointF &goal, int start_dir, int goal_dir,
-																													const std::vector<QRectF> &obstacles)
+															const std::vector<QRectF> &obstacles, bool prioritize_bends)
 {
 	/* Search of the best path on the grid formed by the coordinates of the obstacles' borders (Hanan grid).
 	 * The cost of a path is its length plus a penalty for each bend. The state of the search is the grid
 	 * node plus the direction of the last move, which allows the bends to be accounted for. */
-	constexpr double BendPenalty = 50;
 	constexpr size_t MaxNodes = 40000;
 	const int dx[4] = { 1, 0, -1, 0 }, dy[4] = { 0, 1, 0, -1 };
 
@@ -2502,6 +2627,9 @@ std::vector<QPointF> RelationshipView::findOrthogonalPath(const QPointF &start, 
 
 	if(static_cast<size_t>(nx) * ny > MaxNodes)
 		return path;
+	// With bend priority, one extra corner outweighs any length within the search grid.
+	const double bend_penalty = prioritize_bends ?
+			(xs.back() - xs.front() + ys.back() - ys.front() + 1) * (4.0 * nx * ny) : 50.0;
 
 	/* The grid edges crossing the inside of an obstacle are marked once, per obstacle, so the search
 	 * doesn't need to go through all obstacles for each edge it examines. The edge tests are the same
@@ -2596,11 +2724,15 @@ std::vector<QPointF> RelationshipView::findOrthogonalPath(const QPointF &start, 
 			if(dy[dir] == 0 ? h_blocked[iy * (nx - 1) + std::min(ix, new_x)] : v_blocked[std::min(iy, new_y) * nx + ix])
 				continue;
 
-			cost = item.g + std::fabs(p2.x() - p1.x()) + std::fabs(p2.y() - p1.y()) + (dir != cur_dir ? BendPenalty : 0);
+			cost = item.g + std::fabs(p2.x() - p1.x()) + std::fabs(p2.y() - p1.y()) + (dir != cur_dir ? bend_penalty : 0);
 
 			// The line must arrive at the goal in the direction that links it to the table
 			if(new_x == goal_x && new_y == goal_y && goal_dir >= 0 && dir != goal_dir)
-				cost += BendPenalty;
+			{
+				if(prioritize_bends && dir == (goal_dir + 2) % 4)
+					continue;
+				cost += bend_penalty;
+			}
 
 			push_state(new_x, new_y, dir, cost, item.state);
 		}
@@ -2706,6 +2838,291 @@ std::vector<QPointF> RelationshipView::avoidObstacles(const std::vector<QPointF>
 	}
 
 	return route;
+}
+
+QPen RelationshipView::mdmLinePen()
+{
+	auto pen = BaseObjectView::getBorderStyle(Attributes::Relationship);
+	pen.setStyle(Qt::SolidLine);
+	pen.setCapStyle(Qt::RoundCap);
+	const double dpi = getScreenDpiFactor();
+	pen.setWidthF(ObjectBorderWidth * (dpi > 1 ? dpi * 1.25 : 1.5) * border_width_pct / 100.0);
+	return pen;
+}
+
+double RelationshipView::mdmCornerRadius()
+{
+	return RoundedCornerRadius * getScreenDpiFactor();
+}
+
+std::array<double, 2> RelationshipView::mdmRouteClearance(bool membership)
+{
+	const double dpi = getScreenDpiFactor();
+	const double radius = mdmCornerRadius();
+	return membership ? std::array<double, 2>{0, 8 * dpi + radius} :
+						std::array<double, 2>{32 * std::max(0.5, getFontFactor()) * dpi + radius, radius};
+}
+
+RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source, BaseTableView *target,
+														 const DiagramLayout &layout, const std::array<double, 2> &stubs,
+														 std::optional<QPointF> through, std::array<DiagramAnchor, 2> previous)
+{
+	const std::array<QRectF, 2> boxes {source->sceneBoundingRect(), target->sceneBoundingRect()};
+	const bool self = source == target;
+	const auto vertical_edge = [](DiagramSide side) { return side == DiagramSide::Left || side == DiagramSide::Right; };
+	const auto anchors = [&](unsigned idx) {
+		if(layout.anchors[idx].side != DiagramSide::Automatic)
+			return std::vector<DiagramAnchor>{layout.anchors[idx]};
+		return std::vector<DiagramAnchor>{{DiagramSide::Left}, {DiagramSide::Top}, {DiagramSide::Right}, {DiagramSide::Bottom}};
+	};
+	if(!layout.route.empty())
+	{
+		const auto [from, from_dir] = anchorGeometry(boxes[0], layout.anchors[0]);
+		const auto [to, to_dir] = anchorGeometry(boxes[1], layout.anchors[1]);
+		return {getPositionedRoute(from, from_dir, stubs[0], to, to_dir, stubs[1], layout.route, (from + to) / 2),
+				{from_dir, to_dir}};
+	}
+
+	std::vector<QRectF> obstacles {boxes[0], boxes[1]};
+	if(auto *scene = dynamic_cast<ObjectsScene *>(source->scene()); scene && !scene->isMovingObjects())
+	{
+		const auto region = boxes[0].united(boxes[1]).adjusted(-600, -600, 600, 600);
+		for(auto *table : scene->getTableViews())
+			if(table != source && table != target && table->isVisible())
+			{
+				const auto box = table->sceneBoundingRect().adjusted(-8, -8, 8, 8);
+				if(box.intersects(region))
+					obstacles.push_back(box);
+			}
+	}
+
+	using Score = std::tuple<bool, size_t, unsigned, double, double, double>;
+	const Score worst {true, std::numeric_limits<size_t>::max(), 0, 0, 0, 0};
+	Score best_score = worst, fallback_score = worst;
+	MdmRoute best, fallback;
+	struct Detour
+	{
+		std::array<QPointF, 2> ends, leads, directions;
+		double center_cost;
+		unsigned changed_sides;
+	};
+	std::vector<Detour> detours;
+	const auto score = [&](const std::vector<QPointF> &points, const Detour &candidate) {
+		double length = 0;
+		double distance_from_pointer = through ? std::numeric_limits<double>::infinity() : 0;
+		for(size_t i = 1; i < points.size(); ++i)
+		{
+			const auto delta = points[i] - points[i - 1];
+			length += std::abs(delta.x()) + std::abs(delta.y());
+			if(through)
+			{
+				const auto box = QRectF(points[i - 1], points[i]).normalized();
+				const QPointF closest(std::clamp(through->x(), box.left(), box.right()),
+									 std::clamp(through->y(), box.top(), box.bottom()));
+				distance_from_pointer = std::min(distance_from_pointer, QLineF(*through, closest).length());
+			}
+		}
+		return Score(distance_from_pointer > 0.01, points.size(), candidate.changed_sides,
+					 distance_from_pointer, length, candidate.center_cost);
+	};
+	const auto consider = [&](std::vector<QPointF> points, const Detour &candidate) {
+		points = cleanRoute(points, true);
+		if(points.size() < 2)
+			return;
+		if(QPointF::dotProduct(points[1] - points[0], candidate.directions[0]) <= 0 ||
+				QPointF::dotProduct(points[points.size() - 2] - points.back(), candidate.directions[1]) <= 0)
+			return;
+		for(size_t i = 2; i < points.size(); ++i)
+			if(QPointF::dotProduct(points[i - 1] - points[i - 2], points[i] - points[i - 1]) < -0.01)
+				return;
+		const auto rating = score(points, candidate);
+		if(rating < best_score && !isRouteBlocked(points, obstacles))
+		{
+			best = {points, candidate.directions, true};
+			best_score = rating;
+		}
+		if(rating < fallback_score)
+		{
+			fallback = {std::move(points), candidate.directions};
+			fallback_score = rating;
+		}
+	};
+	const auto target_anchors = anchors(1);
+	for(const auto &from : anchors(0))
+		for(const auto &to : target_anchors)
+		{
+			if(self && from.side == to.side && (layout.anchors[0].side == DiagramSide::Automatic ||
+												layout.anchors[1].side == DiagramSide::Automatic))
+				continue;
+			const auto route_ports = [&](std::array<DiagramAnchor, 2> ports) {
+				const auto [p0, d0] = anchorGeometry(boxes[0], ports[0]);
+				const auto [p1, d1] = anchorGeometry(boxes[1], ports[1]);
+				const auto a = p0 + d0 * stubs[0], b = p1 + d1 * stubs[1];
+				const unsigned changed_sides = (previous[0].side != DiagramSide::Automatic && ports[0].side != previous[0].side) +
+											  (previous[1].side != DiagramSide::Automatic && ports[1].side != previous[1].side);
+				const Detour candidate {{p0, p1}, {a, b}, {d0, d1},
+										std::abs(ports[0].offset - 0.5) + std::abs(ports[1].offset - 0.5), changed_sides};
+				if(std::abs(p0.x() - p1.x()) < 0.001 || std::abs(p0.y() - p1.y()) < 0.001)
+					consider({p0, p1}, candidate);
+				consider({p0, a, QPointF(a.x(), b.y()), b, p1}, candidate);
+				consider({p0, a, QPointF(b.x(), a.y()), b, p1}, candidate);
+				if(vertical_edge(from.side) == vertical_edge(to.side))
+				{
+					const auto centered = getAnchoredRoute(p0, d0, stubs[0], p1, d1, stubs[1]);
+					consider(centered, candidate);
+					if(through)
+					{
+						const bool horizontal = d0.x() != 0;
+						const auto axis = [horizontal](QPointF p) { return horizontal ? p.x() : p.y(); };
+						const double sign = axis(d0);
+						const double middle = d0 == d1 ? (sign > 0 ? std::max(axis(p0), axis(p1)) : std::min(axis(p0), axis(p1))) +
+															sign * std::max({stubs[0], stubs[1], ConnLineLength * 0.5}) :
+															(axis(p0) + axis(p1)) / 2;
+						consider(getAnchoredRoute(p0, d0, stubs[0], p1, d1, stubs[1], sign * (axis(*through) - middle)), candidate);
+					}
+				}
+				detours.push_back(candidate);
+			};
+			std::array<DiagramAnchor, 2> ports {from, to};
+			if(vertical_edge(from.side) == vertical_edge(to.side))
+			{
+				const bool vertical = vertical_edge(from.side);
+				const double start[] = {vertical ? boxes[0].top() : boxes[0].left(), vertical ? boxes[1].top() : boxes[1].left()};
+				const double size[] = {vertical ? boxes[0].height() : boxes[0].width(), vertical ? boxes[1].height() : boxes[1].width()};
+				double low[2], high[2];
+				for(unsigned i = 0; i < 2; ++i)
+				{
+					const bool free = layout.anchors[i].side == DiagramSide::Automatic;
+					low[i] = start[i] + size[i] * (free ? 0.05 : ports[i].offset);
+					high[i] = start[i] + size[i] * (free ? 0.95 : ports[i].offset);
+				}
+				const double overlap_start = std::max(low[0], low[1]), overlap_end = std::min(high[0], high[1]);
+				const double preference = through ? (vertical ? through->y() : through->x()) :
+															(start[0] + start[1] + (size[0] + size[1]) / 2) / 2;
+				const double shared = overlap_start <= overlap_end ?
+					std::clamp(preference, overlap_start, overlap_end) :
+					(overlap_start + overlap_end) / 2;
+				for(unsigned i = 0; i < 2; ++i)
+					if(layout.anchors[i].side == DiagramSide::Automatic)
+						ports[i].offset = (std::clamp(shared, low[i], high[i]) - start[i]) / size[i];
+				route_ports(ports);
+			}
+			else
+			{
+				// A corner can join perpendicular sides directly if the free port can slide
+				// as far as the other table's outward lead.
+				route_ports(ports);
+				const auto aim_ports = [&](bool at_pointer) {
+					auto adjusted = ports;
+					for(unsigned i = 0; i < 2; ++i)
+					{
+						if(layout.anchors[i].side != DiagramSide::Automatic)
+							continue;
+						const auto [other, direction] = anchorGeometry(boxes[1 - i], ports[1 - i]);
+						const auto point = at_pointer ? *through : other + direction * stubs[1 - i];
+						const auto &box = boxes[i];
+						const bool vertical = vertical_edge(ports[i].side);
+						const double offset = vertical ? (point.y() - box.top()) / box.height() : (point.x() - box.left()) / box.width();
+						adjusted[i].offset = std::clamp(offset, 0.05, 0.95);
+					}
+					if(adjusted != ports)
+						route_ports(adjusted);
+				};
+				aim_ports(false);
+				if(through)
+					aim_ports(true);
+			}
+		}
+
+	if((best.points.empty() || best.points.size() > 4) && obstacles.size() <= 80)
+	{
+		const auto direction_index = [](const QPointF &dir) { return dir.x() > 0 ? 0 : dir.y() > 0 ? 1 : dir.x() < 0 ? 2 : 3; };
+		for(const auto &candidate : detours)
+		{
+			auto points = findOrthogonalPath(candidate.leads[0], candidate.leads[1],
+											 direction_index(candidate.directions[0]), (direction_index(candidate.directions[1]) + 2) % 4, obstacles, true);
+			if(points.empty())
+				continue;
+			points.insert(points.begin(), candidate.ends[0]);
+			points.push_back(candidate.ends[1]);
+			consider(std::move(points), candidate);
+		}
+	}
+	if(!best.points.empty())
+		return best;
+	if(!fallback.points.empty())
+		return fallback;
+	const auto [p0, d0] = anchorGeometry(boxes[0], anchors(0).front());
+	const auto [p1, d1] = anchorGeometry(boxes[1], target_anchors.back());
+	return {getAnchoredRoute(p0, d0, stubs[0], p1, d1, stubs[1]), {d0, d1}};
+}
+
+std::array<DiagramAnchor, 2> RelationshipView::anchorsAfterMdmTableChange(BaseTableView *source, BaseTableView *target,
+																		  const std::array<DiagramAnchor, 2> &stationary, bool membership)
+{
+	DiagramLayout fixed;
+	fixed.anchors = stationary;
+	const auto stubs = mdmRouteClearance(membership);
+	const auto retained = routeMdmLink(source, target, fixed, stubs);
+	if(retained.unobstructed && retained.points.size() == 2)
+		return stationary;
+
+	// Prefer the existing sides among routes with the same number of bends.
+	const auto mobile = routeMdmLink(source, target, {}, stubs, {}, stationary);
+	if(!mobile.unobstructed || (retained.unobstructed && retained.points.size() <= mobile.points.size()))
+		return stationary;
+
+	auto anchors = stationary;
+	if(anchors[0].side != DiagramSide::Automatic)
+		anchors[0] = anchorAt(source->sceneBoundingRect(), mobile.points.front());
+	if(anchors[1].side != DiagramSide::Automatic)
+		anchors[1] = anchorAt(target->sceneBoundingRect(), mobile.points.back());
+	return anchors;
+}
+
+std::vector<QPointF> RelationshipView::getAnchoredRoute(QPointF p0, QPointF dir0, double stub0,
+															QPointF p1, QPointF dir1, double stub1, double mid_shift)
+{
+	if(dir0.isNull() || dir1.isNull() || (dir0.x() == 0) == (dir1.x() == 0))
+		return getOrthogonalRoute(p0, dir0, stub0, p1, dir1, stub1, mid_shift);
+
+	const auto first = p0 + dir0 * std::max(1.0, stub0);
+	const auto last = p1 + dir1 * std::max(1.0, stub1);
+	const auto corner = dir0.x() == 0 ? QPointF(last.x(), first.y()) : QPointF(first.x(), last.y());
+	return cleanRoute({p0, first, corner, last, p1});
+}
+
+std::vector<QPointF> RelationshipView::getPositionedRoute(QPointF p0, QPointF dir0, double stub0,
+														 QPointF p1, QPointF dir1, double stub1,
+														 const std::vector<QPointF> &offsets, QPointF origin)
+{
+	// Newly positioned routes store their complete geometry relative to the midpoint.
+	// Older models store just interior points, which still need connections to the anchors.
+	if(offsets.size() >= 2 && QLineF(origin + offsets.front(), p0).length() < 0.001 &&
+			QLineF(origin + offsets.back(), p1).length() < 0.001 &&
+			QPointF::dotProduct(offsets[1] - offsets.front(), dir0) > 0 &&
+			QPointF::dotProduct(offsets[offsets.size() - 2] - offsets.back(), dir1) > 0)
+	{
+		std::vector<QPointF> route;
+		for(const auto &point : offsets)
+			route.push_back(origin + point);
+		route.front() = p0;
+		route.back() = p1;
+		return route;
+	}
+	const auto connection = [](QPointF end, QPointF direction, double stub, QPointF waypoint) {
+		const auto distance = std::max(stub, QPointF::dotProduct(waypoint - end, direction));
+		const QPointF lead = end + distance * direction;
+		const QPointF elbow = direction.x() != 0 ? QPointF(lead.x(), waypoint.y()) : QPointF(waypoint.x(), lead.y());
+		return std::pair{lead, elbow};
+	};
+	const auto [first_lead, first_elbow] = connection(p0, dir0, stub0, origin + offsets.front());
+	const auto [last_lead, last_elbow] = connection(p1, dir1, stub1, origin + offsets.back());
+	std::vector<QPointF> route {p0, first_lead, first_elbow};
+	for(const auto &point : offsets)
+		route.push_back(origin + point);
+	route.insert(route.end(), {last_elbow, last_lead, p1});
+	return cleanRoute(route, true);
 }
 
 std::vector<QPointF> RelationshipView::getOrthogonalRoute(QPointF p0, QPointF dir0, double stub0,
@@ -2822,6 +3239,8 @@ void RelationshipView::configureGraphicPoints(const std::vector<QPointF> &points
 
 QPen RelationshipView::getLinePen()
 {
+	if(mdm_route_active)
+		return mdmLinePen();
 	BaseRelationship *base_rel = this->getUnderlyingObject();
 	BaseRelationship::RelType rel_type = base_rel->getRelationshipType();
 	QPen pen;
@@ -2915,7 +3334,7 @@ void RelationshipView::configureLineSegments(const std::vector<QPointF> &points,
 	}
 
 	//Removing unused lines
-	if(!this->getUnderlyingObject()->isSelfRelationship())
+	if(mdm_route_active || !this->getUnderlyingObject()->isSelfRelationship())
 		trimGroupItems(this, lines, seg_cnt);
 }
 
@@ -2959,6 +3378,11 @@ void RelationshipView::configureLineCircles(const QPointF *p_central, const QPen
 
 void RelationshipView::configureCurves(const LineGeometry &geom)
 {
+	if(mdm_route_active || !getUnderlyingObject()->getDiagramLayout().route.empty())
+	{
+		configurePolylineCurve(geom.points, geom.end_lens[0], geom.end_lens[1]);
+		return;
+	}
 	//Using bezier curves instead of straight lines to denote the relationship line
 	if(line_style != StraightLines)
 	{
@@ -3038,7 +3462,7 @@ void RelationshipView::configurePolylineCurve(const std::vector<QPointF> &points
 
 	/* The route of the orthogonal lines is stored so the bumps (hops over the lines crossing
 	 * this one) can be applied by the scene later. They're discarded if the route changes */
-	if(line_style == OrthogonalLines)
+	if(line_style == OrthogonalLines || mdm_route_active)
 	{
 		if(route_points != points)
 		{
@@ -3070,7 +3494,7 @@ void RelationshipView::configurePolylineCurve(const std::vector<QPointF> &points
 	//Removing any extra unused curves
 	trimGroupItems(this, curves, 1);
 
-	if(line_style == OrthogonalLines)
+	if(line_style == OrthogonalLines || mdm_route_active)
 		notifyRouteChanged();
 }
 

@@ -39,13 +39,15 @@ class __libgui DatabaseWidget: public BaseObjectWidget, public Ui::DatabaseWidge
 		*def_schema_sel,
 		*def_owner_sel,
 		*def_tablespace_sel;
+		QLineEdit *mdm_root_name_edt, *mdm_root_mnemonic_edt;
+		OperationList *root_operations = nullptr;
 
 		QString getSQLCodePreview() override;
 		
 	public:
 		DatabaseWidget(QWidget * parent = nullptr);
 		
-		void setAttributes(DatabaseModel *model);
+		void setAttributes(DatabaseModel *model, OperationList *operations = nullptr);
 		
 	public slots:
 		void applyConfiguration() override;

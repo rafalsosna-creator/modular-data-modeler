@@ -33,12 +33,20 @@ struct Link
 
 __libcore std::optional<Module> describe(Table *table);
 __libcore bool isNamespace(Table *table);
+__libcore bool isDefaultRoot(Table *table);
+__libcore void markDefaultRoot(Table *table);
+__libcore Table *defaultRoot(DatabaseModel *model, const BaseObject *schema = nullptr);
 __libcore bool isDictionary(Table *table);
+__libcore QString translationTableName(const QString &owner_name);
+__libcore Table *translationOwner(Table *table);
+__libcore QString translationForeignKeyName(const QString &owner_mnemonic, const QString &column_name);
 __libcore Table *findModule(DatabaseModel *model, BaseObject *schema, const QString &mnemonic,
 							 bool *ambiguous = nullptr);
 __libcore Table *physicalTarget(DatabaseModel *model, Table *table);
 __libcore QString foreignKeyColumn(const QString &key, Kind kind, const QString &role);
-__libcore void recordLinkIntent(Column *column, bool outside_path, const QString &namespace_target);
+__libcore QString foreignKeyConstraintName(const QString &source_mnemonic, const QString &column_name);
+__libcore Index *foreignKeyIndex(Table *owner, Constraint *foreign_key);
+__libcore void recordLinkIntent(Column *column, Kind kind, bool outside_path, const QString &namespace_target);
 __libcore std::optional<Link> describeLink(BaseRelationship *relationship);
 
 }

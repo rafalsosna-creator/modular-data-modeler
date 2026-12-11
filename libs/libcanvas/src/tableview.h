@@ -38,10 +38,12 @@ class __libcanvas TableView: public BaseTableView {
 
 	private:
 		std::map<TableObject *, std::vector<QPointF>> conn_points;
+		QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 	public:
 		TableView(PhysicalTable *table);
 		QPointF getConnectionPoints(TableObject *tab_obj, ConnectionPoint conn_pnt);
+		Qt::Edges resizeEdgesAt(const QPointF &scene_position, double tolerance);
 
 	private slots:
 		void configureObject() override;

@@ -73,6 +73,7 @@ class __libcanvas BaseObjectView: public QObject, public QGraphicsItemGroup {
 		 any sort, but for the database model objects is the ESSENTIAL to know the selection order
 		 mainly when creating relationships between tables. */
 		unsigned sel_order;
+		bool snap_to_grid = true;
 
 		QString curr_hash_code;
 
@@ -147,6 +148,7 @@ class __libcanvas BaseObjectView: public QObject, public QGraphicsItemGroup {
 		QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 	public:
+		void setLayoutPosition(const QPointF &position);
 		static constexpr double VertSpacing=2.0,
 		HorizSpacing=2.0,
 		DefaultFontSize=10.0,

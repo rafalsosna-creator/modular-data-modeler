@@ -49,6 +49,8 @@ class __libgui RelationshipWidget: public BaseObjectWidget, public Ui::Relations
 		};
 
 		ObjectSelectorWidget *ref_table_sel, *recv_table_sel;
+		QLabel *mdm_suffix_label;
+		QLineEdit *mdm_suffix_edit;
 
 		ColorPickerWidget *custom_color_cl;
 

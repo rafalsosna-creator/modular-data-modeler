@@ -20,12 +20,43 @@
 */
 
 #include "tableview.h"
+#include "mdm.h"
 #include "utilsns.h"
 
 TableView::TableView(PhysicalTable *table) : BaseTableView(table)
 {
 	connect(table, &PhysicalTable::s_objectModified, this, &TableView::configureObject);
+	if(Mdm::isDefaultRoot(dynamic_cast<Table *>(table)))
+		setVisible(false);
 	this->configureObject();
+}
+
+QVariant TableView::itemChange(GraphicsItemChange change, const QVariant &value)
+{
+	if(change == ItemVisibleChange && value.toBool() && Mdm::isDefaultRoot(dynamic_cast<Table *>(getUnderlyingObject())))
+		return false;
+	return BaseTableView::itemChange(change, value);
+}
+
+Qt::Edges TableView::resizeEdgesAt(const QPointF &scene_position, double tolerance)
+{
+	const auto bounds = sceneBoundingRect();
+	const double horizontal = std::min(tolerance, bounds.width() / 3);
+	const double vertical = std::min(tolerance, bounds.height() / 3);
+	if(!isVisible() || !isEnabled() || getUnderlyingObject()->isProtected() ||
+			!bounds.adjusted(-horizontal, -vertical, horizontal, vertical).contains(scene_position))
+		return {};
+
+	Qt::Edges edges;
+	if(std::abs(scene_position.x() - bounds.left()) <= horizontal)
+		edges |= Qt::LeftEdge;
+	else if(std::abs(scene_position.x() - bounds.right()) <= horizontal)
+		edges |= Qt::RightEdge;
+	if(std::abs(scene_position.y() - bounds.top()) <= vertical)
+		edges |= Qt::TopEdge;
+	else if(std::abs(scene_position.y() - bounds.bottom()) <= vertical)
+		edges |= Qt::BottomEdge;
+	return edges;
 }
 
 void TableView::configureObject()
@@ -73,6 +104,7 @@ void TableView::configureObject()
 
 	// Clear the selected children objects vector since we'll (re)configure the whole table
 	sel_child_objs.clear();
+	conn_points.clear();
 
 	//Configures the table title
 	title->configureObject(table);
@@ -80,16 +112,38 @@ void TableView::configureObject()
 	// We store the columns in a separated vector in order to paginate them (if enabled)
 	columns.assign(table->getObjectList(ObjectType::Column)->begin(),
 								 table->getObjectList(ObjectType::Column)->end());
+	auto *module = dynamic_cast<Table *>(table);
+	const bool hide_keys_and_constraints = Mdm::isNamespace(module) || Mdm::describe(module).has_value() || Mdm::translationOwner(module);
+	QSet<TableObject *> foreign_key_indexes;
+	if(hide_keys_and_constraints)
+	{
+		std::vector<Constraint *> keys;
+		module->getForeignKeys(keys, true);
+		for(auto *key : keys)
+			if(auto *index = Mdm::foreignKeyIndex(module, key))
+				foreign_key_indexes.insert(index);
+		if(auto *primary = module->getPrimaryKey())
+			keys.push_back(primary);
+		QSet<TableObject *> key_columns;
+		for(auto *key : keys)
+			for(auto *column : key->getColumns(Constraint::SourceCols))
+				key_columns.insert(column);
+		columns.erase(std::remove_if(columns.begin(), columns.end(), [&key_columns](auto *column) {
+			const auto name = column->getName();
+			return key_columns.contains(column) || name == QLatin1String("stdusr_created") || name == QLatin1String("stdusr_changed") ||
+					name == QLatin1String("createdDati") || name == QLatin1String("changedDati");
+		}), columns.end());
+	}
 
 	// We store the extended attributes in a separated vector in order to paginate them (if enabled)
 	for(auto &type : ext_types)
 	{
-		if(type == ObjectType::Column)
+		if(type == ObjectType::Column || (hide_keys_and_constraints && type == ObjectType::Constraint))
 			continue;
 
-		ext_tab_objs.insert(ext_tab_objs.end(),
-												table->getObjectList(type)->begin(),
-												table->getObjectList(type)->end());
+		for(auto *object : *table->getObjectList(type))
+			if(!foreign_key_indexes.contains(object))
+				ext_tab_objs.push_back(object);
 	}
 
 	has_col_pag = configurePaginationParams(BaseTable::AttribsSection, columns.size(), start_col, end_col);
@@ -195,7 +249,7 @@ void TableView::configureObject()
 		}
 	}
 
-	width = calculateWidth();
+	width = std::max(calculateWidth(), table->getDiagramLayout().table_size.width());
 
 	//Resizes the title using the new width
 	title->resizeTitle(width, title->boundingRect().height());
@@ -292,9 +346,9 @@ QPointF TableView::getConnectionPoints(TableObject *tab_obj, ConnectionPoint con
 	if(conn_pnt > RightConnPoint)
 		throw Exception(ErrorCode::RefElementInvalidIndex,PGM_FUNC,PGM_FILE,PGM_LINE);
 
-	if(conn_points.count(tab_obj)==0)
-		//Returns the center point in case of the connection point of the table object wasn't calculated already
-		return this->getCenter();
+	const auto entry = conn_points.find(tab_obj);
+	if(entry == conn_points.end())
+		return QPointF(conn_pnt == LeftConnPoint ? bounding_rect.left() : bounding_rect.right(), bounding_rect.center().y());
 
-	return conn_points[tab_obj][conn_pnt];
+	return entry->second[conn_pnt];
 }

@@ -43,6 +43,11 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 	Q_OBJECT
 
 	public:
+		QPair<BaseTableView *, BaseTableView *> moduleMembershipAtEnd(const QPointF &point, double tolerance, bool &at_child);
+		QPair<BaseTableView *, BaseTableView *> moduleMembershipAt(const QPointF &point, double tolerance);
+		std::vector<QPointF> moduleMembershipRoute(BaseTableView *child) const;
+		QList<QPair<BaseTableView *, BaseTableView *>> moduleMemberships();
+		void refreshModuleMemberships();
 		enum GridPattern: unsigned {
 			SquarePattern,
 			DotPattern
@@ -86,6 +91,11 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		std::vector<BaseTableView *> table_views;
 
 		std::vector<RelationshipView *> rel_views;
+		QHash<BaseTableView *, QGraphicsPathItem *> membership_paths;
+		QTimer membership_update_timer;
+
+		void scheduleModuleMembershipUpdate();
+		void updateModuleMemberships();
 
 		//! \brief Holds the tables/views which have selected children objects
 		QList<BaseTableView *> tabs_sel_children;
@@ -190,7 +200,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		QGraphicsView *getActiveViewport();
 
 		//! \brief Performs the final steps when moving the objects like adjusting position to grid, moving children object, etc
-		void finishObjectsMove(const QPointF &pnt_end);
+		void finishObjectsMove(const QPointF &pnt_end, BaseTableView *grabbed_table = nullptr);
 
 		/*! \brief Returns the rects drawn around the object by each of the active layers it belongs to, in the order of the
 		 * object's layers. Each layer rect is larger than the previous one so they appear nested around the object */
@@ -225,7 +235,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 
 	protected:
 		void drawBackground(QPainter *painter, const QRectF &rect) override;
-		void drawModuleMemberships(QPainter *painter, const QRectF &rect);
+		void drawForeground(QPainter *painter, const QRectF &rect) override;
 
 		void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
 		void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
@@ -418,6 +428,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		bool isRangeSelectionTriggerInverted();
 		bool isRelationshipLineVisible();
 		bool isMovingObjects();
+		void beginTableMove(BaseTableView *table);
 
 		/*! \brief Returns the rect occupied by the object including the layer rects displayed around it.
 		 * If the layer rects are not visible this is the object's own rect */
@@ -486,6 +497,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 	signals:
 		//! \brief Signal emitted when the user start or finalizes a object movement.
 		void s_objectsMoved(bool end_moviment);
+		void s_objectsMoving();
 
 		//! \brief Signal emitted when a object is modified on scene
 		void s_objectModified(BaseGraphicObject *object);

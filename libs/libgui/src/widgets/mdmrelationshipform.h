@@ -1,0 +1,31 @@
+/* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
+#ifndef MDMRELATIONSHIPFORM_H
+#define MDMRELATIONSHIPFORM_H
+
+#include "mdm.h"
+
+class OperationList;
+class QWidget;
+
+namespace Mdm
+{
+
+struct MembershipEnds
+{
+	Table *parent;
+	Table *child;
+};
+
+bool connectModules(QWidget *parent, DatabaseModel *model, OperationList *operations, Kind kind,
+					Table *start, Table *end, BaseRelationship *replaced = nullptr,
+					std::optional<MembershipEnds> original_membership = {}, bool outside_path_selected = false);
+
+bool disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
+QString setRelationshipSuffix(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, const QString &suffix);
+QString setRelationshipMandatory(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, bool mandatory);
+QString configureDefaultRoot(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
+							 const QString &name, const QString &mnemonic);
+
+}
+
+#endif

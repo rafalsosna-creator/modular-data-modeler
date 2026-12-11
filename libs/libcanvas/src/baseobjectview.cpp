@@ -20,6 +20,7 @@
 */
 
 #include "baseobjectview.h"
+#include <QScopedValueRollback>
 #include "roundedrectitem.h"
 #include "objectsscene.h"
 #include "utilsns.h"
@@ -383,7 +384,7 @@ QVariant BaseObjectView::itemChange(GraphicsItemChange change, const QVariant &v
 
 		if(graph_obj && !graph_obj->isProtected())
 		{
-			if(ObjectsScene::isAlignObjectsToGrid() && this->isSelected())
+			if(snap_to_grid && ObjectsScene::isAlignObjectsToGrid() && this->isSelected())
 				this->setPos(ObjectsScene::alignPointToGrid(this->scenePos()));
 
 			graph_obj->setPosition(this->scenePos());
@@ -401,6 +402,12 @@ QVariant BaseObjectView::itemChange(GraphicsItemChange change, const QVariant &v
 	}
 
 	return value;
+}
+
+void BaseObjectView::setLayoutPosition(const QPointF &position)
+{
+	const QScopedValueRollback<bool> snapping(snap_to_grid, false);
+	setPos(parentItem() ? parentItem()->mapFromScene(position) : position);
 }
 
 void BaseObjectView::setSelectionOrder(bool selected)
@@ -566,7 +573,7 @@ void BaseObjectView::__configureObject()
 
 	if(graph_obj)
 	{
-		this->setPos(graph_obj->getPosition());
+		setLayoutPosition(graph_obj->getPosition());
 		this->setToolTip(UtilsNs::formatMessage(
 											QString("`%1' (%2)").arg(graph_obj->getName(true), graph_obj->getTypeName()) +
 											QString("\n%1 Id: %2").arg(UtilsNs::DataSeparator, QString::number(graph_obj->getObjectId()))));

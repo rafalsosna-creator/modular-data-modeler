@@ -20,13 +20,122 @@
 */
 
 #include "databasemodel.h"
+#include <iterator>
 #include <set>
 #include "coreutilsns.h"
 #include "defaultlanguages.h"
 #include <QtDebug>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <cmath>
 #include <random>
 #include "utilsns.h"
 #include "doublenan.h"
+
+namespace
+{
+
+const QString diagram_layout_prefix = QStringLiteral("\n<!-- pgmodeler-mdm-layout: ");
+const auto diagram_layout_types = {ObjectType::Table, ObjectType::ForeignTable, ObjectType::BaseRelationship, ObjectType::Relationship};
+
+QByteArray saveDiagramLayout(DatabaseModel *model)
+{
+	QJsonArray entries;
+	for(auto type : diagram_layout_types)
+	{
+		for(auto *object : *model->getObjectList(type))
+		{
+			const auto &layout = static_cast<BaseGraphicObject *>(object)->getDiagramLayout();
+			if(layout.isEmpty())
+				continue;
+			QJsonObject entry {{"object", object->getSignature()}, {"type", static_cast<int>(type)}};
+			if(layout.table_size.isValid())
+				entry.insert("size", QJsonArray{layout.table_size.width(), layout.table_size.height()});
+			QJsonArray anchors;
+			for(const auto &anchor : layout.anchors)
+				anchors.append(QJsonArray{static_cast<int>(anchor.side), anchor.offset});
+			entry.insert("anchors", anchors);
+			if(!layout.route.empty())
+			{
+				QJsonArray route;
+				for(const auto &point : layout.route)
+					route.append(QJsonArray{point.x(), point.y()});
+				entry.insert("route", route);
+			}
+			entries.append(entry);
+		}
+	}
+	if(entries.isEmpty())
+		return {};
+	// An XML comment keeps the layout in the DBM without changing its DTD.
+	return diagram_layout_prefix.toUtf8() + QJsonDocument(entries).toJson(QJsonDocument::Compact).toBase64() + " -->\n";
+}
+
+QJsonArray readDiagramLayout(const QString &xml)
+{
+	const auto prefix = xml.lastIndexOf(diagram_layout_prefix);
+	if(prefix < 0)
+		return {};
+	const auto start = prefix + diagram_layout_prefix.size();
+	const auto end = xml.indexOf(QStringLiteral(" -->"), start);
+	if(end < 0)
+		return {};
+	return QJsonDocument::fromJson(QByteArray::fromBase64(xml.mid(start, end - start).toLatin1())).array();
+}
+
+void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
+{
+	for(const auto &value : entries)
+	{
+		const auto entry = value.toObject();
+		const auto type = static_cast<ObjectType>(entry.value("type").toInt(-1));
+		if(std::find(diagram_layout_types.begin(), diagram_layout_types.end(), type) == diagram_layout_types.end())
+			continue;
+		auto *object = dynamic_cast<BaseGraphicObject *>(model->getObject(entry.value("object").toString(), type));
+		if(!object)
+			continue;
+		DiagramLayout layout;
+		const auto size = entry.value("size").toArray();
+		const double width = size.at(0).toDouble(-1), height = size.at(1).toDouble(-1);
+		if(width > 0 && height > 0 && std::isfinite(width) && std::isfinite(height))
+			layout.table_size = QSizeF(width, height);
+		const auto anchors = entry.value("anchors").toArray();
+		for(int idx = 0; idx < std::min<qsizetype>(2, anchors.size()); ++idx)
+		{
+			const auto anchor = anchors.at(idx).toArray();
+			const int side = anchor.at(0).toInt();
+			const double offset = anchor.at(1).toDouble(0.5);
+			if(side > 0 && side <= static_cast<int>(DiagramSide::Bottom) && offset >= 0 && offset <= 1)
+				layout.anchors[idx] = {static_cast<DiagramSide>(side), offset};
+		}
+		std::vector<QPointF> route;
+		for(const auto &value : entry.value("route").toArray())
+		{
+			const auto point = value.toArray();
+			if(point.size() != 2 || !point.at(0).isDouble() || !point.at(1).isDouble())
+			{
+				route.clear();
+				break;
+			}
+			const QPointF next(point.at(0).toDouble(), point.at(1).toDouble());
+			if(!route.empty() && std::abs(route.back().x() - next.x()) > 0.001 &&
+					std::abs(route.back().y() - next.y()) > 0.001)
+			{
+				route.clear();
+				break;
+			}
+			route.push_back(next);
+		}
+		if(route.size() >= 2 && layout.anchors[0].side != DiagramSide::Automatic && layout.anchors[1].side != DiagramSide::Automatic)
+			layout.route = std::move(route);
+		object->setDiagramLayout(layout);
+		if(auto *table = dynamic_cast<BaseTable *>(object))
+			table->resetHashCode();
+	}
+}
+
+}
 
 unsigned DatabaseModel::dbmodel_id {2000};
 
@@ -1757,20 +1866,30 @@ void DatabaseModel::updateTableFKRelationships(Table *table)
 
 		if(!rel && ref_tab->getDatabase()==this)
 		{
-			bool ref_mandatory = false;
+			const auto columns = fk->getColumns(Constraint::SourceCols);
+			const bool ref_mandatory = std::any_of(columns.cbegin(), columns.cend(), [](Column *col) { return col->isNotNull(); });
 
-			for(auto &col : fk->getColumns(Constraint::SourceCols))
+			// An FK can return to its former endpoints during undo or redo.
+			// Reuse the corresponding relationship to keep its diagram layout.
+			const auto previous = std::find_if(invalid_special_objs.rbegin(), invalid_special_objs.rend(),
+				[&](BaseObject *object) {
+					auto *old = dynamic_cast<BaseRelationship *>(object);
+					return old && old->getRelationshipType() == BaseRelationship::RelationshipFk &&
+						   old->getReferenceForeignKey() == fk && old->getTable(BaseRelationship::SrcTable) == table &&
+						   old->getTable(BaseRelationship::DstTable) == ref_tab;
+				});
+			if(previous == invalid_special_objs.rend())
 			{
-				if(col->isNotNull())
-				{
-					ref_mandatory = true;
-					break;
-				}
+				rel = new BaseRelationship(BaseRelationship::RelationshipFk, table, ref_tab, false, ref_mandatory);
+				rel->setReferenceForeignKey(fk);
+				rel->setCustomColor(Qt::transparent);
 			}
-
-			rel = new BaseRelationship(BaseRelationship::RelationshipFk, table, ref_tab, false, ref_mandatory);
-			rel->setReferenceForeignKey(fk);
-			rel->setCustomColor(Qt::transparent);
+			else
+			{
+				rel = static_cast<BaseRelationship *>(*previous);
+				invalid_special_objs.erase(std::prev(previous.base()));
+				rel->setMandatoryTable(BaseRelationship::DstTable, ref_mandatory);
+			}
 
 			/* Workaround: In some cases the combination of the two tablenames can generate a duplicated relationship
 				 name so it`s necessary to check if a relationship with the same name already exists. If exists changes
@@ -3633,6 +3752,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 
 		//Loads the file validating it against the root DTD
 		xmlparser.loadXMLFile(filename);
+		const auto diagram_layout = readDiagramLayout(xmlparser.getXMLBuffer());
 
 		//Gets the basic model information
 		xmlparser.getElementAttributes(attribs);
@@ -3908,6 +4028,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 
 		updateTablesFKRelationships();
 		restoreFKRelationshipsCustomization();
+		applyDiagramLayout(this, diagram_layout);
 
 		BaseGraphicObject::setUpdatesEnabled(true);
 		setObjectsModified();
@@ -8672,7 +8793,15 @@ void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType de
 	{
 		if(!cancel_saving)
 		{
-			UtilsNs::saveFile(filename, this->getSourceCode(def_type).toUtf8());
+			auto contents = getSourceCode(def_type).toUtf8();
+			if(def_type == SchemaParser::XmlCode)
+			{
+				// Older pgModeler releases assume the model root is the document's last node.
+				const auto root = contents.indexOf("<dbmodel");
+				if(root >= 0)
+					contents.insert(root, saveDiagramLayout(this));
+			}
+			UtilsNs::saveFile(filename, contents);
 
 			if(gen_drop_file && def_type == SchemaParser::SqlCode)
 			{

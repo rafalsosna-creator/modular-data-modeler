@@ -31,6 +31,26 @@
 #include "customuistyle.h"
 #include <QScrollBar>
 #include <QApplication>
+#include <tuple>
+
+namespace
+{
+class ModuleMembershipPath : public QGraphicsPathItem
+{
+	public:
+		BaseTableView *parent = nullptr;
+		std::vector<QPointF> points;
+		QPainterPath route;
+		QRectF square;
+
+		void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
+		{
+			painter->setPen(pen());
+			painter->setBrush(Qt::NoBrush);
+			painter->drawPath(route);
+		}
+};
+}
 
 const QColor ObjectsScene::DefaultGridColor { "#e1e1e1"};
 const QColor ObjectsScene::DefaultCanvasColor {"#fff"};
@@ -91,6 +111,8 @@ ObjectsScene::ObjectsScene(QObject *parent) : QGraphicsScene(parent)
 	bumps_timer.setSingleShot(true);
 	bumps_timer.setInterval(50);
 	connect(&bumps_timer, &QTimer::timeout, this, &ObjectsScene::updateRelationshipBumps);
+	membership_update_timer.setSingleShot(true);
+	connect(&membership_update_timer, &QTimer::timeout, this, &ObjectsScene::updateModuleMemberships);
 
 	connect(&corner_hover_timer, &QTimer::timeout, this, [this](){
 		enableSceneMove();
@@ -115,6 +137,9 @@ ObjectsScene::~ObjectsScene()
 	QList<QGraphicsItem *> items;
 	std::vector<ObjectType> obj_types={ ObjectType::Relationship, ObjectType::Textbox, ObjectType::View,
 																 ObjectType::Table, ObjectType::ForeignTable, ObjectType::Schema };
+	membership_update_timer.stop();
+	qDeleteAll(membership_paths);
+	membership_paths.clear();
 
 	this->removeItem(selection_rect);
 	this->removeItem(rel_line);
@@ -396,6 +421,7 @@ void ObjectsScene::setActiveLayers(QList<unsigned> layer_ids)
 	}
 
 	updateLayerRects();
+	updateModuleMemberships();
 	emit s_activeLayersChanged();
 }
 
@@ -949,15 +975,104 @@ void ObjectsScene::drawBackground(QPainter *painter, const QRectF &rect)
 	}
 
 	painter->restore();
-	drawModuleMemberships(painter, rect);
 }
 
-void ObjectsScene::drawModuleMemberships(QPainter *painter, const QRectF &rect)
+void ObjectsScene::scheduleModuleMembershipUpdate()
 {
+	if(!membership_update_timer.isActive())
+		membership_update_timer.start();
+}
+
+void ObjectsScene::refreshModuleMemberships()
+{
+	updateModuleMemberships();
+}
+
+void ObjectsScene::drawForeground(QPainter *painter, const QRectF &rect)
+{
+	QGraphicsScene::drawForeground(painter, rect);
+	// Keep the boundary marker above the tables' selection decorations while dragging.
+	painter->save();
+	painter->setBrush(Qt::NoBrush);
+	for(auto *path : membership_paths)
+	{
+		auto *edge = static_cast<ModuleMembershipPath *>(path);
+		if(rect.intersects(edge->square.adjusted(-2, -2, 2, 2)))
+		{
+			painter->setPen(edge->pen());
+			painter->drawRect(edge->square);
+		}
+	}
+	painter->restore();
+}
+
+QPair<BaseTableView *, BaseTableView *> ObjectsScene::moduleMembershipAtEnd(const QPointF &point, double tolerance, bool &at_child)
+{
+	if(membership_update_timer.isActive())
+		updateModuleMemberships();
+	QPair<BaseTableView *, BaseTableView *> result;
+	for(auto it = membership_paths.cbegin(); it != membership_paths.cend(); ++it)
+	{
+		const auto *edge = static_cast<ModuleMembershipPath *>(it.value());
+		if(edge->route.isEmpty())
+			continue;
+		const double child_dist = QLineF(point, edge->square.center()).length();
+		const double parent_dist = QLineF(point, QPointF(edge->route.elementAt(0))).length();
+		const double distance = std::min(child_dist, parent_dist);
+		if(distance > tolerance)
+			continue;
+
+		result = {edge->parent, it.key()};
+		at_child = child_dist < parent_dist;
+		tolerance = distance;
+	}
+	return result;
+}
+
+QPair<BaseTableView *, BaseTableView *> ObjectsScene::moduleMembershipAt(const QPointF &point, double tolerance)
+{
+	if(membership_update_timer.isActive())
+		updateModuleMemberships();
+	QPainterPathStroker stroke;
+	stroke.setWidth(2 * tolerance);
+	for(auto it = membership_paths.cbegin(); it != membership_paths.cend(); ++it)
+	{
+		const auto *edge = static_cast<ModuleMembershipPath *>(it.value());
+		if(edge->boundingRect().adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(point) &&
+				(edge->square.contains(point) || stroke.createStroke(edge->route).contains(point)))
+			return {edge->parent, it.key()};
+	}
+	return {};
+}
+
+std::vector<QPointF> ObjectsScene::moduleMembershipRoute(BaseTableView *child) const
+{
+	if(const auto *edge = static_cast<ModuleMembershipPath *>(membership_paths.value(child)))
+		return edge->points;
+	return {};
+}
+
+QList<QPair<BaseTableView *, BaseTableView *>> ObjectsScene::moduleMemberships()
+{
+	if(membership_update_timer.isActive())
+		updateModuleMemberships();
+	QList<QPair<BaseTableView *, BaseTableView *>> connections;
+	for(auto it = membership_paths.cbegin(); it != membership_paths.cend(); ++it)
+		connections.push_back({static_cast<ModuleMembershipPath *>(it.value())->parent, it.key()});
+	return connections;
+}
+
+void ObjectsScene::updateModuleMemberships()
+{
+	membership_update_timer.stop();
 	if(std::none_of(table_views.begin(), table_views.end(), [](BaseTableView *view) {
 		return Mdm::isNamespace(dynamic_cast<Table *>(view->getUnderlyingObject()));
 	}))
+	{
+		qDeleteAll(membership_paths);
+		membership_paths.clear();
 		return;
+	}
 
 	using Key = QPair<BaseObject *, QString>;
 	QHash<Key, BaseTableView *> modules;
@@ -975,14 +1090,6 @@ void ObjectsScene::drawModuleMemberships(QPainter *painter, const QRectF &rect)
 			visible_modules.emplace_back(view, *module);
 	}
 
-	const auto endpoint = [](const QRectF &box, const QPointF &towards) {
-		const auto delta = towards - box.center();
-		const bool horizontal = std::abs(delta.x()) * box.height() >= std::abs(delta.y()) * box.width();
-		const QPointF direction = horizontal ? QPointF(delta.x() < 0 ? -1 : 1, 0) :
-															 QPointF(0, delta.y() < 0 ? -1 : 1);
-		return std::make_pair(box.center() + QPointF(direction.x() * box.width() / 2,
-														  direction.y() * box.height() / 2), direction);
-	};
 	QSet<QPair<BaseTableView *, BaseObject *>> drawn_owners;
 	for(auto *view : rel_views)
 	{
@@ -993,10 +1100,8 @@ void ObjectsScene::drawModuleMemberships(QPainter *painter, const QRectF &rect)
 			drawn_owners.insert({view->mdm_display_target, view->getUnderlyingObject()->getTable(BaseRelationship::SrcTable)});
 	}
 
-	painter->save();
-	painter->setClipRect(rect, Qt::IntersectClip);
-	painter->setPen(QPen(palette().color(QPalette::Text), BaseObjectView::ObjectBorderWidth));
-	painter->setBrush(Qt::NoBrush);
+	const auto pen = RelationshipView::mdmLinePen();
+	QSet<BaseTableView *> retained;
 	for(const auto &[child_view, child] : visible_modules)
 	{
 		auto *child_table = static_cast<Table *>(child_view->getUnderlyingObject());
@@ -1010,19 +1115,51 @@ void ObjectsScene::drawModuleMemberships(QPainter *painter, const QRectF &rect)
 		if(drawn_owners.contains({parent_view, child_table}))
 			continue;
 
-		const auto start = parent_view->sceneBoundingRect();
-		const auto end = child_view->sceneBoundingRect();
-		const auto [from, from_dir] = endpoint(start, end.center());
-		const auto [to, to_dir] = endpoint(end, start.center());
 		const double size = 8 * BaseObjectView::getScreenDpiFactor();
-		const auto route = RelationshipView::getOrthogonalRoute(from, from_dir, size,
-																	 to + to_dir * size, to_dir, size, 0);
-		if(route.size() >= 2)
-			painter->drawPolyline(route.data(), static_cast<int>(route.size()));
-		const auto center = to + to_dir * (size / 2);
-		painter->drawRect(QRectF(center - QPointF(size / 2, size / 2), QSizeF(size, size)));
+		auto route = RelationshipView::routeMdmLink(parent_view, child_view, child_table->getDiagramLayout(),
+														 RelationshipView::mdmRouteClearance(true));
+		if(route.points.size() < 2)
+			continue;
+		const auto center = route.points.back() + route.directions[1] * (size / 2);
+		const QRectF square(center - QPointF(size / 2, size / 2), QSizeF(size, size));
+		auto wire = route.points;
+		wire.back() += route.directions[1] * std::min(size, QLineF(wire.back(), wire[wire.size() - 2]).length());
+		BezierCurveItem curve;
+		curve.setPoints(wire, RelationshipView::mdmCornerRadius());
+		auto path = curve.path();
+
+		// Let the scene invalidate both the old and new geometry as the tables move.
+		// The grid stays in the view's background cache.
+		auto *&item = membership_paths[child_view];
+		if(!item)
+		{
+			item = new ModuleMembershipPath;
+			item->setZValue(-50);
+			item->setAcceptedMouseButtons(Qt::NoButton);
+			QGraphicsScene::addItem(item);
+		}
+		auto *edge = static_cast<ModuleMembershipPath *>(item);
+		edge->parent = parent_view;
+		edge->points = std::move(route.points);
+		edge->route = path;
+		edge->square = square;
+		path.addRect(square);
+		if(item->path() != path)
+			item->setPath(path);
+		if(item->pen() != pen)
+			item->setPen(pen);
+		retained.insert(child_view);
 	}
-	painter->restore();
+	for(auto it = membership_paths.begin(); it != membership_paths.end();)
+	{
+		if(retained.contains(it.key()))
+			++it;
+		else
+		{
+			delete it.value();
+			it = membership_paths.erase(it);
+		}
+	}
 }
 
 void ObjectsScene::setGridSize(unsigned size)
@@ -1053,6 +1190,11 @@ void ObjectsScene::showRelationshipLine(bool value, const QPointF &p_start)
 
 	while(!items.isEmpty())
 	{
+		if(dynamic_cast<ModuleMembershipPath *>(items.front()))
+		{
+			items.pop_front();
+			continue;
+		}
 		//When showing the relationship line all the objects cannot be moved
 		flags=QGraphicsItem::ItemIsSelectable |
 					QGraphicsItem::ItemSendsGeometryChanges;
@@ -1182,15 +1324,17 @@ void ObjectsScene::addItem(QGraphicsItem *item, bool blink_new)
 		connect(tab, &BaseTableView::s_sceneClearRequested, this, &ObjectsScene::clearSelection);
 		const auto refresh_membership = [this, tab]() {
 			auto *table = dynamic_cast<Table *>(tab->getUnderlyingObject());
-			if(Mdm::describe(table))
-				invalidate(QRectF(), BackgroundLayer);
 			if(Mdm::isNamespace(table))
 				for(auto *relationship : rel_views)
 					if(relationship->mdm_display_target == tab)
 						relationship->invalidateRoute();
+			if(Mdm::describe(table) || !membership_paths.isEmpty())
+				scheduleModuleMembershipUpdate();
 		};
 		connect(tab, &BaseTableView::s_objectMoved, this, refresh_membership);
 		connect(tab, &BaseTableView::s_objectDimensionChanged, this, refresh_membership);
+		if(auto *table = dynamic_cast<Table *>(tab->getUnderlyingObject()))
+			connect(table, &BaseGraphicObject::s_objectModified, this, &ObjectsScene::scheduleModuleMembershipUpdate);
 	}
 
 	if(obj)
@@ -1217,6 +1361,8 @@ void ObjectsScene::addItem(QGraphicsItem *item, bool blink_new)
 		rel_views.push_back(rel);
 	else if(tab && std::find(table_views.begin(), table_views.end(), tab) == table_views.end())
 		table_views.push_back(tab);
+	if(tab || rel)
+		scheduleModuleMembershipUpdate();
 
 	if(blink_new && obj)
 		obj->blink();
@@ -1242,12 +1388,14 @@ BaseObjectView *ObjectsScene::detachItem(QGraphicsItem *item)
 	QGraphicsScene::removeItem(item);
 	if(auto *table = dynamic_cast<BaseTableView *>(item))
 	{
+		if(auto *object = dynamic_cast<Table *>(table->getUnderlyingObject()))
+			disconnect(object, &BaseGraphicObject::s_objectModified, this, &ObjectsScene::scheduleModuleMembershipUpdate);
 		for(auto *view : rel_views)
 			if(view->mdm_display_target == table)
 				view->invalidateRoute();
-		if(Mdm::describe(dynamic_cast<Table *>(table->getUnderlyingObject())))
-			invalidate(QRectF(), BackgroundLayer);
 	}
+	if(dynamic_cast<BaseTableView *>(item) || rel)
+		scheduleModuleMembershipUpdate();
 
 	if(obj_view)
 	{
@@ -1341,6 +1489,16 @@ void ObjectsScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
 	//Gets the item at mouse position
 	QGraphicsItem* item=this->itemAt(event->scenePos(), QTransform());
+	if(dynamic_cast<ModuleMembershipPath *>(item))
+	{
+		// Membership uses its real shape for painting and scene indexing.
+		// Leaving it out of hit testing keeps clicks on the decoration equivalent to canvas clicks.
+		const auto hits = items(event->scenePos());
+		const auto hit = std::find_if(hits.cbegin(), hits.cend(), [](QGraphicsItem *candidate) {
+			return !dynamic_cast<ModuleMembershipPath *>(candidate);
+		});
+		item = hit == hits.cend() ? nullptr : *hit;
+	}
 	bool is_deselection = !this->selectedItems().isEmpty() && !item;
 
 	if(selectedItems().empty())
@@ -1657,6 +1815,7 @@ void ObjectsScene::keyPressEvent(QKeyEvent *event)
 				obj_view->moveBy(dx, dy);
 		}
 
+		emit s_objectsMoving();
 		adjustScenePositionOnKeyEvent(event->key());
 	}
 	else
@@ -1726,8 +1885,10 @@ void ObjectsScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 				moving_objs=true;
 			}
 
-			//If the alignment to grid is active, adjust the event scene position
-			if(align_objs_grid && !selection_rect->isVisible() && sel_items_count <= 1)
+			// Segment drags snap the geometry of the segment, which can differ from the pointer.
+			const auto *dragged_rel = mouseGrabberItem() ? dynamic_cast<RelationshipView *>(mouseGrabberItem()->topLevelItem()) : nullptr;
+			if(align_objs_grid && !selection_rect->isVisible() && sel_items_count <= 1 &&
+					(!dragged_rel || dragged_rel->drag_seg_idx < 0))
 				event->setScenePos(this->alignPointToGrid(event->scenePos()));
 			else	if(selection_rect->isVisible())
 			{
@@ -1747,19 +1908,28 @@ void ObjectsScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 		rel_line->setLine(QLineF(rel_line->line().p1(), event->scenePos()));
 
 	QGraphicsScene::mouseMoveEvent(event);
+	if(moving_objs)
+	{
+		emit s_objectsMoving();
+		if(membership_update_timer.isActive())
+			updateModuleMemberships();
+	}
 }
 
 void ObjectsScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
+	QPointer<BaseTableView> grabbed_table;
+	if(moving_objs && mouseGrabberItem())
+		grabbed_table = dynamic_cast<BaseTableView *>(mouseGrabberItem()->topLevelItem());
 	QGraphicsScene::mouseReleaseEvent(event);
 
 	if(event->button()==Qt::LeftButton && corner_move)
 		enableSceneMove(false);
 
 	//If there is selected object and the user ends the object moviment
-	if(!this->selectedItems().isEmpty() && moving_objs && event->button()==Qt::LeftButton)
+	if(moving_objs && event->button()==Qt::LeftButton)
 	{
-		finishObjectsMove(event->scenePos());
+		finishObjectsMove(event->scenePos(), grabbed_table);
 	}
 	else if(selection_rect->isVisible() && event->button()==Qt::LeftButton)
 	{
@@ -1782,9 +1952,11 @@ void ObjectsScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 	}
 }
 
-void ObjectsScene::finishObjectsMove(const QPointF &pnt_end)
+void ObjectsScene::finishObjectsMove(const QPointF &pnt_end, BaseTableView *grabbed_table)
 {
 	QList<QGraphicsItem *> items=this->selectedItems(), rel_list;
+	if(grabbed_table && !items.contains(grabbed_table))
+		items.push_back(grabbed_table);
 	double dx, dy;
 	SchemaView *sch_view=nullptr;
 	std::vector<QPointF> points;
@@ -1926,6 +2098,7 @@ void ObjectsScene::finishObjectsMove(const QPointF &pnt_end)
 		obj->setModified(true);
 
 	moving_objs=false;
+	updateModuleMemberships();
 	sel_ini_pnt.setX(DNaN);
 	sel_ini_pnt.setY(DNaN);
 
@@ -1949,15 +2122,13 @@ void ObjectsScene::finishObjectsMove(const QPointF &pnt_end)
 
 			gathered_rel_views.insert(rel_view);
 
-			BaseRelationship *rel_obj = rel_view->getUnderlyingObject();
-
 			// A relationship connected to any of the moved tables
-			bool connected = tables.contains(dynamic_cast<BaseObjectView *>(rel_obj->getTable(BaseRelationship::SrcTable)->getOverlyingObject())) ||
-											 tables.contains(dynamic_cast<BaseObjectView *>(rel_obj->getTable(BaseRelationship::DstTable)->getOverlyingObject()));
+			const bool connected = tables.contains(rel_view->getDiagramTable(BaseRelationship::SrcTable)) ||
+								   tables.contains(rel_view->getDiagramTable(BaseRelationship::DstTable));
 
 			if(!connected)
 				nearby_rel_views.push_back(rel_view);
-			else if(!placeholders_used)
+			else if(!placeholders_used || rel_view->isMdmRouted())
 				connected_rel_views.push_back(rel_view);
 		}
 	}
@@ -2248,6 +2419,16 @@ bool ObjectsScene::isRelationshipLineVisible()
 bool ObjectsScene::isMovingObjects()
 {
 	return moving_objs;
+}
+
+void ObjectsScene::beginTableMove(BaseTableView *table)
+{
+	// Qt can start moving a table before it appears in the scene's selection.
+	if(moving_objs || !mouseGrabberItem() || mouseGrabberItem()->topLevelItem() != table)
+		return;
+	table->togglePlaceholder(true);
+	moving_objs = true;
+	emit s_objectsMoved(false);
 }
 
 void ObjectsScene::requestBumpsUpdate()

@@ -1,0 +1,1134 @@
+/* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
+#include "mdmrelationshipform.h"
+#include "mdmstandardcolumns.h"
+#include "baserelationship.h"
+#include "databasemodel.h"
+#include "index.h"
+#include "operationlist.h"
+#include "relationshipview.h"
+#include <QCheckBox>
+#include <QCoreApplication>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QRegularExpression>
+#include <memory>
+#include <stdexcept>
+
+namespace
+{
+
+QString tr(const char *text)
+{
+	return QCoreApplication::translate("MdmRelationshipForm", text);
+}
+
+void require(bool valid, const QString &message)
+{
+	if(!valid)
+		throw std::runtime_error(message.toUtf8().constData());
+}
+
+struct ModuleMove
+{
+	Table *table;
+	Mdm::Module original;
+	QString path;
+
+	QString fullMnemonic() const { return path + original.mnemonic; }
+};
+
+using ModuleMoves = QHash<Table *, ModuleMove>;
+using Renames = QHash<BaseObject *, QString>;
+
+struct LinkIntent
+{
+	Mdm::Kind kind;
+	bool outside_path;
+	QString namespace_target;
+};
+
+using LinkIntents = QHash<Column *, LinkIntent>;
+
+QString fullMnemonic(Table *table, const ModuleMoves &moves)
+{
+	const auto move = moves.constFind(table);
+	return move == moves.cend() ? Mdm::describe(table)->fullMnemonic() : move->fullMnemonic();
+}
+
+QString modulePath(Table *table, const ModuleMoves &moves)
+{
+	const auto move = moves.constFind(table);
+	return move == moves.cend() ? Mdm::describe(table)->path : move->path;
+}
+
+Table *physicalTargetAfterMove(DatabaseModel *model, Table *table, const ModuleMoves &moves)
+{
+	while(Mdm::isNamespace(table))
+	{
+		const auto module = Mdm::describe(table);
+		if(!module || table->getColumnCount() != 1)
+			return nullptr;
+		const auto path = modulePath(table, moves);
+		auto *schema = table->getSchema();
+		table = nullptr;
+		for(auto *object : *model->getObjectList(ObjectType::Table))
+		{
+			auto *candidate = static_cast<Table *>(object);
+			if(candidate->getSchema() == schema && Mdm::describe(candidate) && fullMnemonic(candidate, moves) == path)
+			{
+				table = candidate;
+				break;
+			}
+		}
+	}
+	return table;
+}
+
+void planModulePath(DatabaseModel *model, Table *child, const QString &path, ModuleMoves &moves)
+{
+	const auto module = Mdm::describe(child);
+	const auto prefix = fullMnemonic(child, moves);
+	if(path == modulePath(child, moves))
+		return;
+
+	require(!path.startsWith(prefix), tr("This change would make the module its own ancestor."));
+	auto *schema = child->getSchema();
+	ModuleMoves subtree;
+	for(auto *object : *model->getObjectList(ObjectType::Table))
+	{
+		if(object->getSchema() != schema)
+			continue;
+		auto *table = static_cast<Table *>(object);
+		const auto other = Mdm::describe(table);
+		if(!other)
+			continue;
+		const auto old_path = modulePath(table, moves);
+		if(table != child && !old_path.startsWith(prefix))
+			continue;
+
+		require(!table->isProtected() && !schema->isProtected(), tr("An affected module is protected."));
+		const auto child_path = table == child ? path : path + module->mnemonic + old_path.mid(prefix.size());
+		subtree.insert(table, {table, *other, child_path});
+	}
+	for(auto it = subtree.cbegin(); it != subtree.cend(); ++it)
+		moves.insert(it.key(), it.value());
+}
+
+void planModuleMove(DatabaseModel *model, Table *child, Table *parent, ModuleMoves &moves)
+{
+	require(!parent || child->getSchema() == parent->getSchema(), tr("A structural parent must be in the same schema."));
+	if(!parent && !Mdm::isNamespace(child))
+		parent = Mdm::defaultRoot(model, child->getSchema());
+	planModulePath(model, child, parent ? fullMnemonic(parent, moves) : QString(), moves);
+}
+
+void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewired, Renames &names, LinkIntents &intents,
+			   QHash<Constraint *, Table *> &retargeted)
+{
+	for(const auto &move : moves)
+	{
+		const auto old_full = move.original.fullMnemonic();
+		const auto full = move.fullMnemonic();
+		const auto key_name = full + '_';
+		const auto local_name = move.original.path.isEmpty() ? move.table->getName() :
+								move.table->getName().mid(move.original.path.size() + 1);
+		names.insert(move.table, move.path.isEmpty() ? local_name : move.path + '_' + local_name);
+		names.insert(move.original.key, key_name);
+		names.insert(move.table->getPrimaryKey(), key_name);
+		if(auto *sequence = move.original.key->getSequence(); sequence && sequence->getName() == old_full + "_s")
+			names.insert(sequence, full + "_s");
+
+		for(auto type : {ObjectType::Constraint, ObjectType::Index})
+		{
+			for(auto *object : *move.table->getObjectList(type))
+			{
+				const auto name = object->getName();
+				if(!name.startsWith(old_full + '_'))
+					continue;
+				if((type == ObjectType::Constraint &&
+					((name.endsWith("_c") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Check) ||
+					 (name.endsWith("_u") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Unique))) ||
+						(type == ObjectType::Index && name.endsWith("_i")))
+					names.insert(object, full + name.mid(old_full.size()));
+			}
+		}
+	}
+
+	for(auto *object : *model->getObjectList(ObjectType::Table))
+	{
+		auto *extension = static_cast<Table *>(object);
+		auto *main_table = Mdm::translationOwner(extension);
+		if(!main_table)
+			continue;
+		const auto original = Mdm::describe(main_table)->fullMnemonic();
+		const auto full = fullMnemonic(main_table, moves);
+		if(moves.contains(main_table))
+		{
+			names.insert(extension, Mdm::translationTableName(names.value(main_table)));
+			auto *primary = extension->getPrimaryKey();
+			auto *column = primary->getColumn(0, Constraint::SourceCols);
+			names.insert(primary, full + "_l_");
+			names.insert(column, full + "_l_");
+			if(auto *sequence = column->getSequence(); sequence && sequence->getName() == original + "_l_s")
+				names.insert(sequence, full + "_l_s");
+			for(auto type : {ObjectType::Constraint, ObjectType::Index})
+			{
+				for(auto *child : *extension->getObjectList(type))
+				{
+					const auto name = child->getName();
+					if(name.startsWith(original + "_l_") && (name.endsWith("_c") || name.endsWith("_u") || name.endsWith("_i")))
+						names.insert(child, full + name.mid(original.size()));
+				}
+			}
+		}
+		std::vector<Constraint *> keys;
+		extension->getForeignKeys(keys);
+		for(auto *key : keys)
+		{
+			auto *target = dynamic_cast<Table *>(key->getReferencedTable());
+			if((!moves.contains(main_table) && !moves.contains(target)) || key->getColumnCount(Constraint::SourceCols) != 1)
+				continue;
+			const auto target_module = Mdm::describe(target);
+			if(!target_module)
+				continue;
+			auto *column = key->getColumn(0, Constraint::SourceCols);
+			const auto prefix = target_module->fullMnemonic() + '_';
+			if(!column->getName().startsWith(prefix))
+				continue;
+			const auto column_name = fullMnemonic(target, moves) + '_' + column->getName().mid(prefix.size());
+			const auto constraint_name = Mdm::translationForeignKeyName(full, column_name);
+			names.insert(column, column_name);
+			names.insert(key, constraint_name);
+			if(auto *index = Mdm::foreignKeyIndex(extension, key))
+				names.insert(index, constraint_name);
+		}
+	}
+
+	for(auto *object : *model->getObjectList(ObjectType::BaseRelationship))
+	{
+		auto *relationship = static_cast<BaseRelationship *>(object);
+		auto *fk = relationship->getReferenceForeignKey();
+		if(!fk || fk == rewired)
+			continue;
+		const auto link = Mdm::describeLink(relationship);
+		if(!link)
+			continue;
+		auto *owner = static_cast<Table *>(fk->getParentTable());
+		auto *target = static_cast<Table *>(fk->getReferencedTable());
+		if(!moves.contains(owner) && !moves.contains(target) && !moves.contains(link->graphical_target))
+			continue;
+
+		auto *column = fk->getColumn(0, Constraint::SourceCols);
+		if(link->graphical_target != target)
+		{
+			auto *future = physicalTargetAfterMove(model, link->graphical_target, moves);
+			require(Mdm::describe(future).has_value(), tr("An affected namespace endpoint needs a data-bearing ancestor."));
+			if(future != target)
+			{
+				require(!fk->isProtected() && !column->isProtected() && !owner->isProtected() &&
+						!fk->isAddedByRelationship() && !column->isAddedByRelationship(), tr("An affected foreign key is protected."));
+				auto key_type = Mdm::describe(future)->key->getType();
+				const auto type = key_type.isSerialType() ? key_type.getAliasType() : key_type;
+				require(column->getType().isExactTo(type), tr("An affected foreign key would need a different column type."));
+				retargeted.insert(fk, future);
+				target = future;
+			}
+		}
+		const auto target_full = fullMnemonic(target, moves);
+		const auto source_full = fullMnemonic(owner, moves);
+		const auto fk_column = Mdm::foreignKeyColumn(target_full + '_', link->kind, link->role);
+		const auto new_name = Mdm::foreignKeyConstraintName(source_full, fk_column);
+		require(names.value(column, fk_column) == fk_column, tr("An affected key column is shared by incompatible constraints."));
+		names.insert(column, fk_column);
+		if(auto *index = Mdm::foreignKeyIndex(owner, fk))
+			names.insert(index, new_name);
+		names.insert(fk, new_name);
+
+		const auto owner_path = modulePath(owner, moves);
+		const auto graphical_full = fullMnemonic(link->graphical_target, moves);
+		bool outside = false;
+		if(link->kind == Mdm::Kind::Ownership)
+			outside = !link->in_path || owner->getSchema() != link->graphical_target->getSchema() || owner_path != graphical_full;
+		else if(link->kind == Mdm::Kind::Descriptive)
+			outside = !link->in_path || owner->getSchema() != target->getSchema() || modulePath(target, moves) != source_full;
+		if(outside || link->graphical_target != target)
+			intents.insert(column, {link->kind, outside, link->graphical_target != target ? graphical_full : QString()});
+	}
+}
+
+bool usesRelationName(BaseObject *object)
+{
+	if(object->getObjectType() != ObjectType::Constraint)
+		return true;
+	const auto type = static_cast<Constraint *>(object)->getConstraintType().getTypeId();
+	return type == ConstraintType::PrimaryKey || type == ConstraintType::Unique || type == ConstraintType::Exclude;
+}
+
+void validateNames(DatabaseModel *model, const ModuleMoves &moves, const Renames &names, const LinkIntents &intents,
+				   const QSet<BaseObject *> &removed, const QHash<BaseObject *, Table *> &added)
+{
+	for(const auto &move : moves)
+	{
+		for(auto *object : *model->getObjectList(ObjectType::Table))
+		{
+			auto *other = static_cast<Table *>(object);
+			if(other == move.table || removed.contains(other) || other->getSchema() != move.table->getSchema() || !Mdm::describe(other))
+				continue;
+			require(move.fullMnemonic() != fullMnemonic(other, moves),
+					tr("The new full mnemonic %1 is already in use.").arg(move.fullMnemonic()));
+		}
+	}
+
+	for(auto it = intents.cbegin(); it != intents.cend(); ++it)
+		require(!it.key()->isProtected() && !it.key()->getParentTable()->isProtected(), tr("An affected foreign key is protected."));
+
+	for(auto it = names.cbegin(); it != names.cend(); ++it)
+	{
+		auto *object = it.key();
+		const auto &name = it.value();
+		auto *tab_obj = dynamic_cast<TableObject *>(object);
+		auto *table = tab_obj ? tab_obj->getParentTable() : nullptr;
+		if(added.contains(object))
+			table = added.value(object);
+		if(name != object->getName() || added.contains(object))
+		{
+			require(!object->isProtected() && (!table || !table->isProtected()), tr("An affected object is protected."));
+			require(!tab_obj || !tab_obj->isAddedByRelationship(), tr("An affected object is managed by a native relationship."));
+		}
+		require(name.toUtf8().size() <= BaseObject::ObjectNameMaxLength && BaseObject::isValidName(name),
+				tr("The generated PostgreSQL name is invalid or too long: %1").arg(name));
+		const auto check_collision = [&](BaseObject *other) {
+			if(other && other != object && !removed.contains(other))
+				require(name != names.value(other, other->getName()), tr("The generated name %1 is already in use.").arg(name));
+		};
+		if(table)
+		{
+			const auto type = object->getObjectType();
+			for(unsigned i = 0; i < table->getObjectCount(type); ++i)
+				check_collision(table->getObject(i, type));
+			for(auto other = added.cbegin(); other != added.cend(); ++other)
+				if(other.value() == table && other.key()->getObjectType() == type)
+					check_collision(other.key());
+		}
+		if(object->getObjectType() == ObjectType::Column || !usesRelationName(object))
+			continue;
+		const auto *schema = table ? table->getSchema() : object->getSchema();
+		for(auto type : {ObjectType::Table, ObjectType::View, ObjectType::ForeignTable, ObjectType::Sequence})
+		{
+			for(auto *relation : *model->getObjectList(type))
+			{
+				if(relation->getSchema() != schema)
+					continue;
+				check_collision(relation);
+				if(type != ObjectType::Table && type != ObjectType::View)
+					continue;
+				auto *base = static_cast<BaseTable *>(relation);
+				for(auto child_type : {ObjectType::Constraint, ObjectType::Index})
+					for(unsigned i = 0; i < base->getObjectCount(child_type); ++i)
+					{
+						auto *child = base->getObject(i, child_type);
+						if(usesRelationName(child))
+							check_collision(child);
+					}
+			}
+		}
+	}
+}
+
+bool hasStructuralLink(DatabaseModel *model, Table *child, Mdm::Kind kind, BaseRelationship *excluded = nullptr)
+{
+	for(auto *object : *model->getObjectList(ObjectType::BaseRelationship))
+	{
+		auto *relationship = static_cast<BaseRelationship *>(object);
+		if(relationship == excluded)
+			continue;
+		const auto link = Mdm::describeLink(relationship);
+		if(!link || !link->in_path || link->kind != kind)
+			continue;
+		const auto endpoint = kind == Mdm::Kind::Ownership ? BaseRelationship::SrcTable : BaseRelationship::DstTable;
+		if(relationship->getTable(endpoint) == child)
+			return true;
+	}
+	return false;
+}
+
+struct ForeignKeyRemoval
+{
+	Column *column;
+	Index *index;
+	QSet<Constraint *> unique_keys;
+	bool remove_column;
+
+	QSet<BaseObject *> removedObjects(Constraint *foreign_key) const
+	{
+		QSet<BaseObject *> removed {foreign_key};
+		if(index)
+			removed.insert(index);
+		if(remove_column)
+		{
+			removed.insert(column);
+			for(auto *key : unique_keys)
+				if(key->getColumnCount(Constraint::SourceCols) == 1)
+					removed.insert(key);
+		}
+		return removed;
+	}
+};
+
+ForeignKeyRemoval planForeignKeyRemoval(Table *owner, Constraint *fk)
+{
+	auto *column = fk->getColumn(0, Constraint::SourceCols);
+	auto *index = Mdm::foreignKeyIndex(owner, fk);
+	if(index && (index->isProtected() || index->isAddedByRelationship()))
+		index = nullptr;
+	QSet<Constraint *> unique_keys;
+	for(auto *object : *owner->getObjectList(ObjectType::Constraint))
+	{
+		auto *key = static_cast<Constraint *>(object);
+		if(key->getConstraintType() == ConstraintType::Unique && key->isColumnExists(column, Constraint::SourceCols) &&
+				!key->isProtected() && !key->isAddedByRelationship())
+			unique_keys.insert(key);
+	}
+	const auto references = column->getReferences();
+	const bool remove_column = !column->isProtected() && !column->isAddedByRelationship() &&
+			std::all_of(references.cbegin(), references.cend(), [&](BaseObject *reference) {
+				return reference == fk || reference == index || unique_keys.contains(dynamic_cast<Constraint *>(reference));
+			});
+	return {column, index, unique_keys, remove_column};
+}
+
+void removeForeignKey(OperationList *operations, Table *owner, Constraint *fk, const ForeignKeyRemoval &plan)
+{
+	const auto remove = [&](TableObject *object) {
+		operations->registerObject(object, Operation::ObjRemoved, -1, owner);
+		owner->removeObject(object);
+	};
+	remove(fk);
+	if(plan.index)
+		remove(plan.index);
+	if(!plan.remove_column)
+		return;
+	for(auto *key : plan.unique_keys)
+	{
+		if(key->getColumnCount(Constraint::SourceCols) == 1)
+			remove(key);
+		else
+		{
+			operations->registerObject(key, Operation::ObjModified, -1, owner);
+			key->removeColumn(plan.column->getName(), Constraint::SourceCols);
+			key->updateDependencies();
+		}
+	}
+	remove(plan.column);
+}
+
+void copyRoute(BaseRelationship *previous, BaseRelationship *next)
+{
+	if(!previous || !next || previous == next)
+		return;
+	next->setPoints(previous->getPoints());
+	next->setSegmentShifts(previous->getSegmentShifts());
+	next->setCustomColor(previous->getCustomColor());
+	next->setLayers(previous->getLayers());
+	next->setDiagramLayout(previous->getDiagramLayout());
+	for(auto label : {BaseRelationship::SrcCardLabel, BaseRelationship::DstCardLabel, BaseRelationship::RelNameLabel})
+		next->setLabelDistance(label, previous->getLabelDistance(label));
+	next->setModified(true);
+	if(auto *view = dynamic_cast<RelationshipView *>(next->getOverlyingObject()))
+		view->invalidateRoute();
+}
+
+void applyPlannedNames(DatabaseModel *model, OperationList *operations, const Renames &names, const LinkIntents &intents,
+					   const QHash<Constraint *, Table *> &retargeted, const QSet<BaseObject *> &removed, QSet<Table *> changed)
+{
+	QSet<BaseObject *> modified;
+	for(auto it = names.cbegin(); it != names.cend(); ++it)
+		if(!removed.contains(it.key()) && it.key()->getName() != it.value())
+			modified.insert(it.key());
+	for(auto it = intents.cbegin(); it != intents.cend(); ++it)
+		modified.insert(it.key());
+	for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
+		modified.insert(it.key());
+	for(auto *object : modified)
+	{
+		auto *child = dynamic_cast<TableObject *>(object);
+		auto *parent = child ? child->getParentTable() : nullptr;
+		operations->registerObject(object, Operation::ObjModified, -1, parent);
+		if(auto *table = dynamic_cast<Table *>(parent ? static_cast<BaseObject *>(parent) : object))
+			changed.insert(table);
+	}
+	for(auto it = names.cbegin(); it != names.cend(); ++it)
+		if(modified.contains(it.key()))
+			it.key()->setName(it.value());
+	for(auto it = intents.cbegin(); it != intents.cend(); ++it)
+		Mdm::recordLinkIntent(it.key(), it->kind, it->outside_path, it->namespace_target);
+	QHash<Constraint *, BaseRelationship *> previous_routes;
+	for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
+	{
+		auto *key = it.key();
+		previous_routes.insert(key, model->getRelationship(key->getParentTable(), key->getReferencedTable(), key));
+		auto *source_column = key->getColumn(0, Constraint::SourceCols);
+		key->removeColumns();
+		key->setReferencedTable(it.value());
+		key->addColumn(source_column, Constraint::SourceCols);
+		key->addColumn(Mdm::describe(it.value())->key, Constraint::ReferencedCols);
+		key->updateDependencies();
+	}
+	for(auto *table : changed)
+	{
+		table->setCodeInvalidated(true);
+		model->updateTableFKRelationships(table);
+		model->updateViewsReferencingTable(table);
+		table->setModified(true);
+		static_cast<Schema *>(table->getSchema())->setModified(true);
+	}
+	for(auto it = previous_routes.cbegin(); it != previous_routes.cend(); ++it)
+	{
+		auto *key = it.key();
+		copyRoute(it.value(), model->getRelationship(key->getParentTable(), key->getReferencedTable(), key));
+	}
+}
+
+bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind kind, Table *start, Table *end,
+					 const QString &role, bool mandatory, bool outside_path, BaseRelationship *previous,
+					 std::optional<Mdm::MembershipEnds> original_membership)
+{
+	using namespace Mdm;
+	require(!model->isProtected(), tr("The model is protected."));
+	require(start->getDatabase() == model && end->getDatabase() == model, tr("Both modules must belong to this model."));
+	const auto starting = describe(start);
+	const auto ending = describe(end);
+	const bool membership = kind == Kind::Membership;
+	const bool ownership = kind == Kind::Ownership;
+	const bool descriptive = kind == Kind::Descriptive;
+	const bool supports_detachment = ownership || descriptive;
+	const bool self_link = start == end;
+	require(starting && ending && (!self_link || supports_detachment), tr("Choose supported modules with MDM primary keys."));
+	outside_path |= self_link;
+	require(!membership || isNamespace(start) || isNamespace(end), tr("Module membership needs a namespace-only endpoint."));
+	require(!descriptive || isDictionary(end), tr("Descriptive needs a dictionary or enum as its structural child."));
+	const auto old_link = previous ? describeLink(previous) : std::nullopt;
+	auto *old_fk = old_link ? previous->getReferenceForeignKey() : nullptr;
+	auto *old_column = old_fk ? old_fk->getColumn(0, Constraint::SourceCols) : nullptr;
+	auto *old_owner = old_fk ? static_cast<Table *>(old_fk->getParentTable()) : nullptr;
+	if(previous)
+	{
+		require(old_link && !previous->isProtected() && !old_fk->isProtected() && !old_column->isProtected() &&
+				!old_owner->isProtected() && !old_fk->isAddedByRelationship() && !old_column->isAddedByRelationship(),
+				tr("The relationship cannot be edited in the module diagram."));
+		if(old_owner == (ownership ? end : start) && old_link->graphical_target == (ownership ? start : end) &&
+				old_link->role == role && old_link->mandatory == mandatory && (!supports_detachment || old_link->in_path != outside_path))
+			return false;
+	}
+
+	ModuleMoves moves;
+	if(membership || (supports_detachment && !outside_path))
+	{
+		require(start->getSchema() == end->getSchema(), tr("A structural parent must be in the same schema."));
+		if(!ending->path.isEmpty() && ending->path != starting->fullMnemonic())
+		{
+			auto *former_parent = findModule(model, end->getSchema(), ending->path);
+			const bool replacing_membership = original_membership && original_membership->child == end;
+			const bool inferred_membership = former_parent && !isDefaultRoot(former_parent) && (isNamespace(former_parent) || isNamespace(end)) &&
+					!hasStructuralLink(model, end, Kind::Ownership);
+			require(!inferred_membership || replacing_membership,
+					tr("The module already has a membership parent. Reconnect that relationship to move it."));
+		}
+		planModuleMove(model, end, start, moves);
+	}
+	if(outside_path)
+		require(start->getSchema() != end->getSchema() || ending->path != starting->fullMnemonic(),
+				tr("Choose an endpoint outside the existing structural path."));
+	if(original_membership && original_membership->child != end)
+		planModuleMove(model, original_membership->child, nullptr, moves);
+	if(old_link && old_link->in_path && (ownership || descriptive))
+	{
+		auto *old_child = ownership ? old_owner : static_cast<Table *>(old_fk->getReferencedTable());
+		auto *former_parent = ownership ? old_link->graphical_target : old_owner;
+		if(old_child != end && !isNamespace(former_parent) && !isNamespace(old_child) &&
+				!hasStructuralLink(model, old_child, Kind::Ownership, previous) &&
+				!hasStructuralLink(model, old_child, Kind::Descriptive, previous))
+			planModuleMove(model, old_child, nullptr, moves);
+	}
+
+	Renames names;
+	LinkIntents intents;
+	QHash<Constraint *, Table *> retargeted;
+	planNames(model, moves, old_fk, names, intents, retargeted);
+	QSet<BaseObject *> removed;
+	std::optional<ForeignKeyRemoval> removal;
+	QHash<BaseObject *, Table *> added;
+	std::unique_ptr<Column> new_column;
+	std::unique_ptr<Constraint> new_fk;
+	std::unique_ptr<Index> new_index;
+	Table *owner = nullptr, *target = nullptr;
+	Column *target_key = nullptr;
+	PgSqlType target_type;
+	if(!membership)
+	{
+		owner = ownership ? end : start;
+		auto *graphical_target = ownership ? start : end;
+		target = physicalTargetAfterMove(model, graphical_target, moves);
+		const auto target_module = describe(target);
+		require(!isNamespace(owner) && target_module, tr("The relationship needs a data-bearing FK owner and referenced table."));
+		require(!owner->isProtected() && !owner->getSchema()->isProtected(), tr("The module containing the foreign key is protected."));
+		if(kind == Kind::Reference && isDictionary(target) && owner->getSchema() == target->getSchema())
+			require(modulePath(target, moves) != fullMnemonic(owner, moves), tr("Use Descriptive for a dictionary or enum in the module's immediate path."));
+		const bool same_owner = owner == old_owner;
+		target_key = target_module->key;
+		target_type = target_key->getType();
+		if(target_type.isSerialType())
+			target_type = target_type.getAliasType();
+		const auto fk_name = foreignKeyColumn(fullMnemonic(target, moves) + '_', kind, role);
+		const auto constraint_name = foreignKeyConstraintName(fullMnemonic(owner, moves), fk_name);
+		const auto graphical_mnemonic = graphical_target == target ? QString() : fullMnemonic(graphical_target, moves);
+		if(same_owner)
+		{
+			std::vector<Constraint *> keys;
+			owner->getForeignKeys(keys, true);
+			for(auto *key : keys)
+				if(key != old_fk && key->isColumnExists(old_column, Constraint::SourceCols))
+					require(old_column->getName() == fk_name && old_column->getType().isExactTo(target_type) && old_column->isNotNull() == mandatory,
+							tr("Another foreign key uses the same column."));
+			require((old_column->getType().isExactTo(target_type) && old_column->getName() == fk_name && mandatory) ||
+					!owner->isConstraintRefColumn(old_column, ConstraintType::PrimaryKey),
+					tr("The existing foreign key is part of the module's primary key."));
+			names.insert(old_column, fk_name);
+			names.insert(old_fk, constraint_name);
+			if(auto *index = foreignKeyIndex(owner, old_fk))
+				names.insert(index, constraint_name);
+			else
+				new_index = makeForeignKeyIndex(constraint_name, old_column);
+			intents.insert(old_column, {kind, outside_path, graphical_mnemonic});
+		}
+		else
+		{
+			if(old_fk)
+			{
+				removal = planForeignKeyRemoval(old_owner, old_fk);
+				require(removal->remove_column, tr("Other objects use this foreign key column. Change the referencing module in the advanced editor."));
+				removed = removal->removedObjects(old_fk);
+			}
+			new_column = std::make_unique<Column>();
+			new_column->setType(target_type);
+			new_column->setNotNull(mandatory);
+			recordLinkIntent(new_column.get(), kind, outside_path, graphical_mnemonic);
+			new_fk = std::make_unique<Constraint>();
+			if(old_fk)
+			{
+				*new_fk = *old_fk;
+				new_fk->setParentTable(nullptr);
+				new_fk->removeColumns();
+			}
+			new_fk->setConstraintType(ConstraintType::ForeignKey);
+			new_fk->setReferencedTable(target);
+			new_fk->addColumn(new_column.get(), Constraint::SourceCols);
+			new_fk->addColumn(target_key, Constraint::ReferencedCols);
+			new_index = makeForeignKeyIndex(constraint_name, new_column.get());
+			if(ownership)
+				new_fk->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
+			added.insert(new_column.get(), owner);
+			added.insert(new_fk.get(), owner);
+			names.insert(new_column.get(), fk_name);
+			names.insert(new_fk.get(), constraint_name);
+		}
+		if(new_index)
+		{
+			added.insert(new_index.get(), owner);
+			names.insert(new_index.get(), constraint_name);
+		}
+	}
+	if(names.isEmpty() && intents.isEmpty())
+		return false;
+	validateNames(model, moves, names, intents, removed, added);
+
+	const int initial_operation = operations->getCurrentIndex();
+	QSet<Table *> changed_tables;
+	if(owner)
+		changed_tables.insert(owner);
+	if(old_owner)
+		changed_tables.insert(old_owner);
+	QHash<Constraint *, BaseRelationship *> routes;
+	for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
+	{
+		auto *fk = it.key();
+		if(auto *relationship = model->getRelationship(fk->getParentTable(), fk->getReferencedTable(), fk))
+			routes.insert(fk, relationship);
+	}
+
+	operations->startOperationChain();
+	try
+	{
+		if(removal)
+			removeForeignKey(operations, old_owner, old_fk, *removal);
+		QSet<BaseObject *> modified;
+		for(auto it = names.cbegin(); it != names.cend(); ++it)
+			if(!added.contains(it.key()) && (it.key()->getName() != it.value() || it.key() == old_column || it.key() == old_fk))
+				modified.insert(it.key());
+		for(auto it = intents.cbegin(); it != intents.cend(); ++it)
+			modified.insert(it.key());
+		for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
+			modified.insert(it.key());
+		for(auto *object : modified)
+		{
+			auto *table_object = dynamic_cast<TableObject *>(object);
+			auto *parent_table = table_object ? table_object->getParentTable() : nullptr;
+			operations->registerObject(object, Operation::ObjModified, -1, parent_table);
+			if(auto *table = dynamic_cast<Table *>(parent_table ? static_cast<BaseObject *>(parent_table) : object))
+				changed_tables.insert(table);
+		}
+		for(auto it = names.cbegin(); it != names.cend(); ++it)
+			it.key()->setName(it.value());
+		for(auto it = intents.cbegin(); it != intents.cend(); ++it)
+			recordLinkIntent(it.key(), it->kind, it->outside_path, it->namespace_target);
+		for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
+		{
+			auto *fk = it.key();
+			auto *column = fk->getColumn(0, Constraint::SourceCols);
+			fk->removeColumns();
+			fk->setReferencedTable(it.value());
+			fk->addColumn(column, Constraint::SourceCols);
+			fk->addColumn(it.value()->getPrimaryKey()->getColumn(0, Constraint::SourceCols), Constraint::ReferencedCols);
+			fk->updateDependencies();
+		}
+
+		auto *active_fk = old_fk;
+		if(new_fk)
+		{
+			owner->addColumn(new_column.get());
+			operations->registerObject(new_column.release(), Operation::ObjCreated, -1, owner);
+			owner->addConstraint(new_fk.get());
+			active_fk = new_fk.release();
+			operations->registerObject(active_fk, Operation::ObjCreated, -1, owner);
+		}
+		else if(old_fk)
+		{
+			old_column->setType(target_type);
+			old_column->setNotNull(mandatory);
+			old_fk->removeColumns();
+			old_fk->setReferencedTable(target);
+			old_fk->addColumn(old_column, Constraint::SourceCols);
+			old_fk->addColumn(target_key, Constraint::ReferencedCols);
+			old_fk->updateDependencies();
+		}
+		if(new_index)
+		{
+			owner->addIndex(new_index.get());
+			operations->registerObject(new_index.release(), Operation::ObjCreated, -1, owner);
+		}
+		for(auto *table : changed_tables)
+		{
+			table->setCodeInvalidated(true);
+			model->updateTableFKRelationships(table);
+			model->updateViewsReferencingTable(table);
+			table->setModified(true);
+			static_cast<Schema *>(table->getSchema())->setModified(true);
+		}
+		if(active_fk)
+		{
+			auto *relationship = model->getRelationship(owner, target, active_fk);
+			if(relationship)
+			{
+				relationship->setMandatoryTable(BaseRelationship::DstTable, mandatory);
+				if(previous)
+					copyRoute(previous, relationship);
+			}
+		}
+		for(auto it = routes.cbegin(); it != routes.cend(); ++it)
+		{
+			auto *fk = it.key();
+			copyRoute(it.value(), model->getRelationship(fk->getParentTable(), fk->getReferencedTable(), fk));
+		}
+		operations->finishOperationChain();
+	}
+	catch(...)
+	{
+		operations->finishOperationChain();
+		if(operations->getCurrentIndex() > initial_operation)
+		{
+			operations->undoOperation();
+			operations->removeLastOperation();
+			operations->finishOperationChain();
+		}
+		throw;
+	}
+	return true;
+}
+
+}
+
+bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *operations, Kind kind,
+						 Table *start, Table *end, BaseRelationship *replaced,
+						 std::optional<MembershipEnds> original_membership, bool outside_path_selected)
+{
+	if(kind == Kind::Membership)
+	{
+		try
+		{
+			return applyConnection(model, operations, kind, start, end, {}, false, false, nullptr, original_membership);
+		}
+		catch(const std::runtime_error &failure)
+		{
+			QMessageBox::warning(parent, tr("Module membership"), QString::fromUtf8(failure.what()));
+		}
+		catch(Exception &failure)
+		{
+			QMessageBox::warning(parent, tr("Module membership"), failure.getErrorMessage());
+		}
+		return false;
+	}
+
+	const auto link = replaced ? describeLink(replaced) : std::nullopt;
+	const bool self_link = start == end && (kind == Kind::Ownership || kind == Kind::Descriptive);
+	QDialog form(parent);
+	form.setObjectName(QStringLiteral("mdm_relationship_form"));
+	const QStringList titles {tr("Module membership"), tr("Ownership"), tr("Descriptive"), tr("Reference")};
+	if(outside_path_selected || self_link)
+		form.setWindowTitle(kind == Kind::Descriptive ? tr("Descriptive outside path") : tr("Ownership outside path"));
+	else
+		form.setWindowTitle(titles.at(static_cast<int>(kind)));
+	QFormLayout layout(&form);
+	QLabel source(start->getSignature()), target(end->getSignature()), error;
+	for(auto *label : {&source, &target, &error})
+		label->setTextFormat(Qt::PlainText);
+	error.setWordWrap(true);
+	error.setObjectName(QStringLiteral("mdm_form_error"));
+	layout.addRow(tr("Starting module"), &source);
+	layout.addRow(tr("Ending module"), &target);
+	QCheckBox mandatory(tr("Mandatory"));
+	mandatory.setObjectName(QStringLiteral("mdm_mandatory"));
+	mandatory.setChecked(link ? link->mandatory : (kind == Kind::Ownership || kind == Kind::Descriptive));
+	layout.addRow(&mandatory);
+	QLineEdit role(link ? link->role : QString());
+	role.setObjectName(QStringLiteral("mdm_relationship_role"));
+	layout.addRow(tr("Label"), &role);
+	QCheckBox outside_path(tr("Outside path"));
+	outside_path.setObjectName(QStringLiteral("mdm_outside_path"));
+	if(kind == Kind::Ownership || kind == Kind::Descriptive)
+	{
+		outside_path.setChecked(outside_path_selected || self_link || (link && !link->in_path));
+		outside_path.setEnabled(!outside_path_selected && !self_link);
+		layout.addRow(&outside_path);
+	}
+	layout.addRow(&error);
+	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	layout.addRow(&buttons);
+	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
+	bool changed = false;
+	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
+		try
+		{
+			static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+			const auto role_name = role.text().trimmed();
+			require(role_name.isEmpty() || role_pattern.match(role_name).hasMatch(), tr("Use camelCase without underscores for the label."));
+			changed = applyConnection(model, operations, kind, start, end, role_name, mandatory.isChecked(),
+									  outside_path.isChecked(), replaced, {});
+			form.accept();
+		}
+		catch(const std::runtime_error &failure)
+		{
+			error.setText(QString::fromUtf8(failure.what()));
+		}
+		catch(Exception &failure)
+		{
+			error.setText(failure.getErrorMessage());
+		}
+	});
+	return form.exec() == QDialog::Accepted && changed;
+}
+
+QString Mdm::setRelationshipSuffix(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, const QString &suffix)
+{
+	try
+	{
+		const auto link = describeLink(relationship);
+		if(!link || link->role == suffix)
+			return {};
+		static const QRegularExpression pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+		require(suffix.isEmpty() || pattern.match(suffix).hasMatch(), tr("Use camelCase without underscores for the label."));
+		auto *fk = relationship->getReferenceForeignKey();
+		auto *owner = static_cast<Table *>(fk->getParentTable());
+		auto *target = static_cast<Table *>(fk->getReferencedTable());
+		auto *column = fk->getColumn(0, Constraint::SourceCols);
+		std::vector<Constraint *> keys;
+		owner->getForeignKeys(keys, true);
+		for(auto *key : keys)
+			if(key != fk && key->isColumnExists(column, Constraint::SourceCols))
+				throw std::runtime_error(tr("Another foreign key uses the same column.").toUtf8().constData());
+		const auto column_name = foreignKeyColumn(describe(target)->key->getName(), link->kind, suffix);
+		const auto constraint_name = foreignKeyConstraintName(describe(owner)->fullMnemonic(), column_name);
+		Renames names {{column, column_name}, {fk, constraint_name}};
+		if(auto *index = foreignKeyIndex(owner, fk))
+			names.insert(index, constraint_name);
+		validateNames(model, {}, names, {}, {}, {});
+		for(auto it = names.cbegin(); it != names.cend(); ++it)
+			operations->registerObject(it.key(), Operation::ObjModified, -1, owner);
+		for(auto it = names.cbegin(); it != names.cend(); ++it)
+			it.key()->setName(it.value());
+		owner->setModified(true);
+		model->updateTableFKRelationships(owner);
+		if(auto *view = dynamic_cast<RelationshipView *>(relationship->getOverlyingObject()))
+			view->invalidateRoute();
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+	return {};
+}
+
+QString Mdm::setRelationshipMandatory(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, bool mandatory)
+{
+	const auto link = describeLink(relationship);
+	if(!link || link->mandatory == mandatory)
+		return {};
+	auto *fk = relationship->getReferenceForeignKey();
+	auto *owner = static_cast<Table *>(fk->getParentTable());
+	auto *column = fk->getColumn(0, Constraint::SourceCols);
+	if(model->isProtected() || relationship->isProtected() || owner->isProtected() || fk->isProtected() ||
+			column->isProtected() || column->isAddedByRelationship())
+		return tr("This foreign key is protected.");
+	if(!mandatory && (column->isIdentity() || owner->isConstraintRefColumn(column, ConstraintType::PrimaryKey)))
+		return tr("A primary key or identity column cannot be optional.");
+
+	try
+	{
+		operations->registerObject(column, Operation::ObjModified, -1, owner);
+		column->setNotNull(mandatory);
+		owner->resetHashCode();
+		owner->setModified(true);
+
+		std::vector<Constraint *> keys;
+		owner->getForeignKeys(keys, true);
+		for(auto *key : keys)
+		{
+			if(!key->isColumnExists(column, Constraint::SourceCols))
+				continue;
+			if(auto *link_view = model->getRelationship(owner, key->getReferencedTable(), key))
+			{
+				const auto columns = key->getColumns(Constraint::SourceCols);
+				link_view->setMandatoryTable(BaseRelationship::DstTable,
+					std::any_of(columns.cbegin(), columns.cend(), [](Column *col) { return col->isNotNull(); }));
+				if(auto *view = dynamic_cast<RelationshipView *>(link_view->getOverlyingObject()))
+					view->invalidateRoute();
+			}
+		}
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+	return {};
+}
+
+QString Mdm::configureDefaultRoot(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
+								  const QString &name, const QString &mnemonic)
+{
+	const bool enabled = !name.isEmpty() || !mnemonic.isEmpty();
+	auto *current = defaultRoot(model);
+	if((!enabled && !current) || (current && current->getName() == name + "_m" && describe(current)->mnemonic == mnemonic))
+		return {};
+
+	try
+	{
+		require(!model->isProtected(), tr("The model is protected."));
+		static const QRegularExpression names_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
+		static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
+		require(!enabled || (names_pattern.match(name).hasMatch() && name.size() + 2 <= BaseObject::ObjectNameMaxLength &&
+							mnemonic_pattern.match(mnemonic).hasMatch()),
+				tr("Enter a valid root module name and a three-character mnemonic beginning with a letter."));
+
+		QSet<BaseObject *> schemas;
+		if(enabled)
+		{
+			if(!default_schema)
+				default_schema = model->getObject(QStringLiteral("public"), ObjectType::Schema);
+			require(default_schema, tr("Choose a default schema for the root module."));
+			schemas.insert(default_schema);
+		}
+		const auto &tables = *model->getObjectList(ObjectType::Table);
+		for(auto *object : tables)
+		{
+			auto *table = static_cast<Table *>(object);
+			const auto module = describe(table);
+			if(isDefaultRoot(table) || (enabled && module && !isNamespace(table) &&
+									  (module->path.isEmpty() || !table->getSchema()->isProtected())))
+				schemas.insert(table->getSchema());
+		}
+
+		ModuleMoves moves;
+		Renames names;
+		QSet<BaseObject *> removed;
+		QList<Table *> removed_roots;
+		std::vector<std::unique_ptr<Table>> new_roots;
+		for(auto *schema : schemas)
+		{
+			auto *root = defaultRoot(model, schema);
+			require(!schema->isProtected() && (!root || !root->isProtected()), tr("An affected schema or root module is protected."));
+			const auto old_mnemonic = root ? describe(root)->mnemonic : QString();
+			if(enabled)
+			{
+				bool ambiguous = false;
+				auto *other = findModule(model, schema, mnemonic, &ambiguous);
+				require(!ambiguous && (!other || other == root), tr("The root mnemonic %1 is in use in schema %2.").arg(mnemonic, schema->getName()));
+				if(root)
+				{
+					names.insert(root, name + "_m");
+					names.insert(describe(root)->key, mnemonic + '_');
+					names.insert(root->getPrimaryKey(), mnemonic + '_');
+					if(auto *check = root->getObject(old_mnemonic + "_empty_c", ObjectType::Constraint))
+						names.insert(check, mnemonic + "_empty_c");
+				}
+				else
+					new_roots.push_back(makeDefaultRoot(model, schema, name, mnemonic));
+			}
+			else if(root)
+			{
+				require(root->getReferences().empty(), tr("An object references the default root module."));
+				removed_roots.append(root);
+				removed.insert(root);
+				for(auto type : {ObjectType::Constraint, ObjectType::Index})
+					for(auto *object : *root->getObjectList(type))
+						removed.insert(object);
+			}
+
+			for(auto *object : tables)
+			{
+				auto *table = static_cast<Table *>(object);
+				if(table == root || table->getSchema() != schema)
+					continue;
+				const auto module = describe(table);
+				if(!module)
+					continue;
+				const bool current_child = root && module->path == old_mnemonic;
+				const bool rootless = enabled && module->path.isEmpty() && !isNamespace(table);
+				if(current_child || rootless)
+					planModulePath(model, table, mnemonic, moves);
+			}
+		}
+
+		LinkIntents intents;
+		QHash<Constraint *, Table *> retargeted;
+		planNames(model, moves, nullptr, names, intents, retargeted);
+		for(const auto &root : new_roots)
+		{
+			for(const auto &name : {root->getName(), root->getPrimaryKey()->getName()})
+			{
+				require(!relationNameExists(model, root->getSchema(), name),
+						tr("The generated name %1 is already in use.").arg(name));
+				for(auto it = names.cbegin(); it != names.cend(); ++it)
+				{
+					auto *object = it.key();
+					auto *child = dynamic_cast<TableObject *>(object);
+					auto *schema = child ? child->getParentTable()->getSchema() : object->getSchema();
+					require(schema != root->getSchema() || object->getObjectType() == ObjectType::Column ||
+							!usesRelationName(object) || it.value() != name,
+							tr("The generated name %1 is already in use.").arg(name));
+				}
+			}
+		}
+		validateNames(model, moves, names, intents, removed, {});
+
+		const int initial_operation = operations->getCurrentIndex();
+		operations->startOperationChain();
+		try
+		{
+			for(auto *root : removed_roots)
+			{
+				operations->registerObject(root, Operation::ObjRemoved);
+				model->removeTable(root);
+			}
+			applyPlannedNames(model, operations, names, intents, retargeted, removed, {});
+			for(auto &root : new_roots)
+			{
+				model->addTable(root.get());
+				operations->registerObject(root.release(), Operation::ObjCreated);
+			}
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			operations->finishOperationChain();
+			if(operations->getCurrentIndex() > initial_operation)
+			{
+				operations->undoOperation();
+				operations->removeLastOperation();
+			}
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
+bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship)
+{
+	const auto link = describeLink(relationship);
+	if(!link)
+		return false;
+	const int initial_operation = operations->getCurrentIndex();
+	bool changing_model = false;
+	try
+	{
+		auto *fk = relationship->getReferenceForeignKey();
+		auto *owner = static_cast<Table *>(fk->getParentTable());
+		require(!model->isProtected() && !relationship->isProtected() && !owner->isProtected() && !fk->isProtected() &&
+				!fk->isAddedByRelationship(), tr("This foreign key is protected."));
+		const auto removal = planForeignKeyRemoval(owner, fk);
+		ModuleMoves moves;
+		if(link->in_path)
+		{
+			auto *child = link->kind == Kind::Ownership ? owner : static_cast<Table *>(fk->getReferencedTable());
+			if(!hasStructuralLink(model, child, Kind::Ownership, relationship) &&
+					!hasStructuralLink(model, child, Kind::Descriptive, relationship))
+				planModuleMove(model, child, nullptr, moves);
+		}
+		Renames names;
+		LinkIntents intents;
+		QHash<Constraint *, Table *> retargeted;
+		planNames(model, moves, fk, names, intents, retargeted);
+		const auto removed = removal.removedObjects(fk);
+		validateNames(model, moves, names, intents, removed, {});
+
+		operations->startOperationChain();
+		changing_model = true;
+		removeForeignKey(operations, owner, fk, removal);
+		applyPlannedNames(model, operations, names, intents, retargeted, removed, {owner});
+		operations->finishOperationChain();
+		return true;
+	}
+	catch(const std::runtime_error &failure)
+	{
+		QMessageBox::warning(parent, tr("Disconnect relationship"), QString::fromUtf8(failure.what()));
+	}
+	catch(Exception &failure)
+	{
+		if(changing_model)
+		{
+			operations->finishOperationChain();
+			if(operations->getCurrentIndex() > initial_operation)
+			{
+				operations->undoOperation();
+				operations->removeLastOperation();
+				operations->finishOperationChain();
+			}
+		}
+		QMessageBox::warning(parent, tr("Disconnect relationship"), failure.getErrorMessage());
+	}
+	return false;
+}

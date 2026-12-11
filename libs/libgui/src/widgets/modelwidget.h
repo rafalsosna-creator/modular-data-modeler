@@ -41,6 +41,7 @@
 class PgModelerGuiPlugin;
 class CodePreviewWidget;
 class BaseObjectWidget;
+class TableView;
 
 class __libgui ModelWidget: public QWidget {
 	Q_OBJECT
@@ -278,8 +279,50 @@ class __libgui ModelWidget: public QWidget {
 		QAction *action_advanced_table;
 		QList<QAction *> mdm_relationship_actions;
 		std::optional<Mdm::Kind> mdm_drag_kind;
+		bool mdm_outside_path_selected = false;
 		QPointer<Table> mdm_drag_start;
+		QPointer<BaseRelationship> mdm_replaced_relationship;
+		QPointer<Table> mdm_membership_parent, mdm_membership_child;
+		bool mdm_replace_first_end = false;
 		QPoint mdm_drag_origin;
+		bool mdm_drag_moved = false;
+		QPointer<BaseGraphicObject> diagram_drag_object;
+		QPointer<BaseRelationship> diagram_optionality_click;
+		QPointer<BaseTableView> diagram_drag_table;
+		QPointF diagram_press_position;
+		QPoint diagram_press_screen;
+		QRectF diagram_initial_bounds;
+		std::array<QPointer<BaseTableView>, 2> diagram_route_tables;
+		std::array<DiagramAnchor, 2> diagram_previous_anchors;
+		QPointF diagram_route_grab_point;
+		unsigned diagram_anchor_index = 0;
+		Qt::Edges diagram_resize_edges;
+		bool diagram_resize_hover = false;
+		bool diagram_drag_registered = false;
+		struct DiagramLink
+		{
+			BaseGraphicObject *object = nullptr;
+			RelationshipView *relationship = nullptr;
+			std::array<BaseTableView *, 2> tables {};
+		};
+		DiagramLink diagramLinkAt(const QPointF &position, double tolerance);
+		std::pair<DiagramLink, unsigned> diagramLinkEndAt(const QPointF &position, double tolerance, bool allow_table_interior);
+		RelationshipView *diagramOptionalityAt(const QPointF &position);
+		bool beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position, RelationshipView *known = nullptr);
+		bool resetDiagramRoute(const QPointF &position);
+		struct MdmTableRouteEdit
+		{
+			QPointer<BaseGraphicObject> object;
+			std::array<QPointer<BaseTableView>, 2> tables;
+			std::array<DiagramAnchor, 2> stationary;
+		};
+		std::vector<MdmTableRouteEdit> table_route_edits;
+		void prepareMdmTableRouting(ObjectsScene *source, const QSet<BaseTableView *> &changed);
+		void updateMdmTableRouting(ObjectsScene *source);
+		QPair<TableView *, Qt::Edges> diagramResizeTarget(const QPointF &position);
+		void setDiagramResizeCursor(Qt::Edges edges, bool at_endpoint = false, bool at_optionality = false);
+		bool handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event);
+		bool beginMdmRewire(QGraphicsSceneMouseEvent *event);
 
 		bool handleMdmDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 

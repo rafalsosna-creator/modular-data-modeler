@@ -24,6 +24,8 @@
 #include "tag.h"
 #include "physicaltable.h"
 #include "databasemodel.h"
+#include "mdm.h"
+#include <algorithm>
 
 TableTitleView::TableTitleView() : BaseObjectView(nullptr)
 {
@@ -54,6 +56,7 @@ void TableTitleView::configureObject(BaseGraphicObject *object)
 	QFont font;
 	Tag *tag=nullptr;
 	PhysicalTable *table = dynamic_cast<PhysicalTable *>(object);
+	auto *module_table = dynamic_cast<Table *>(object);
 
 	//Raises an error if the object related to the title is not allocated
 	if(!object)
@@ -94,13 +97,12 @@ void TableTitleView::configureObject(BaseGraphicObject *object)
 	else
 		schema_name->setBrush(tag->getElementColor(schema_name_attrib, ColorId::FillColor1));
 
-	/* When segmentation mode is turned on (by schema or threshold) the schema
-	 * name is always visible because schemas rectangle are hidden
-	 * by design in thes modes */
-	if(schema->isRectVisible() && schema->getDatabase() &&
+	/* Views and foreign tables keep their schema qualifier when the schema
+	 * rectangle is hidden, including when segmentation is active. */
+	if(module_table || (schema->isRectVisible() && schema->getDatabase() &&
 		 dynamic_cast<DatabaseModel *>(schema->getDatabase())->getSegmentationMode() ==
-		 DatabaseModel::NoSegmentation)
-		schema_name->setText(" ");
+		 DatabaseModel::NoSegmentation))
+		schema_name->setText({});
 	else
 	{
 		if(compact_view && !schema->getAlias().isEmpty())
@@ -113,7 +115,11 @@ void TableTitleView::configureObject(BaseGraphicObject *object)
 	font=fmt.font();
 
 	obj_name->setFont(font);
-	obj_name->setText(compact_view && !object->getAlias().isEmpty() ? object->getAlias() : object->getName());
+	QString label = compact_view && !object->getAlias().isEmpty() ? object->getAlias() : object->getName();
+	auto *translated_owner = Mdm::translationOwner(module_table);
+	if(const auto module = Mdm::describe(translated_owner ? translated_owner : module_table))
+		label += QStringLiteral(" [%1]").arg(module->mnemonic.toLower());
+	obj_name->setText(label);
 
 	if(!tag)
 	{
@@ -137,12 +143,10 @@ void TableTitleView::configureObject(BaseGraphicObject *object)
 
 	box->setPen(pen);
 
-	if(schema->isRectVisible())
-		this->resizeTitle(obj_name->boundingRect().width()  + (2 * HorizSpacing),
-											obj_name->boundingRect().height() + (2 * VertSpacing));
-	else
-		this->resizeTitle(obj_name->boundingRect().width() + schema_name->boundingRect().width() + (2 * HorizSpacing),
-											schema_name->boundingRect().height() + (2 * VertSpacing));
+	const auto name_bounds = obj_name->boundingRect();
+	const auto qualifier_bounds = schema_name->boundingRect();
+	resizeTitle(name_bounds.width() + qualifier_bounds.width() + 2 * HorizSpacing,
+				std::max(name_bounds.height(), qualifier_bounds.height()) + 2 * VertSpacing);
 }
 
 void TableTitleView::resizeTitle(double width, double height)
@@ -152,7 +156,7 @@ void TableTitleView::resizeTitle(double width, double height)
 	box->setPos(0,0);
 	box->setRect(QRectF(0,0, width, height));
 
-	if(schema_name->text()==" ")
+	if(schema_name->text().isEmpty())
 		obj_name->setPos((box->boundingRect().width() - obj_name->boundingRect().width())/2.0, py);
 	else
 	{

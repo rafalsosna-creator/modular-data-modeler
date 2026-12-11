@@ -102,6 +102,7 @@ void BaseTable::operator = (BaseTable &tab)
 {
 	(*dynamic_cast<BaseGraphicObject *>(this))=dynamic_cast<BaseGraphicObject &>(tab);
 	this->tag=tab.tag;
+	resetHashCode();
 }
 
 BaseTable::CollapseMode BaseTable::getCollapseMode()
@@ -160,6 +161,8 @@ void BaseTable::generateHashCode()
 	buf.append(QString::number(curr_page[1]));
 	buf.append(QString::number(getPosition().x()));
 	buf.append(QString::number(getPosition().y()));
+	const auto &size = getDiagramLayout().table_size;
+	buf.append(QStringLiteral("|%1,%2").arg(size.width()).arg(size.height()));
 
 	hash_code = UtilsNs::getStringHash(buf);
 }

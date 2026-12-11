@@ -3,6 +3,7 @@
 #include "baserelationship.h"
 #include "databasemodel.h"
 #include <QRegularExpression>
+#include <algorithm>
 
 std::optional<Mdm::Module> Mdm::describe(Table *table)
 {
@@ -28,10 +29,69 @@ bool Mdm::isNamespace(Table *table)
 	return table && table->getName().endsWith(QStringLiteral("_m"));
 }
 
+static const QString DefaultRootAlias = QStringLiteral("@mdm-default-root");
+
+bool Mdm::isDefaultRoot(Table *table)
+{
+	return isNamespace(table) && table->getAlias() == DefaultRootAlias;
+}
+
+void Mdm::markDefaultRoot(Table *table)
+{
+	table->setAlias(DefaultRootAlias);
+}
+
+Table *Mdm::defaultRoot(DatabaseModel *model, const BaseObject *schema)
+{
+	for(auto *object : *model->getObjectList(ObjectType::Table))
+	{
+		auto *table = static_cast<Table *>(object);
+		if((!schema || table->getSchema() == schema) && isDefaultRoot(table))
+		{
+			const auto module = describe(table);
+			if(module && module->path.isEmpty())
+				return table;
+		}
+	}
+	return nullptr;
+}
+
 bool Mdm::isDictionary(Table *table)
 {
 	return table && (table->getName().endsWith(QStringLiteral("_d")) ||
 					 table->getName().endsWith(QStringLiteral("_e")));
+}
+
+QString Mdm::translationTableName(const QString &owner_name)
+{
+	static const QRegularExpression purpose_suffix(QStringLiteral("_[der]$"));
+	return QString(owner_name).remove(purpose_suffix) + QStringLiteral("_l");
+}
+
+Table *Mdm::translationOwner(Table *table)
+{
+	if(!table || !table->getName().endsWith(QStringLiteral("_l")) || !table->getPrimaryKey() ||
+			table->getPrimaryKey()->getColumnCount(Constraint::SourceCols) != 1)
+		return nullptr;
+
+	auto *primary = table->getPrimaryKey()->getColumn(0, Constraint::SourceCols);
+	std::vector<Constraint *> keys;
+	table->getForeignKeys(keys);
+	for(auto *key : keys)
+	{
+		auto *owner = dynamic_cast<Table *>(key->getReferencedTable());
+		const auto module = describe(owner);
+		if(!module || isNamespace(owner) || owner->getSchema() != table->getSchema() ||
+				table->getName() != translationTableName(owner->getName()) ||
+				primary->getName() != module->fullMnemonic() + QStringLiteral("_l_") ||
+				key->getColumnCount(Constraint::SourceCols) != 1 ||
+				key->getColumnCount(Constraint::ReferencedCols) != 1)
+			continue;
+		if(key->getColumn(0, Constraint::SourceCols)->getName() == module->fullMnemonic() + QStringLiteral("__") &&
+				key->getColumn(0, Constraint::ReferencedCols) == module->key)
+			return owner;
+	}
+	return nullptr;
 }
 
 Table *Mdm::findModule(DatabaseModel *model, BaseObject *schema, const QString &mnemonic, bool *ambiguous)
@@ -82,15 +142,49 @@ QString Mdm::foreignKeyColumn(const QString &key, Kind kind, const QString &role
 	return key + (kind == Kind::Ownership ? QStringLiteral("_") : QString()) + role;
 }
 
-void Mdm::recordLinkIntent(Column *column, bool outside_path, const QString &namespace_target)
+QString Mdm::foreignKeyConstraintName(const QString &source_mnemonic, const QString &column_name)
 {
-	if(outside_path || !namespace_target.isEmpty())
+	const auto prefix = std::mismatch(source_mnemonic.cbegin(), source_mnemonic.cend(),
+									 column_name.cbegin(), column_name.cend()).first - source_mnemonic.cbegin();
+	const auto shared_mnemonics = prefix / 3;
+	if(shared_mnemonics == 0)
+		return source_mnemonic + '_' + column_name;
+
+	const auto remaining_mnemonics = source_mnemonic.size() / 3 - shared_mnemonics;
+	return source_mnemonic + QString::number(remaining_mnemonics) + column_name.mid(shared_mnemonics * 3);
+}
+
+QString Mdm::translationForeignKeyName(const QString &owner_mnemonic, const QString &column_name)
+{
+	return foreignKeyConstraintName(owner_mnemonic, column_name).insert(owner_mnemonic.size(), QStringLiteral("_l"));
+}
+
+Index *Mdm::foreignKeyIndex(Table *owner, Constraint *foreign_key)
+{
+	if(foreign_key->getColumnCount(Constraint::SourceCols) != 1)
+		return nullptr;
+	auto *index = owner->getIndex(foreign_key->getName());
+	if(index && index->getIndexingType() == IndexingType::Btree && index->getPredicate().isEmpty() &&
+			!index->getIndexAttribute(Index::Unique) && index->getIndexElementCount() == 1 &&
+			index->getIndexElement(0).getColumn() == foreign_key->getColumn(0, Constraint::SourceCols))
+		return index;
+	return nullptr;
+}
+
+void Mdm::recordLinkIntent(Column *column, Kind kind, bool outside_path, const QString &namespace_target)
+{
+	if(kind == Kind::Descriptive && outside_path)
+		column->setAlias(QStringLiteral("@d:"));
+	else if(outside_path || !namespace_target.isEmpty())
 		column->setAlias((outside_path ? QStringLiteral("@x:") : QStringLiteral("@m:")) + namespace_target);
+	else if(column->getAlias().startsWith(QStringLiteral("@x:")) || column->getAlias().startsWith(QStringLiteral("@m:")) ||
+			column->getAlias() == QStringLiteral("@d:"))
+		column->setAlias({});
 }
 
 std::optional<Mdm::Link> Mdm::describeLink(BaseRelationship *relationship)
 {
-	if(relationship->getRelationshipType() != BaseRelationship::RelationshipFk)
+	if(!relationship || relationship->getRelationshipType() != BaseRelationship::RelationshipFk)
 		return {};
 
 	auto *fk = relationship->getReferenceForeignKey();
@@ -112,18 +206,19 @@ std::optional<Mdm::Link> Mdm::describeLink(BaseRelationship *relationship)
 		return {};
 
 	QString role = column->getName().mid(key_name.size());
+	const QString intent = column->getAlias();
+	const bool detached_descriptor = isDictionary(target) && intent == QStringLiteral("@d:");
 	const bool direct_dictionary = isDictionary(target) && source->getSchema() == target->getSchema() &&
 									  source_module->fullMnemonic() == target_module->path;
-	Kind kind = direct_dictionary ? Kind::Descriptive : Kind::Reference;
+	Kind kind = (direct_dictionary || detached_descriptor) ? Kind::Descriptive : Kind::Reference;
 	if(role.startsWith('_'))
 	{
 		kind = Kind::Ownership;
 		role.remove(0, 1);
 	}
-	bool in_path = kind == Kind::Descriptive;
+	bool in_path = kind == Kind::Descriptive && !detached_descriptor && source != target;
 	Table *graphical_target = target;
 	auto *model = dynamic_cast<DatabaseModel *>(source->getDatabase());
-	const QString intent = column->getAlias();
 	if(model && (intent.startsWith(QStringLiteral("@m:")) || intent.startsWith(QStringLiteral("@x:"))))
 	{
 		auto *namespace_target = findModule(model, source->getSchema(), intent.mid(3));
@@ -131,14 +226,14 @@ std::optional<Mdm::Link> Mdm::describeLink(BaseRelationship *relationship)
 			graphical_target = namespace_target;
 	}
 
-	if(kind == Kind::Ownership && !source_module->path.isEmpty())
+	if(kind == Kind::Ownership && source != target && !source_module->path.isEmpty())
 	{
 		if(model)
 		{
 			auto *parent = findModule(model, source->getSchema(), source_module->path);
 			if(graphical_target == target && !intent.startsWith(QStringLiteral("@x:")) && physicalTarget(model, parent) == target)
 				graphical_target = parent;
-			in_path = parent == graphical_target;
+			in_path = parent == graphical_target && !intent.startsWith(QStringLiteral("@x:"));
 		}
 	}
 	return Link {kind, role, column->isNotNull(), in_path, graphical_target};

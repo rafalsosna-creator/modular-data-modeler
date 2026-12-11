@@ -150,12 +150,23 @@ QPointF BaseGraphicObject::getPosition()
 	return position;
 }
 
+const DiagramLayout &BaseGraphicObject::getDiagramLayout() const
+{
+	return diagram_layout;
+}
+
+void BaseGraphicObject::setDiagramLayout(const DiagramLayout &layout)
+{
+	diagram_layout = layout;
+}
+
 void BaseGraphicObject::operator = (BaseGraphicObject &obj)
 {
 	*(dynamic_cast<BaseObject *>(this)) = dynamic_cast<BaseObject &>(obj);
 	this->position = obj.position;
 	this->z_value = obj.z_value;
 	this->scene_idx = obj.scene_idx;
+	this->diagram_layout = obj.diagram_layout;
 }
 
 void BaseGraphicObject::setReceiverObject(QObject *obj)

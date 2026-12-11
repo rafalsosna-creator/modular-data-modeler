@@ -14,6 +14,7 @@ struct DragOrigin
 {
 	Table *table;
 	Kind kind;
+	bool outside_path = false;
 };
 
 bool createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,

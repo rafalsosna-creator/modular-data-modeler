@@ -32,6 +32,7 @@
 #include "baserelationship.h"
 #include "basetableview.h"
 #include <QPointer>
+#include <optional>
 #include "beziercurveitem.h"
 
 class __libcanvas RelationshipView: public BaseObjectView {
@@ -106,6 +107,11 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		QGraphicsPathItem *mdm_symbols = nullptr;
 		QGraphicsPathItem *mdm_filled_symbol = nullptr;
 		QPointer<BaseTableView> mdm_display_target;
+		QPointF mdm_endpoints[2];
+		std::optional<QPointF> mdm_optionality_point;
+		std::array<DiagramAnchor, 2> applied_anchors;
+		std::vector<QPointF> applied_route;
+		bool mdm_route_active = false;
 
 		//! \brief Stores the graphical representation for the participant tables
 		BaseTableView *tables[2];
@@ -208,7 +214,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		bool drag_horiz, drag_moved;
 
 		//! \brief The point where the drag started and the displacement of the segment at that time and now
-		QPointF drag_ini_pos;
+		QPointF drag_ini_pos, drag_segment_origin;
 
 		double drag_ini_shift, drag_shift;
 
@@ -308,7 +314,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 
 		/*! \brief Removes the duplicated points of the route as well as the intermediate
 		 * points of collinear segments */
-		static std::vector<QPointF> cleanRoute(const std::vector<QPointF> &route);
+		static std::vector<QPointF> cleanRoute(const std::vector<QPointF> &route, bool preserve_reversals = false);
 
 		//! \brief Returns the smallest rect that contains all the points of the route
 		static QRectF getRouteRect(const std::vector<QPointF> &route);
@@ -340,7 +346,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		 * The start_dir/goal_dir (0=right, 1=down, 2=left, 3=up, -1=any) are the directions in which the path
 		 * leaves the start and arrives at the goal. Returns an empty path if there's none. */
 		static std::vector<QPointF> findOrthogonalPath(const QPointF &start, const QPointF &goal, int start_dir, int goal_dir,
-																									 const std::vector<QRectF> &obstacles);
+														 const std::vector<QRectF> &obstacles, bool prioritize_bends = false);
 
 		/*! \brief Returns the route modified to go around the tables that stand in its way. The dirs and stubs
 		 * are the same used to create the route. The route is returned unchanged if it has no obstacles or
@@ -567,6 +573,32 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		 where the relationship is connected on envolved tables. The point returned deffers depending on the
 		 line connection mode used.	*/
 		QPointF getConnectionPoint(BaseRelationship::TableId table_idx);
+		QPointF getMdmEndpoint(BaseRelationship::TableId table_idx) const;
+		std::optional<QPointF> getMdmOptionalityPoint() const;
+		BaseTableView *getDiagramTable(BaseRelationship::TableId table_idx) const;
+		std::vector<QPointF> getDiagramRoute() const;
+		bool isMdmRouted() const { return mdm_route_active; }
+		struct MdmRoute
+		{
+			std::vector<QPointF> points;
+			std::array<QPointF, 2> directions;
+			bool unobstructed = false;
+		};
+		static MdmRoute routeMdmLink(BaseTableView *source, BaseTableView *target,
+									 const DiagramLayout &layout, const std::array<double, 2> &stubs,
+									 std::optional<QPointF> through = {}, std::array<DiagramAnchor, 2> previous = {});
+		static std::array<DiagramAnchor, 2> anchorsAfterMdmTableChange(BaseTableView *source, BaseTableView *target,
+														const std::array<DiagramAnchor, 2> &stationary, bool membership);
+		static std::array<double, 2> mdmRouteClearance(bool membership);
+		static QPen mdmLinePen();
+		static double mdmCornerRadius();
+		static DiagramAnchor anchorAt(const QRectF &bounds, const QPointF &position);
+		static QPair<QPointF, QPointF> anchorGeometry(const QRectF &bounds, const DiagramAnchor &anchor);
+		static std::vector<QPointF> getAnchoredRoute(QPointF p0, QPointF dir0, double stub0,
+												  QPointF p1, QPointF dir1, double stub1, double mid_shift = 0);
+		static std::vector<QPointF> getPositionedRoute(QPointF p0, QPointF dir0, double stub0,
+													  QPointF p1, QPointF dir1, double stub1,
+													  const std::vector<QPointF> &offsets, QPointF origin);
 
 		/*! \brief Forces the line to be completely reconfigured, even if the tables didn't change. It's used
 		 * to update the orthogonal lines when the tables standing in their way are moved */

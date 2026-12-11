@@ -20,6 +20,7 @@
 */
 
 #include "tableobjectview.h"
+#include "mdm.h"
 #include "rule.h"
 #include "index.h"
 #include "trigger.h"
@@ -318,7 +319,8 @@ void TableObjectView::configureObject()
 
 	//Configuring the constraints label
 	fmt=font_config[Attributes::Constraints];
-	if(compact_view)
+	auto *module = column ? dynamic_cast<Table *>(column->getParentTable()) : nullptr;
+	if(compact_view || Mdm::isNamespace(module) || Mdm::describe(module) || Mdm::translationOwner(module))
 		lables[2]->setText("");
 	else if(column)
 		lables[2]->setText(!str_constr.isEmpty() ? str_constr : " ");

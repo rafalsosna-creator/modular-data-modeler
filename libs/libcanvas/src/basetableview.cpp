@@ -160,19 +160,30 @@ QVariant BaseTableView::itemChange(GraphicsItemChange change, const QVariant &va
 
 	/* Registering the area occupied by the table before the user moves it, so the relationships
 	 * routed around that area can be updated when the movement ends */
-	if(change == ItemPositionChange && move_origin_rect.isNull())
+	if(change == ItemPositionChange)
 	{
 		ObjectsScene *obj_scene = dynamic_cast<ObjectsScene *>(scene());
 
-		if(obj_scene && obj_scene->isMovingObjects())
+		if(obj_scene && snap_to_grid)
+			obj_scene->beginTableMove(this);
+		const bool moving = obj_scene && obj_scene->isMovingObjects();
+		if(moving && move_origin_rect.isNull())
 			move_origin_rect = QRectF(this->pos(), this->boundingRect().size());
+		if(snap_to_grid && ObjectsScene::isAlignObjectsToGrid() &&
+				!getUnderlyingObject()->isProtected())
+		{
+			const auto position = value.toPointF();
+			if(auto *parent = parentItem())
+				return parent->mapFromScene(ObjectsScene::alignPointToGrid(parent->mapToScene(position)));
+			return ObjectsScene::alignPointToGrid(position);
+		}
 	}
 
+	const auto result = BaseObjectView::itemChange(change, value);
 	if(change==ItemPositionHasChanged)
 		emit s_objectMoved();
 
-	BaseObjectView::itemChange(change, value);
-	return value;
+	return result;
 }
 
 void BaseTableView::mousePressEvent(QGraphicsSceneMouseEvent *event)
@@ -529,6 +540,16 @@ void BaseTableView::__configureObject(double width)
 	height = title->boundingRect().height() + attribs_toggler->boundingRect().height() - VertSpacing;
 	height += (body->isVisible() ? body->boundingRect().height() : 1);
 	height += (ext_attribs_body->isVisible() ? ext_attribs_body->boundingRect().height() - VertSpacing + 1 : 0);
+	const double extra = tab->getDiagramLayout().table_size.height() - height;
+	if(extra > 0)
+	{
+		auto *section = ext_attribs_body->isVisible() ? ext_attribs_body : body;
+		auto rect = section->boundingRect();
+		rect.setHeight((section->isVisible() ? rect.height() : 1) + extra);
+		section->setRect(rect);
+		section->show();
+		height += extra;
+	}
 
 	this->bounding_rect.setHeight(height);
 
@@ -615,7 +636,7 @@ std::vector<RelationshipView *> BaseTableView::getNearbyRoutes(bool include_conn
 {
 	std::vector<RelationshipView *> rel_views;
 
-	if(RelationshipView::getLineStyle() != RelationshipView::OrthogonalLines || !scene())
+	if(!scene())
 		return rel_views;
 
 	ObjectsScene *obj_scene = dynamic_cast<ObjectsScene *>(scene());
@@ -646,6 +667,8 @@ std::vector<RelationshipView *> BaseTableView::getNearbyRoutes(bool include_conn
 
 	for(auto &rel_view : obj_scene->getRelationshipViews())
 	{
+		if(RelationshipView::getLineStyle() != RelationshipView::OrthogonalLines && !rel_view->isMdmRouted())
+			continue;
 		if(!rel_view->sceneBoundingRect().intersects(region) ||
 			 (!include_connected &&
 				std::find(connected_rels.begin(), connected_rels.end(), rel_view->getUnderlyingObject()) != connected_rels.end()))
@@ -707,7 +730,7 @@ void BaseTableView::finishGeometryUpdate()
 	obj_selection->setVisible(false);
 
 	// Using a single shot time to restore the selectable flag
-	QTimer::singleShot(300, [&]{ this->setFlag(QGraphicsItem::ItemIsSelectable, true); });
+	QTimer::singleShot(300, this, [this]{ setFlag(QGraphicsItem::ItemIsSelectable, true); });
 
 	//Updating the schema box that holds the object (if visible)
 	dynamic_cast<Schema *>(this->getUnderlyingObject()->getSchema())->setModified(true);

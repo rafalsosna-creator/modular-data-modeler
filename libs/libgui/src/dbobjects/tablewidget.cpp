@@ -20,6 +20,7 @@
 */
 
 #include "tablewidget.h"
+#include "widgets/mdmcolumnform.h"
 #include "columnwidget.h"
 #include "constraintwidget.h"
 #include "rulewidget.h"
@@ -490,7 +491,12 @@ void TableWidget::handleObject()
 			object=reinterpret_cast<TableObject *>(obj_table->getRowData(obj_table->getSelectedRow()).value<void *>());
 
 		if(obj_type==ObjectType::Column)
-			openEditingForm<Column, ColumnWidget>(object);
+		{
+			auto *module = dynamic_cast<Table *>(this->object);
+			if(object || !Mdm::canAddColumn(module) ||
+					Mdm::createColumn(this, model, op_list, module) == Mdm::ColumnDialogResult::Advanced)
+				openEditingForm<Column, ColumnWidget>(object);
+		}
 		else if(obj_type==ObjectType::Constraint)
 			openEditingForm<Constraint, ConstraintWidget>(object);
 		else if(obj_type==ObjectType::Trigger)

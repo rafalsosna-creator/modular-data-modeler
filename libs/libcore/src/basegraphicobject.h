@@ -33,6 +33,9 @@ this is treated in the BaseObjectView class on libobjrenderer library
 
 #include <QObject>
 #include <QPointF>
+#include <QSizeF>
+#include <array>
+#include <vector>
 #include "baseobject.h"
 
 //! \brief Enum used to reference object color ids
@@ -42,6 +45,29 @@ enum class ColorId: unsigned {
 	BorderColor,
 };
 
+enum class DiagramSide { Automatic, Left, Top, Right, Bottom };
+
+struct DiagramAnchor
+{
+	DiagramSide side = DiagramSide::Automatic;
+	double offset = 0.5;
+
+	bool operator==(const DiagramAnchor &other) const { return side == other.side && offset == other.offset; }
+};
+
+struct DiagramLayout
+{
+	QSizeF table_size;
+	std::array<DiagramAnchor, 2> anchors;
+	std::vector<QPointF> route;
+
+	bool isEmpty() const
+	{
+		return !table_size.isValid() && route.empty() &&
+				anchors[0].side == DiagramSide::Automatic && anchors[1].side == DiagramSide::Automatic;
+	}
+};
+
 class __libcore BaseGraphicObject: public QObject, public BaseObject {
 	Q_OBJECT
 
@@ -49,6 +75,7 @@ class __libcore BaseGraphicObject: public QObject, public BaseObject {
 		/*! \brief Stores the position of the object on the model. This attribute is used only
 		 to memorize the position of the object in xml code generation */
 		QPointF position;
+		DiagramLayout diagram_layout;
 
 		/*! \brief Indicates that the object structure was modified somehow
 		 and it is needed to be updated or specially treated */
@@ -104,6 +131,8 @@ class __libcore BaseGraphicObject: public QObject, public BaseObject {
 
 		BaseGraphicObject();
 		~BaseGraphicObject() override = default;
+		const DiagramLayout &getDiagramLayout() const;
+		void setDiagramLayout(const DiagramLayout &layout);
 
 		/*! \brief Sets whether the object is protected or not (method overloading
 		 from base class BaseObject) the difference is that this method
