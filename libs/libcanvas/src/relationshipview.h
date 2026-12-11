@@ -347,7 +347,8 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		 * The start_dir/goal_dir (0=right, 1=down, 2=left, 3=up, -1=any) are the directions in which the path
 		 * leaves the start and arrives at the goal. Returns an empty path if there's none. */
 		static std::vector<QPointF> findOrthogonalPath(const QPointF &start, const QPointF &goal, int start_dir, int goal_dir,
-														 const std::vector<QRectF> &obstacles, bool prioritize_bends = false);
+														 const std::vector<QRectF> &obstacles, bool prioritize_bends = false,
+														 const std::array<std::vector<QRectF>, 2> &parallel_lanes = {});
 
 		/*! \brief Returns the route modified to go around the tables that stand in its way. The dirs and stubs
 		 * are the same used to create the route. The route is returned unchanged if it has no obstacles or
@@ -585,13 +586,16 @@ class __libcanvas RelationshipView: public BaseObjectView {
 			std::vector<QPointF> points;
 			std::array<QPointF, 2> directions;
 			bool unobstructed = false;
+			size_t conflicts = 0;
 		};
 		static MdmRoute routeMdmLink(BaseTableView *source, BaseTableView *target,
 									 const DiagramLayout &layout, const std::array<double, 2> &stubs,
 									 std::optional<QPointF> through = {}, std::array<DiagramAnchor, 2> previous = {},
-									 std::optional<std::array<QPointF, 2>> translated_ends = {});
+									 std::optional<std::array<QPointF, 2>> translated_ends = {},
+									 const BaseGraphicObject *routed_object = nullptr);
 		static std::array<DiagramAnchor, 2> anchorsAfterMdmTableChange(BaseTableView *source, BaseTableView *target,
-														const std::array<DiagramAnchor, 2> &stationary, bool membership);
+														const std::array<DiagramAnchor, 2> &stationary, bool membership,
+														const BaseGraphicObject *routed_object = nullptr);
 		static std::array<double, 2> mdmRouteClearance(bool membership);
 		static QPen mdmLinePen();
 		static double mdmCornerRadius();

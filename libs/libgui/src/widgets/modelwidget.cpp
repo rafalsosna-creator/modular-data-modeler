@@ -1471,7 +1471,8 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 			}
 			const bool membership = !dynamic_cast<BaseRelationship *>(diagram_drag_object.data());
 			auto routed = RelationshipView::routeMdmLink(diagram_route_tables[0], diagram_route_tables[1], layout,
-														RelationshipView::mdmRouteClearance(membership), through, diagram_previous_anchors, translated_ends);
+														RelationshipView::mdmRouteClearance(membership), through, diagram_previous_anchors,
+														translated_ends, diagram_drag_object.data());
 			if(routed.points.size() < 2)
 				return true;
 			layout.anchors[0] = RelationshipView::anchorAt(diagram_route_tables[0]->sceneBoundingRect(), routed.points.front());
@@ -2475,7 +2476,8 @@ void ModelWidget::updateMdmTableRouting(ObjectsScene *source)
 			continue;
 		auto *relationship = dynamic_cast<RelationshipView *>(edit.object->getOverlyingObject());
 		auto layout = edit.object->getDiagramLayout();
-		const auto anchors = RelationshipView::anchorsAfterMdmTableChange(edit.tables[0], edit.tables[1], edit.stationary, !relationship);
+		const auto anchors = RelationshipView::anchorsAfterMdmTableChange(edit.tables[0], edit.tables[1], edit.stationary,
+																		  !relationship, edit.object.data());
 		if(anchors == layout.anchors)
 			continue;
 		layout.anchors = anchors;

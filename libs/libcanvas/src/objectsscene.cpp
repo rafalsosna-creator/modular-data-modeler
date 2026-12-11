@@ -1117,7 +1117,7 @@ void ObjectsScene::updateModuleMemberships()
 
 		const double size = 8 * BaseObjectView::getScreenDpiFactor();
 		auto route = RelationshipView::routeMdmLink(parent_view, child_view, child_table->getDiagramLayout(),
-														 RelationshipView::mdmRouteClearance(true));
+														 RelationshipView::mdmRouteClearance(true), {}, {}, {}, child_table);
 		if(route.points.size() < 2)
 			continue;
 		const auto center = route.points.back() + route.directions[1] * (size / 2);

@@ -128,6 +128,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void connectsAndRewiresExistingMdmModules();
 		void drawsMembershipEndpointDuringTableDrag();
 		void mdmRoutingMovesAcrossTableSidesWithFewestBends();
+		void mdmRoutingUsesFreeLanesAndAvoidsTables();
 		void creatingModuleByDraggingMdmRelationship_data();
 		void creatingModuleByDraggingMdmRelationship();
 		void switchingSceneMidRelationshipLineToolCancelsIt();
@@ -5839,6 +5840,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	widget.getOperationList()->redoOperation();
 	QVERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QCOMPARE(viewport->mapFromScene(*relationship_view->getMdmOptionalityPoint()), optionality_hit);
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, optionality_hit);
 	QTRY_VERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 
@@ -6440,6 +6442,102 @@ void ModelWidgetTest::mdmRoutingMovesAcrossTableSidesWithFewestBends()
 	DiagramLayout after_changing_edge;
 	after_changing_edge.anchors = changed_edge;
 	QCOMPARE(RelationshipView::routeMdmLink(left, right, after_changing_edge, stubs).points.size(), size_t(2));
+}
+
+void ModelWidgetTest::mdmRoutingUsesFreeLanesAndAvoidsTables()
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	const bool grid_alignment = ObjectsScene::isAlignObjectsToGrid();
+	const auto restore_grid = qScopeGuard([&]() { ObjectsScene::setAlignObjectsToGrid(grid_alignment); });
+	ObjectsScene::setAlignObjectsToGrid(false);
+	const auto add_module = [&](const QString &name, const QString &key_name, const QPointF &position, const QSizeF &size) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model->getObject("public", ObjectType::Schema));
+		table->setPosition(position);
+		DiagramLayout layout;
+		layout.table_size = size;
+		table->setDiagramLayout(layout);
+		auto *column = new Column;
+		column->setName(key_name);
+		column->setType(PgSqlType("integer"));
+		table->addColumn(column);
+		auto *key = new Constraint;
+		key->setName("pk_" + key_name);
+		key->setConstraintType(ConstraintType::PrimaryKey);
+		key->addColumn(column, Constraint::SourceCols);
+		table->addConstraint(key);
+		model->addTable(table);
+		return table;
+	};
+	auto *source = add_module("order", "ord_", {0, 0}, {180, 400});
+	auto *target = add_module("customer", "cus_", {650, 0}, {180, 400});
+	auto *blocker = add_module("product", "prd_", {300, 150}, {160, 100});
+	auto *source_view = static_cast<TableView *>(source->getOverlyingObject());
+	auto *target_view = static_cast<TableView *>(target->getOverlyingObject());
+	const auto obstacle = static_cast<TableView *>(blocker->getOverlyingObject())->sceneBoundingRect();
+	const auto add_link = [&](const QString &role) -> RelationshipView * {
+		auto *column = new Column;
+		column->setName("cus_" + role);
+		column->setType(PgSqlType("integer"));
+		source->addColumn(column);
+		auto *fk = new Constraint;
+		fk->setName("ord_cus_" + role);
+		fk->setConstraintType(ConstraintType::ForeignKey);
+		fk->setReferencedTable(target);
+		fk->addColumn(column, Constraint::SourceCols);
+		fk->addColumn(target->getPrimaryKey()->getColumn(0, Constraint::SourceCols), Constraint::ReferencedCols);
+		source->addConstraint(fk);
+		model->updateTableFKRelationships(source);
+		auto *relation = model->getRelationship(source, target, fk);
+		return relation ? dynamic_cast<RelationshipView *>(relation->getOverlyingObject()) : nullptr;
+	};
+
+	std::vector<RelationshipView *> views;
+	std::vector<std::vector<QPointF>> original_routes;
+	for(const auto &role : {QStringLiteral("billing"), QStringLiteral("shipping"), QStringLiteral("alternate")})
+	{
+		auto *view = add_link(role);
+		QVERIFY(view && view->isMdmRouted());
+		views.push_back(view);
+		const auto route = view->getDiagramRoute();
+		QCOMPARE(route.size(), size_t(2));
+		QVERIFY(route.front().y() < obstacle.top() || route.front().y() > obstacle.bottom());
+		for(const auto &other : original_routes)
+		{
+			QVERIFY(QLineF(route.front(), other.front()).length() >= 15);
+			QVERIFY(QLineF(route.back(), other.back()).length() >= 15);
+		}
+		original_routes.push_back(route);
+	}
+	for(size_t i = 0; i < views.size(); ++i)
+		QCOMPARE(views[i]->getDiagramRoute(), original_routes[i]);
+
+	source_view->setLayoutPosition({650, -600});
+	for(auto *view : views)
+		view->invalidateRoute();
+	for(size_t i = 0; i < views.size(); ++i)
+	{
+		const auto route = views[i]->getDiagramRoute();
+		QCOMPARE(route.size(), size_t(2));
+		QCOMPARE(route.front().x(), route.back().x());
+		QCOMPARE(route.front().y(), source_view->sceneBoundingRect().bottom());
+		QCOMPARE(route.back().y(), target_view->sceneBoundingRect().top());
+		for(size_t j = 0; j < i; ++j)
+			QVERIFY(QLineF(route.front(), views[j]->getDiagramRoute().front()).length() >= 15);
+	}
+
+	const auto occupied = views.front()->getDiagramRoute();
+	const auto routed = RelationshipView::routeMdmLink(source_view, target_view, {}, RelationshipView::mdmRouteClearance(false),
+													  (occupied.front() + occupied.back()) / 2, {},
+													  std::array<QPointF, 2>{occupied.front(), occupied.back()},
+													  views.back()->getUnderlyingObject());
+	QVERIFY(routed.unobstructed);
+	QCOMPARE(routed.conflicts, size_t(0));
+	QVERIFY(routed.points.front() != occupied.front());
+	QVERIFY(routed.points.back() != occupied.back());
 }
 
 void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()

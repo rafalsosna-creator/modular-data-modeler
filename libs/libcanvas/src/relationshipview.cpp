@@ -1178,7 +1178,7 @@ RelationshipView::LineGeometry RelationshipView::computeLineGeometry()
 	if(mdm_route_active)
 	{
 		const auto stubs = mdmRouteClearance(false);
-		const auto route = routeMdmLink(tables[0], tables[1], base_rel->getDiagramLayout(), stubs);
+		const auto route = routeMdmLink(tables[0], tables[1], base_rel->getDiagramLayout(), stubs, {}, {}, {}, base_rel);
 		geom.points = route.points;
 		for(auto &point : geom.points)
 			point = mapFromScene(point);
@@ -2635,7 +2635,8 @@ std::vector<QRectF> RelationshipView::getEndZones(const QRectF &region)
 }
 
 std::vector<QPointF> RelationshipView::findOrthogonalPath(const QPointF &start, const QPointF &goal, int start_dir, int goal_dir,
-															const std::vector<QRectF> &obstacles, bool prioritize_bends)
+															const std::vector<QRectF> &obstacles, bool prioritize_bends,
+															const std::array<std::vector<QRectF>, 2> &parallel_lanes)
 {
 	/* Search of the best path on the grid formed by the coordinates of the obstacles' borders (Hanan grid).
 	 * The cost of a path is its length plus a penalty for each bend. The state of the search is the grid
@@ -2674,13 +2675,17 @@ std::vector<QPointF> RelationshipView::findOrthogonalPath(const QPointF &start, 
 	std::priority_queue<QueueItem> queue;
 	std::vector<QPointF> path;
 
-	for(auto &rect : obstacles)
-	{
+	const auto add_coordinates = [&](const QRectF &rect) {
 		xs.push_back(rect.left());
 		xs.push_back(rect.right());
 		ys.push_back(rect.top());
 		ys.push_back(rect.bottom());
-	}
+	};
+	for(const auto &rect : obstacles)
+		add_coordinates(rect);
+	for(const auto &lanes : parallel_lanes)
+		for(const auto &rect : lanes)
+			add_coordinates(rect);
 
 	unique_coords(xs);
 	unique_coords(ys);
@@ -2711,25 +2716,31 @@ std::vector<QPointF> RelationshipView::findOrthogonalPath(const QPointF &start, 
 		return static_cast<int>(std::lower_bound(coords.begin(), coords.end(), value) - coords.begin());
 	};
 
-	for(auto &rect : obstacles)
-	{
+	const auto block_edges = [&](const QRectF &rect, bool horizontal, bool vertical) {
 		/* Nodes strictly inside the obstacle on each axis (inner_x/inner_y) and the nodes where an edge
 		 * that starts on them still reaches the inside of the obstacle (the previous node is included) */
 		int inner_x_ini = first_above(xs, rect.left() + Epsilon), inner_x_end = first_not_below(xs, rect.right() - Epsilon) - 1,
 				inner_y_ini = first_above(ys, rect.top() + Epsilon), inner_y_end = first_not_below(ys, rect.bottom() - Epsilon) - 1;
 
-		for(int iy = inner_y_ini; iy <= inner_y_end; iy++)
+		for(int iy = inner_y_ini; horizontal && iy <= inner_y_end; iy++)
 		{
 			for(int ix = std::max(inner_x_ini - 1, 0); ix <= std::min(inner_x_end, nx - 2); ix++)
 				h_blocked[iy * (nx - 1) + ix] = 1;
 		}
 
-		for(int ix = inner_x_ini; ix <= inner_x_end; ix++)
+		for(int ix = inner_x_ini; vertical && ix <= inner_x_end; ix++)
 		{
 			for(int iy = std::max(inner_y_ini - 1, 0); iy <= std::min(inner_y_end, ny - 2); iy++)
 				v_blocked[iy * nx + ix] = 1;
 		}
-	}
+	};
+	for(const auto &rect : obstacles)
+		block_edges(rect, true, true);
+	// Parallel segments need separate lanes. Perpendicular crossings remain available.
+	for(const auto &rect : parallel_lanes[0])
+		block_edges(rect, true, false);
+	for(const auto &rect : parallel_lanes[1])
+		block_edges(rect, false, true);
 
 	dist.assign(nx * ny * 4, std::numeric_limits<double>::infinity());
 	parent.assign(nx * ny * 4, -1);
@@ -2930,7 +2941,8 @@ std::array<double, 2> RelationshipView::mdmRouteClearance(bool membership)
 RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source, BaseTableView *target,
 														 const DiagramLayout &layout, const std::array<double, 2> &stubs,
 														 std::optional<QPointF> through, std::array<DiagramAnchor, 2> previous,
-														 std::optional<std::array<QPointF, 2>> translated_ends)
+														 std::optional<std::array<QPointF, 2>> translated_ends,
+														 const BaseGraphicObject *routed_object)
 {
 	const std::array<QRectF, 2> boxes {source->sceneBoundingRect(), target->sceneBoundingRect()};
 	const bool self = source == target;
@@ -2949,20 +2961,47 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 	}
 
 	std::vector<QRectF> obstacles {boxes[0], boxes[1]};
+	std::array<std::vector<QRectF>, 2> lanes;
 	if(auto *scene = dynamic_cast<ObjectsScene *>(source->scene()); scene && !scene->isMovingObjects())
 	{
 		const auto region = boxes[0].united(boxes[1]).adjusted(-600, -600, 600, 600);
-		for(auto *table : scene->getTableViews())
-			if(table != source && table != target && table->isVisible())
+		const double spacing = 16 * getScreenDpiFactor() * std::max(1.0, getFontFactor());
+		const auto reserve_route = [&](const std::vector<QPointF> &points) {
+			for(size_t i = 1; i < points.size(); ++i)
 			{
-				const auto box = table->sceneBoundingRect().adjusted(-8, -8, 8, 8);
-				if(box.intersects(region))
-					obstacles.push_back(box);
+				const auto a = points[i - 1], b = points[i];
+				const auto segment = QRectF(a, b).normalized();
+				const bool horizontal = segment.height() < 0.01;
+				if((horizontal ? segment.width() : segment.height()) < 0.01 ||
+						(!horizontal && segment.width() >= 0.01))
+					continue;
+				const auto lane = horizontal ? segment.adjusted(0, -spacing, 0, spacing) :
+											   segment.adjusted(-spacing, 0, spacing, 0);
+				if(region.intersects(lane))
+					lanes[horizontal ? 0 : 1].push_back(lane);
 			}
+		};
+		for(auto *table : scene->getTableViews())
+		{
+			if(!table->isVisible())
+				continue;
+			const auto box = table->sceneBoundingRect().adjusted(-8, -8, 8, 8);
+			if(table != source && table != target && box.intersects(region))
+				obstacles.push_back(box);
+			if(table->getUnderlyingObject() != routed_object)
+				reserve_route(scene->moduleMembershipRoute(table));
+		}
+		for(auto *view : scene->getRelationshipViews())
+			if(view->getUnderlyingObject() != routed_object && view->isVisible() && view->isMdmRouted() &&
+					view->sceneBoundingRect().intersects(region))
+				reserve_route(view->getDiagramRoute());
 	}
 
-	using Score = std::tuple<bool, size_t, unsigned, double, double, double, double>;
-	const Score worst {true, std::numeric_limits<size_t>::max(), 0, 0, 0, 0, 0};
+	const auto overlaps = [&](const QPointF &a, const QPointF &b) {
+		return isSegmentBlocked(a, b, lanes[std::abs(a.y() - b.y()) < 0.01 ? 0 : 1]);
+	};
+	using Score = std::tuple<size_t, bool, size_t, unsigned, double, double, double, double>;
+	const Score worst {std::numeric_limits<size_t>::max(), true, 0, 0, 0, 0, 0, 0};
 	Score best_score = worst, fallback_score = worst;
 	MdmRoute best, fallback;
 	struct Detour
@@ -2974,11 +3013,13 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 	std::vector<Detour> detours;
 	const auto score = [&](const std::vector<QPointF> &points, const Detour &candidate) {
 		double length = 0;
+		size_t conflicts = 0;
 		double distance_from_pointer = through ? std::numeric_limits<double>::infinity() : 0;
 		for(size_t i = 1; i < points.size(); ++i)
 		{
 			const auto delta = points[i] - points[i - 1];
 			length += std::abs(delta.x()) + std::abs(delta.y());
+			conflicts += overlaps(points[i - 1], points[i]);
 			if(through)
 			{
 				const auto box = QRectF(points[i - 1], points[i]).normalized();
@@ -2989,7 +3030,7 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 		}
 		const auto end_distance = translated_ends ?
 				QLineF((*translated_ends)[0], points.front()).length() + QLineF((*translated_ends)[1], points.back()).length() : 0;
-		return Score(distance_from_pointer > 0.01, points.size(), candidate.changed_sides,
+		return Score(conflicts, distance_from_pointer > 0.01, points.size(), candidate.changed_sides,
 					 distance_from_pointer, end_distance, length, candidate.center_cost);
 	};
 	const auto consider = [&](std::vector<QPointF> points, const Detour &candidate) {
@@ -3005,14 +3046,55 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 		const auto rating = score(points, candidate);
 		if(rating < best_score && !isRouteBlocked(points, obstacles))
 		{
-			best = {points, candidate.directions, true};
+			best = {points, candidate.directions, true, std::get<0>(rating)};
 			best_score = rating;
 		}
 		if(rating < fallback_score)
 		{
-			fallback = {std::move(points), candidate.directions};
+			fallback = {std::move(points), candidate.directions, false, std::get<0>(rating)};
 			fallback_score = rating;
 		}
+	};
+	// Candidate anchors at lane and table boundaries can keep a route straight as the
+	// center of an edge fills up. Only the nearest distinct usable positions are tried.
+	const auto alternate_ports = [&](unsigned i, DiagramAnchor preferred) {
+		std::vector<DiagramAnchor> ports;
+		if(layout.anchors[i].side != DiagramSide::Automatic)
+			return ports;
+		const bool vertical = vertical_edge(preferred.side);
+		const auto [end, direction] = anchorGeometry(boxes[i], preferred);
+		const double origin = vertical ? end.y() : end.x();
+		std::vector<double> coordinates;
+		const auto add_limits = [&](const QRectF &rect) {
+			double low = vertical ? rect.top() : rect.left(), high = vertical ? rect.bottom() : rect.right();
+			if(ObjectsScene::isAlignObjectsToGrid())
+			{
+				const double grid = ObjectsScene::getGridSize();
+				low = std::floor(low / grid) * grid;
+				high = std::ceil(high / grid) * grid;
+			}
+			coordinates.insert(coordinates.end(), {low, high});
+		};
+		for(const auto &lane : lanes[vertical ? 0 : 1])
+			add_limits(lane);
+		for(size_t j = 2; j < obstacles.size(); ++j)
+			add_limits(obstacles[j]);
+		std::stable_sort(coordinates.begin(), coordinates.end(), [origin](double a, double b) {
+			return std::abs(a - origin) < std::abs(b - origin);
+		});
+		for(double coordinate : coordinates)
+		{
+			const auto port = anchorOnSide(boxes[i], preferred.side, vertical ? QPointF(end.x(), coordinate) : QPointF(coordinate, end.y()),
+										   ObjectsScene::isAlignObjectsToGrid());
+			const auto candidate = anchorGeometry(boxes[i], port).first;
+			if(!(port == preferred) && std::find(ports.begin(), ports.end(), port) == ports.end() &&
+					!overlaps(candidate, candidate + direction * stubs[i]) &&
+					!isSegmentBlocked(candidate, candidate + direction * stubs[i], obstacles))
+				ports.push_back(port);
+			if(ports.size() == 4)
+				break;
+		}
+		return ports;
 	};
 	const auto target_anchors = anchors(1);
 	for(const auto &from : anchors(0))
@@ -3021,13 +3103,17 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 			if(self && from.side == to.side && (layout.anchors[0].side == DiagramSide::Automatic ||
 												layout.anchors[1].side == DiagramSide::Automatic))
 				continue;
-			const auto route_ports = [&](std::array<DiagramAnchor, 2> ports) {
+			const auto first_detour = detours.size();
+			const auto route_ports = [&](const std::array<DiagramAnchor, 2> &ports) {
 				const auto [p0, d0] = anchorGeometry(boxes[0], ports[0]);
 				const auto [p1, d1] = anchorGeometry(boxes[1], ports[1]);
+				const std::array<QPointF, 2> ends {p0, p1};
+				if(std::any_of(detours.begin() + first_detour, detours.end(), [&](const Detour &detour) { return detour.ends == ends; }))
+					return;
 				const auto a = p0 + d0 * stubs[0], b = p1 + d1 * stubs[1];
 				const unsigned changed_sides = (previous[0].side != DiagramSide::Automatic && ports[0].side != previous[0].side) +
 											  (previous[1].side != DiagramSide::Automatic && ports[1].side != previous[1].side);
-				const Detour candidate {{p0, p1}, {a, b}, {d0, d1},
+				const Detour candidate {ends, {a, b}, {d0, d1},
 										std::abs(ports[0].offset - 0.5) + std::abs(ports[1].offset - 0.5), changed_sides};
 				if(std::abs(p0.x() - p1.x()) < 0.001 || std::abs(p0.y() - p1.y()) < 0.001)
 					consider({p0, p1}, candidate);
@@ -3057,9 +3143,8 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 					if(layout.anchors[i].side == DiagramSide::Automatic)
 						ports[i] = anchorOnSide(boxes[i], ports[i].side, (*translated_ends)[i], ObjectsScene::isAlignObjectsToGrid());
 				route_ports(ports);
-				continue;
 			}
-			if(vertical_edge(from.side) == vertical_edge(to.side))
+			else if(vertical_edge(from.side) == vertical_edge(to.side))
 			{
 				const bool vertical = vertical_edge(from.side);
 				const double start[] = {vertical ? boxes[0].top() : boxes[0].left(), vertical ? boxes[1].top() : boxes[1].left()};
@@ -3106,21 +3191,45 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 				if(through)
 					aim_ports(true);
 			}
+
+			// Try pairs of free anchors as well as shifts that leave the other end in place.
+			auto starts = alternate_ports(0, ports[0]);
+			auto ends = alternate_ports(1, ports[1]);
+			starts.insert(starts.begin(), ports[0]);
+			ends.insert(ends.begin(), ports[1]);
+			for(const auto &start : starts)
+				for(const auto &end : ends)
+					route_ports({start, end});
+
+			// Bound the more expensive obstacle-graph searches for each pair of edges.
+			std::stable_sort(detours.begin() + first_detour, detours.end(), [&](const Detour &a, const Detour &b) {
+				const auto priority = [&](const Detour &d) {
+					return std::pair{overlaps(d.ends[0], d.leads[0]) + overlaps(d.ends[1], d.leads[1]), d.center_cost};
+				};
+				return priority(a) < priority(b);
+			});
+			detours.resize(std::min(detours.size(), first_detour + 4));
 		}
 
-	if((best.points.empty() || best.points.size() > 4) && obstacles.size() <= 80)
+	if((best.points.empty() || best.conflicts || best.points.size() > 4) && obstacles.size() <= 80)
 	{
 		const auto direction_index = [](const QPointF &dir) { return dir.x() > 0 ? 0 : dir.y() > 0 ? 1 : dir.x() < 0 ? 2 : 3; };
-		for(const auto &candidate : detours)
-		{
-			auto points = findOrthogonalPath(candidate.leads[0], candidate.leads[1],
-											 direction_index(candidate.directions[0]), (direction_index(candidate.directions[1]) + 2) % 4, obstacles, true);
-			if(points.empty())
-				continue;
-			points.insert(points.begin(), candidate.ends[0]);
-			points.push_back(candidate.ends[1]);
-			consider(std::move(points), candidate);
-		}
+		const auto search = [&](const std::array<std::vector<QRectF>, 2> &reserved) {
+			for(const auto &candidate : detours)
+			{
+				auto points = findOrthogonalPath(candidate.leads[0], candidate.leads[1], direction_index(candidate.directions[0]),
+											(direction_index(candidate.directions[1]) + 2) % 4, obstacles, true, reserved);
+				if(points.empty())
+					continue;
+				points.insert(points.begin(), candidate.ends[0]);
+				points.push_back(candidate.ends[1]);
+				consider(std::move(points), candidate);
+			}
+		};
+		if(lanes[0].size() + lanes[1].size() <= 80)
+			search(lanes);
+		if(best.points.empty() && (!lanes[0].empty() || !lanes[1].empty()))
+			search({});
 	}
 	if(!best.points.empty())
 		return best;
@@ -3132,18 +3241,20 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 }
 
 std::array<DiagramAnchor, 2> RelationshipView::anchorsAfterMdmTableChange(BaseTableView *source, BaseTableView *target,
-																		  const std::array<DiagramAnchor, 2> &stationary, bool membership)
+																		  const std::array<DiagramAnchor, 2> &stationary, bool membership,
+																		  const BaseGraphicObject *routed_object)
 {
 	DiagramLayout fixed;
 	fixed.anchors = stationary;
 	const auto stubs = mdmRouteClearance(membership);
-	const auto retained = routeMdmLink(source, target, fixed, stubs);
-	if(retained.unobstructed && retained.points.size() == 2)
+	const auto retained = routeMdmLink(source, target, fixed, stubs, {}, {}, {}, routed_object);
+	if(retained.unobstructed && !retained.conflicts && retained.points.size() == 2)
 		return stationary;
 
 	// Prefer the existing sides among routes with the same number of bends.
-	const auto mobile = routeMdmLink(source, target, {}, stubs, {}, stationary);
-	if(!mobile.unobstructed || (retained.unobstructed && retained.points.size() <= mobile.points.size()))
+	const auto mobile = routeMdmLink(source, target, {}, stubs, {}, stationary, {}, routed_object);
+	if(!mobile.unobstructed || (retained.unobstructed &&
+			std::pair{retained.conflicts, retained.points.size()} <= std::pair{mobile.conflicts, mobile.points.size()}))
 		return stationary;
 
 	auto anchors = stationary;
