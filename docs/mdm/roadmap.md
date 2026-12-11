@@ -12,19 +12,20 @@
 - cus_ -> cus_ (reference), cus__ (ownership).
 - usr_ with role created/changed -> usr_created / usr_changed.
 - per_ with ownership and role responsible -> per__responsible.
-- Ownership defaults to mandatory and always cascades on delete, including optional and outside-path ownership.
-- Descriptive FK points from described artifact to its direct dictionary/enum namespace child. The outline triangle at the artifact is sufficient, for both mandatory and optional FK; no square or path-exception stroke is rendered. A non-ownership FK to an external dictionary/enum is Reference. Ownership never adds a redundant square.
+- Ownership and Descriptive default to mandatory. Reference defaults to optional. Ownership always cascades on delete, including optional and outside-path Ownership.
+- Descriptive FK points from the described artifact to a dictionary or enum. Its outline triangle stays at the artifact. The detached variant adds a stroke. An unmarked ordinary FK to an external dictionary or enum is Reference.
 - Direct path equality is checked, not prefix matching. Non-root modules have one structural parent; cycles and conflicting parents are reported.
-- Outside-path Ownership retains physical semantics but does not define the namespace; Reference and Descriptive have no path marker. Descriptive is always structural.
+- Outside-path Ownership and Descriptive each have a menu and toolbar icon. They retain their FK semantics without defining the namespace. If a new structural parent displaces either kind, its old relationship gets the outside-path stroke.
 - Membership edges terminate in an open square at the direct child boundary on any side, generate no FK or SQL, and have no optionality or path-exception markers; namespace-only modules contain only their PK.
 - Graphical reference to cus_attribute_m resolves to customer.cus_ when customer is its nearest non-_m ancestor; nested namespace-only chains also resolve; missing ancestor is rejected.
 - After selecting Module membership, Ownership or Descriptive, dragging from an existing module to empty canvas opens a new module form at the drop point. The path is precomputed from the starting module's full mnemonic for an in-path structural relationship. With Ownership the new module holds the FK. With Descriptive the starting artifact holds the FK to the new dictionary or enum. Membership adds no FK.
 - A Reference drag leaves namespace selection independent. Confirming a valid drag creates both objects in one undoable edit. Canceling or failing validation leaves the model untouched.
 - Hiding key columns changes presentation only; FK endpoint routing still works.
-- No role means no label; all eight physical relationship variants plus open-square membership are distinguishable without color. Triangular glyph bases touch the rendered FK-containing entity boundary in every orientation.
+- Hide the label when the role is empty. All ten physical relationship variants and open-square membership are distinguishable without color. Triangular glyph bases touch the rendered FK-containing entity boundary in every orientation.
 - Standard pgModeler can read the physical model; test whether graphical indirection and membership routes can be retained without changing its file format.
 - Existing positions and manually edited routes survive save/reopen and relevant model updates; document unavoidable limitations.
-- Moving a structural parent propagates path changes to descendants and identifies dependent physical renames for review.
+- Moving a structural parent propagates path changes to descendants, their language extensions and dependent keys.
+- Table type selects a standard PK type and column template. The register template contains creation audit, with last-change audit initially disabled. Translation checkboxes start clear and preserve selected fields' SQL types and nullability.
 
 ## Open decisions and risks
-Confirm ordinary reference/descriptive defaults, exact technical-column filtering rules, default business table suffix, PK types and enum/dictionary templates, and any constraints on composite keys. Validate detailed behavior of descriptive relationships through namespace indirection and multiple parallel structural candidates. Determine compatible persistence of explicitly approved path exceptions and graphical endpoint overrides when inference is insufficient. Verify exact glyph dimensions and routing behavior against the notation specification; orientation and symbol order are agreed. Validate source and compilation before estimating implementation effort. No plugin requirement: prefer focused direct modifications.
+Confirm exact technical-column filtering rules, the default business table suffix, enum and dictionary templates, and any constraints on composite keys. Validate detailed behavior of descriptive relationships through namespace indirection and multiple parallel structural candidates. Determine compatible persistence of explicitly approved path exceptions and graphical endpoint overrides when inference is insufficient. Verify exact glyph dimensions and routing behavior against the notation specification. Orientation and symbol order are agreed. Validate source and compilation before estimating implementation effort. Prefer focused direct modifications.

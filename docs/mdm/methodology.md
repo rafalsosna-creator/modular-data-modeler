@@ -16,6 +16,7 @@ A table name consists of the path, separator underscore (when applicable), modul
 | _e | Enum |
 | _d | Dictionary |
 | _r | Registry/log |
+| _l | Language extension within the translated module |
 | none | Proposed convention for ordinary business entities; confirm before enforcement |
 
 The legacy _s designation for static namespace modules is intended to be replaced by _m. Do not silently rename existing database objects.
@@ -25,25 +26,35 @@ The legacy _s designation for static namespace modules is intended to be replace
 | Kind | Meaning | FK placement | Structural by default |
 | --- | --- | --- | --- |
 | Ownership | A dependent artifact belongs to its owner | Owned module references owner | Yes |
-| Descriptive | Direct namespace child dictionary/enum describes a property, classification or status of its parent artifact | Described artifact references dictionary/enum | Always |
+| Descriptive | Dictionary/enum describes a property, classification or status of an artifact | Described artifact references dictionary/enum | Yes, unless explicitly detached |
 | Reference | Association between otherwise independent modules | Referencing module references target | No |
 | Module membership | Direct namespace membership; not a physical database relationship | No FK | Always |
 
-A reference or descriptive FK derives its name from the referenced PK, with an optional role suffix. Ownership adds one additional underscore before the role. Examples: cus_, cus__, usr_created, usr_changed, per__responsible. Ownership defaults to mandatory, may be optional, and always uses ON DELETE CASCADE. Mandatory maps to NOT NULL for every physical relationship. Defaults for ordinary references and descriptive relationships remain to be confirmed. Do not conflate ownership with identifying relationships or infer it solely from CASCADE.
+A reference or descriptive FK derives its name from the referenced PK, with an optional role suffix. Ownership adds one additional underscore before the role. Examples: cus_, cus__, usr_created, usr_changed, per__responsible. The **Mandatory** checkbox is selected by default for Ownership and Descriptive. Reference starts optional. The checkbox controls FK column nullability, and Ownership always uses ON DELETE CASCADE. Editing an existing relationship shows the current nullability. Do not conflate ownership with identifying relationships or infer it solely from CASCADE.
 
-Classify ownership from the FK naming convention (additional underscore immediately after the referenced mnemonic separator), descriptive from a non-ownership FK targeting a dictionary or enum whose path equals the referencing artifact's full mnemonic, and reference otherwise (including references to dictionaries/enums outside that immediate path). Ownership takes precedence. Do not treat arbitrary double underscores elsewhere as ownership.
+Classify ownership from the additional underscore immediately after the referenced mnemonic separator. For an ordinary FK to a dictionary or enum, infer structural Descriptive from immediate path equality. **Descriptive outside path** records the user's explicit choice in the existing FK column alias as `@d:`. Other ordinary FKs to external dictionaries and enums are Reference. Ownership takes precedence over both descriptive forms.
+
+### Generated constraint names
+
+Use the StandardApp convention in `platform/docs/data-model/NAMING_CONVENTIONS.md` for PK and FK constraints created by the module form. The PK constraint and its PostgreSQL supporting index share the PK column name `<fullMnemonic>_`.
+
+For an FK constraint, compare the full mnemonic of the physical FK-containing module with the complete FK column name. Round their common prefix down to whole three-character mnemonics. With a shared mnemonic, concatenate the source module's full mnemonic, the number of source mnemonics outside the common prefix (including zero), and the rest of the FK column name. With no shared mnemonic, use `<sourceFullMnemonic>_<fkColumn>`. Preserve role case and reject overlength names instead of truncating them. For example, `cus` and `cusval_status` produce `cus0val_status`, while `cus` and `usr_created` produce `cus_usr_created`. Apply this convention when creating constraints. Existing models keep their stored names.
+
+Each new FK created by the MDM forms gets a dedicated single-column B-tree index with exactly the constraint's computed name. The language extension inserts `_l` after the source mnemonic in both names. PostgreSQL supplies the supporting indexes for PK and UNIQUE constraints.
 
 ## Structural relationships and path
 The structural hierarchy is a directed forest embedded in the model's relationship graph. Ownership and Descriptive are carriers of structure; Reference is purely associative. A direct module membership edge also carries structure, without a physical FK.
 
 - Ownership: the owned module is normally a direct namespace child of its owner.
-- Descriptive: the dictionary or enum is always a direct namespace child of the described artifact. This structural direction is the reverse of the physical FK direction. An outline triangle at the FK-containing artifact boundary alone identifies the relationship and its structural direction. No square or path-exception stroke is used. A relationship to a dictionary or enum outside this immediate path is Reference. Within-path Ownership likewise needs no additional square.
+- Descriptive: the dictionary or enum normally belongs directly under the described artifact. The structural direction is the reverse of the physical FK direction. The outline triangle lies against the FK-containing artifact, and a transverse stroke identifies an explicitly detached Descriptive link.
 - Module membership: a direct namespace child belongs to a parent module; use a line with an open square at the direct child boundary for explicit namespace grouping involving namespace-only modules.
 - Reference: no namespace restriction and no path exception marker.
 
-For a structural parent P and child C, C.path must equal P.fullMnemonic, not merely start with it. An ownership relationship outside this immediate path remains Ownership but is nonstructural; it is marked by a transverse stroke (Outside path / path exception). Descriptive has no outside-path variant: non-ownership links to dictionaries/enums outside the immediate path are Reference. An ownership FK outside the path still cascades on delete. Mandatory is independent of path membership.
+For a structural parent P and child C, C.path must equal P.fullMnemonic. The outside-path variants of Ownership and Descriptive keep their FK semantics and leave the child outside the parent's hierarchy. Both use a transverse stroke. An Ownership FK outside the path still cascades on delete. Mandatory is independent of path membership.
 
 A non-root module has exactly one structural parent; roots have none. Structural cycles are forbidden. Multiple semantic relationships, including multiple owners or consumers of a dictionary, are allowed, but must not introduce competing structural parents. Parallel relationships do not create additional namespace parents merely because they share endpoints. Validate ambiguity rather than inventing a parent. Moving a module to a different structural parent changes its path and the paths of its descendants, with corresponding naming changes; review physical renames and dependencies.
+
+The diagram properties include a **Default root module** with a name and a mnemonic. When set, existing and new data-bearing modules with no parent use its path. An ordinary top-level `_m` and its descendants keep their hierarchy. If modules use several PostgreSQL schemas, the application creates a hidden namespace table with the same name and mnemonic in each relevant schema. Membership in this root adds no foreign key. Changing the settings updates affected module names, paths and keys. Clearing both fields removes the hidden roots and moves their direct children to the top level. These changes can be undone.
 
 The intended authoring workflow derives the namespace from structural relationships and membership, while an existing model can be inspected in reverse by reading its names and PKs. An Ownership path exception is a deliberate design choice during authoring; a renderer can derive the marker from actual path mismatch. Do not silently accept accidental path mismatches as intentional exceptions in validation. Determine how to retain explicit exception intent without compromising DBM compatibility.
 
@@ -57,13 +68,13 @@ For example, customer (cus) contains cus_attribute_m (cusatr). An owned value mo
 Graphical endpoint choice is not always recoverable uniquely from the physical FK alone. Investigate deterministic inference from path where sufficient, and compatible persistence of graphical endpoint selection and routing where necessary. Never add fake database relationships to carry layout metadata. Retain the ability of standard pgModeler to open and correctly interpret the physical model; document any presentation differences.
 
 ## Authoring
-Create modules using name, mnemonic, parent/path and purpose, with generated table and PK names. Choose the relationship kind before connecting endpoints. For physical relationships, capture whether the FK is mandatory and an optional role. Ownership also supports an explicit outside-path choice. Descriptive always establishes immediate namespace parentage. Use Reference for an external dictionary or enum. Membership has no FK options. Derive technical names and constraints automatically. Retain advanced native editors. Ownership defaults to mandatory and its delete action is always CASCADE.
+Create modules using name, mnemonic, parent/path and purpose, with generated table and PK names. Choose the relationship kind before connecting endpoints. For physical relationships, capture whether the FK is mandatory and an optional role. Ownership and Descriptive offer explicit outside-path variants. Use Reference for other external associations. Membership has no FK options. Derive technical names and constraints automatically. Retain advanced native editors. Ownership defaults to mandatory and its delete action is always CASCADE.
 
 ### Create a module by dragging a relationship
 
 Choose the relationship kind directly from the diagram toolbar icons and drag from an existing module to an empty point on the diagram. On release, open the new module form with the relationship kind and starting module already selected. Show the proposed table and PK names as the user enters the module name, local mnemonic and purpose. Place the new module at the drop point when the user confirms.
 
-For Module membership, Descriptive and within-path Ownership, the starting module is the structural parent. Set the new module's path to the parent's full mnemonic. For example, dragging from `cus_attribute_m` with full mnemonic `cusatr` gives the new module the path `cusatr`. Reference and an explicit outside-path Ownership allow the user to select the new module's namespace independently.
+For Module membership and the structural variants of Descriptive and Ownership, the starting module is the structural parent. Set the new module's path to the parent's full mnemonic. For example, dragging from `cus_attribute_m` with full mnemonic `cusatr` gives the new module the path `cusatr`. Reference, **Ownership outside path** and **Descriptive outside path** allow the user to select the new module's namespace independently. Both outside-path variants have their own icons with a stroke in the relationship menu and toolbar.
 
 | Kind | FK for this gesture |
 | --- | --- |
@@ -74,14 +85,51 @@ For Module membership, Descriptive and within-path Ownership, the starting modul
 
 Confirmation creates both the new module and the relationship as one undoable edit. Canceling the form discards the preview. When either part fails validation, keep the form available for correction and leave the model as it was before the drag.
 
+### Connect or reconnect existing modules
+
+Choose the relationship kind and release the drag over an existing module to connect the two modules. To change either end of an existing MDM relationship, hold **Alt** and drag the end to another module. For an FK, confirm its optionality and role. The editor derives Module membership from the updated path without creating an FK.
+
+Click the optional circle to make the FK mandatory. Click the same spot next to the FK glyph when the circle is absent to make the FK optional.
+
+Adding or reconnecting a structural relationship moves the child into the new parent's path. Recompute the table names and key identifiers of its descendants and update the MDM foreign keys that depend on the moved modules. Record the change as one undoable edit. A displaced Ownership or Descriptive relationship keeps its FK semantics and gains the outside-path stroke. Move an existing membership by reconnecting its edge.
+
+A self-link of kind Ownership or Descriptive always uses its detached variant. Dropping an FK relationship end on empty canvas with **Alt**, or deleting the relationship, removes the FK constraint and its dedicated index. When the editor removes the FK column, it drops that column from each editable `UNIQUE` constraint. It removes any `UNIQUE` constraint left with zero columns. It retains a shared column where another model object still needs it.
+
+Edit **Label** in relationship properties. The label is optional and supplies the FK column suffix. The editor updates names for the corresponding FK and dedicated index. On the diagram, the label follows the direction of the selected line segment.
+
 ### Create a standalone module
 
-Choose **New module** on the diagram toolbar. Enter the module name and local mnemonic, choose the purpose and the primary key type, then select a root or a direct namespace parent in the schema. A qualifying direct parent is a namespace-only module or a data-bearing module for which the new child is namespace-only. The form previews the generated table name and PK column before it creates them. Use a structural relationship when creating a data-bearing child of a data-bearing module.
+Choose **New module** on the diagram toolbar. The radio buttons are ordered Business, Dictionary, Enum, Register, Translation and Namespace. The standalone form selects Business by default. When creating through a relationship, the form enables the compatible types. Enter the name and local mnemonic and choose a parent for a new independent module. The form derives the PK type and previews the table and key names.
+
+| Type | PK | Included columns besides the PK | Optional choices |
+| --- | --- | --- | --- |
+| Business | `bigint` | Creation audit | Last-change audit, initially selected |
+| Dictionary (`_d`) | `integer` | `name varchar(120)` with `UNIQUE (name)`, creation and last-change audit | `description varchar` without a length limit, `ordinal` of the same type as the PK, `activeFlag boolean` |
+| Enum (`_e`) | `smallint` | `label varchar(60)` | `description text`, `code varchar(30)` |
+| Register (`_r`) | `bigint` | Creation audit | Last-change audit, initially clear |
+| Translation (`_l`) | `bigint` | Owner FK, `languageCode`, creation and last-change audit | Selected text columns from the main table |
+| Namespace (`_m`) | `integer` | None | None |
+
+Audit pairs are selected together. Creation user and timestamp are required, and last-change user and timestamp are nullable. Both timestamps use `timestamptz` with PostgreSQL's default precision. The audit user columns match the PK type of the `stdusr` identity module, and the form creates their FKs and indexes when that module is present. A model without that module receives `bigint` audit user columns, and their references can be attached after the identity is available. Register event time is a domain field that can be added separately when needed.
+
+For **Translation**, select the main table. The form derives the `_l` table name from the main table's name and uses its mnemonic for the `_l_` PK. The required owner FK matches the main PK type, cascades on delete and is indexed. The form makes `languageCode` a required `varchar(35)` and creates a unique constraint over the owner FK and `languageCode`. Configure supported non-main language values in the installation's migration. The checkbox list starts clear and offers text fields from the main table. Each selected column preserves its original type, length, collation and nullability.
+
+### Add a column
+
+Use **New → Column** from a data-bearing module's context menu or the add button on the **Columns** tab. Enter a camelCase name, choose a standard PostgreSQL type and set **Optional**. Use **Advanced** when the column needs settings such as custom length, precision or a default expression.
 
 ## Diagram notation
-Hide PK and FK columns independently; also provide optional filtering of technical columns and data types. Preserve all physical definitions. Display only the role suffix as the relationship label; no label if no role. Use orthogonal routing, manual route adjustment and persisted positions/routes. Namespace-only modules display a header rather than empty attribute sections. Module type styling may be derived from table suffix; palette is not finalized.
+Hide PK, FK and audit columns, constraint rows and constraint badges on the module diagram. Keep their physical definitions available in the table editor. A module header shows the table name without its schema qualifier, then the lowercase local mnemonic in square brackets, for example `crm_customer [cus]`. Namespace-only modules display only the header and diagram controls. Independent key filters and optional filtering of other technical columns and data types remain part of the planned configurable display. Display only the optional FK suffix as the relationship label. Use orthogonal routing, manual route adjustment and persisted positions and routes.
 
 See [relationship-notation.md](relationship-notation.md) for the agreed monochrome notation, symbol placement and orientation.
+
+### Manual layout
+
+Drag any edge or corner to resize a table. The pointer shows the available direction when it reaches the resize area. The opposite edge stays in place, and the table retains enough space for its visible fields. With object alignment enabled, placing or moving a table snaps its position. Resizing snaps the dragged edges where the minimum table size permits it.
+
+Drag the line to reroute it near the pointer. The router seeks the fewest bends available there and can change the table sides used by either anchor. Dragging one endpoint pins it at the chosen position. The other anchor can slide along its current edge and changes edges when that gives a route with fewer bends. When a table moves or changes size, the router keeps the exact anchor on a stationary table if it still allows a clear route with the fewest bends. If moving the anchor gives a better route, the router prefers to slide it along the same edge and changes edges when necessary. These gestures use the left mouse button alone. Hold **Shift** and drag to adjust one orthogonal segment. Double-click the line with **Ctrl** to restore automatic routing. **Alt** changes the table at the dragged endpoint. With object alignment enabled, lines and anchors snap to the grid along their available axes.
+
+Manual sizes, anchors and routes can be undone and redone. The DBM stores the extra layout in an XML comment without adding schema attributes or SQL objects. Standard pgModeler can open the model and may omit the extra layout when saving it.
 
 ## Application repository workflow
 Keep current.dbm (approved model) and changes.dbm (working model). Start from identical files, edit changes graphically, compare semantically, create incremental migrations (currently Flyway), verify in development/test, then copy changes to current. Layout-only changes need no SQL. Keep migrations and approved model consistent in Git. Never overwrite pending changes or rewrite applied migrations. Review ambiguous renames and destructive operations. Periodically compare current with database metadata and report differences; corrections are explicitly approved and normally performed in the graphical editor. Automated XML rewriting is not required.

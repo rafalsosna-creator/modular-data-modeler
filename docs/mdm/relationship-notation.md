@@ -10,10 +10,10 @@ The notation is deliberately not standard Crow's Foot cardinality notation. It d
 | Outline triangle | Descriptive |
 | Filled triangle | Ownership |
 | Open circle | Optional (nullable FK) |
-| Short transverse stroke | Outside the immediate structural path; only Ownership |
+| Short transverse stroke | Ownership or Descriptive outside the immediate structural path |
 | Open square at the child module boundary | Structural child in Module membership (no physical FK) |
 
-The FK kind, optionality and outside-path symbols are placed at the FK-containing graphical entity. For descriptive relationships this is the described artifact, not the dictionary. The base of either triangle lies against the entity boundary; the vertex points outward toward the connector. The crow's foot similarly widens toward the entity. Rotate the glyph according to the final segment's direction, on all four sides. The optional circle is directly adjacent to the glyph on the connector side. The outside-path stroke is further away, before the optional circle or the glyph if mandatory. No circle means mandatory; no stroke means within the immediate path for Ownership. Reference and Descriptive never have the stroke; Descriptive is always structural. Role text is independent of these symbols and omitted when empty.
+Place the FK kind, optionality and outside-path symbols at the FK-containing entity. For Descriptive this is the described artifact. The base of either triangle lies against the entity boundary and its vertex points toward the connector. The crow's foot also widens toward the entity. Rotate the glyph according to the final segment on all four sides. Draw the optional circle next to the glyph on the connector side. Place the outside-path stroke before the optional circle or, for a mandatory FK, before the glyph. For Ownership and Descriptive, a triangle without a stroke carries structure. Reference always uses the crow's foot. Show role text only when specified.
 
 ## Complete combinations
 
@@ -22,16 +22,17 @@ The following ASCII schematic shows order only, not final artwork. Right side is
 | Kind | Path | Mandatory | Optional |
 | --- | --- | --- | --- |
 | Reference | n/a | line + foot | line + circle + foot |
-| Descriptive | always within | line + outline triangle | line + circle + outline triangle |
+| Descriptive | within | line + outline triangle | line + circle + outline triangle |
+| Descriptive | outside | line + stroke + outline triangle | line + stroke + circle + outline triangle |
 | Ownership | within | line + filled triangle | line + circle + filled triangle |
 | Ownership | outside | line + stroke + filled triangle | line + stroke + circle + filled triangle |
 
-There are eight physical relationship variants plus the module membership edge, marked by an open square.
+There are ten physical relationship variants plus the module membership edge, marked by an open square.
 
 ![Relationship symbols](relationship-notation.svg)
 
 ## Hierarchy and orientation
 
-Structural parent/child direction is not the same as the physical FK direction in descriptive relationships. Do not reverse a glyph simply to indicate structural direction. Descriptive always establishes immediate namespace parentage. The outline triangle at the described artifact identifies the structural child at the opposite end; no square or outside-path stroke is rendered, regardless of optionality. A non-ownership relationship to an external dictionary/enum is Reference. Ownership never has a square: its filled triangle without the outside-path stroke already identifies the structural child. An open square identifies the structural child only for Module membership. No redundant marker is needed. Membership is derived from immediate namespace parentage. Draw an open square at the direct child module boundary, with one side touching the entity and the connector joining the opposite side at its midpoint. The square has an empty interior and equal sides. Rotate its placement with the final segment on all four sides. Membership has no optional circle, outside-path stroke, or physical FK glyph; it generates no FK or SQL. A namespace-only module may be used as a graphical referenced endpoint; the actual FK target resolves to the nearest non-namespace-only ancestor, as specified in methodology.md.
+Structural Descriptive points from the artifact to its dictionary or enum child. Its FK is placed on the artifact, and the outline triangle stays at that FK endpoint in both variants. An ordinary FK to an external dictionary or enum is Reference unless explicitly marked as Descriptive outside path. The filled triangle without a stroke identifies structural Ownership. Module membership alone uses an open square at the direct child module boundary. One side touches the entity and the connector joins the opposite side at its midpoint. Rotate the square with the final segment on all four sides. Membership derives from immediate namespace parentage and carries no FK or SQL. A namespace-only module may be used as a graphical referenced endpoint. Its actual FK target resolves to the nearest non-namespace-only ancestor, as specified in methodology.md.
 
-Use orthogonal connectors and persist user-adjusted routes. Glyph order and orientation are invariant under rotation; exact sizes, line weights and spacing may be tuned during implementation. No labels are needed for kind, optionality or path status.
+Use the same orthogonal router, line color and rounded corners for physical MDM relationships and module membership. Automatic routes prefer a straight line, then fewer bends, then a shorter path that avoids tables. Persist user-adjusted routes. Glyph order and orientation are invariant under rotation. No labels are needed for kind, optionality or path status.
