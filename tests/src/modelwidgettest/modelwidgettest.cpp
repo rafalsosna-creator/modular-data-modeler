@@ -6639,6 +6639,8 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 				QVERIFY(label_item != items.end());
 				auto *label = static_cast<QGraphicsSimpleTextItem *>(*label_item);
 				QCOMPARE(label->brush().color(), QColor(Qt::white));
+				QVERIFY(!label->font().italic());
+				QCOMPARE(label->font().weight(), QFont::Normal);
 				QCOMPARE(label->acceptedMouseButtons(), Qt::MouseButtons(Qt::NoButton));
 
 				const bool grid_alignment = ObjectsScene::isAlignObjectsToGrid();
@@ -6678,6 +6680,34 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 					QVERIFY(relationship->getDiagramLayout().isEmpty());
 					QCOMPARE(relationship->getLabelDistance(BaseRelationship::RelNameLabel), QPointF(220, 180));
 				}
+
+				bool label_opened = false;
+				QTimer::singleShot(0, &widget, [&]() {
+					auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+					if(!form || form->objectName() != "mdm_relationship_label_form")
+						return;
+					auto *field = form->findChild<QLineEdit *>("mdm_relationship_role");
+					label_opened = field && field->text() == "relatedItem";
+					if(!label_opened)
+					{
+						form->reject();
+						return;
+					}
+					field->setText("billingItem");
+					form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+				});
+				const auto label_hit = view->mapFromScene(label->mapToScene(label->boundingRect().center()));
+				QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier, label_hit);
+				QVERIFY(label_opened);
+				QCOMPARE(Mdm::describeLink(relationship)->role, QStringLiteral("billingItem"));
+				const auto renamed_fk = QString(constraint_name).replace("relatedItem", "billingItem");
+				QCOMPARE(fk->getName(), renamed_fk);
+				QCOMPARE(index->getName(), renamed_fk);
+				QVERIFY(owner->getColumn(QString(fk_name).replace("relatedItem", "billingItem"))->isNotNull());
+				operations->undoOperation();
+				QCOMPARE(Mdm::describeLink(relationship)->role, QStringLiteral("relatedItem"));
+				QCOMPARE(fk->getName(), constraint_name);
+				QCOMPARE(index->getName(), constraint_name);
 			}
 		}
 	}

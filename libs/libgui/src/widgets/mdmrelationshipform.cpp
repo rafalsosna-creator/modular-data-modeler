@@ -838,6 +838,48 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	return form.exec() == QDialog::Accepted && changed;
 }
 
+bool Mdm::editRelationshipLabel(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship)
+{
+	const auto link = describeLink(relationship);
+	if(!link)
+		return false;
+
+	QDialog form(parent);
+	form.setObjectName(QStringLiteral("mdm_relationship_label_form"));
+	form.setWindowTitle(tr("Relationship label"));
+	QFormLayout layout(&form);
+	QLineEdit label(link->role);
+	label.setObjectName(QStringLiteral("mdm_relationship_role"));
+	layout.addRow(tr("Label"), &label);
+	label.selectAll();
+	QLabel error;
+	error.setTextFormat(Qt::PlainText);
+	error.setWordWrap(true);
+	layout.addRow(&error);
+	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	layout.addRow(&buttons);
+
+	bool changed = false;
+	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
+	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
+		const auto suffix = label.text().trimmed();
+		if(suffix != link->role)
+		{
+			operations->startOperationChain();
+			const auto message = setRelationshipSuffix(model, operations, relationship, suffix);
+			operations->finishOperationChain();
+			if(!message.isEmpty())
+			{
+				error.setText(message);
+				return;
+			}
+			changed = true;
+		}
+		form.accept();
+	});
+	return form.exec() == QDialog::Accepted && changed;
+}
+
 QString Mdm::setRelationshipSuffix(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, const QString &suffix)
 {
 	try
@@ -851,6 +893,9 @@ QString Mdm::setRelationshipSuffix(DatabaseModel *model, OperationList *operatio
 		auto *owner = static_cast<Table *>(fk->getParentTable());
 		auto *target = static_cast<Table *>(fk->getReferencedTable());
 		auto *column = fk->getColumn(0, Constraint::SourceCols);
+		require(!model->isProtected() && !relationship->isProtected() && !owner->isProtected() &&
+				!fk->isProtected() && !column->isProtected() && !column->isAddedByRelationship(),
+				tr("This foreign key is protected."));
 		std::vector<Constraint *> keys;
 		owner->getForeignKeys(keys, true);
 		for(auto *key : keys)

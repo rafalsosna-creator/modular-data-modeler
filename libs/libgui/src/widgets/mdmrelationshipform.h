@@ -21,6 +21,7 @@ bool connectModules(QWidget *parent, DatabaseModel *model, OperationList *operat
 					std::optional<MembershipEnds> original_membership = {}, bool outside_path_selected = false);
 
 bool disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
+bool editRelationshipLabel(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
 QString setRelationshipSuffix(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, const QString &suffix);
 QString setRelationshipMandatory(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, bool mandatory);
 QString configureDefaultRoot(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,

@@ -1216,6 +1216,10 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 		if(dynamic_cast<BaseTableView *>(item))
 			return {};
 	}
+	for(auto *item : scene->items(position, Qt::IntersectsItemBoundingRect, Qt::DescendingOrder, viewport->transform()))
+		if(auto *view = dynamic_cast<RelationshipView *>(item->topLevelItem());
+				view && !view->getUnderlyingObject()->isProtected() && view->mdmRoleLabelAt(position))
+			return {view, ColumnField::Name};
 	return {diagramOptionalityAt(position), ColumnField::Optionality};
 }
 
@@ -1256,11 +1260,22 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 			return true;
 		if(auto *relationship = qobject_cast<RelationshipView *>(pressed.view.data()))
 		{
-			if(diagram_pending_optionality)
-				toggleDiagramRelationshipOptionality(diagram_pending_optionality);
-			diagram_pending_optionality = relationship->getUnderlyingObject();
-			// Give Ctrl-double-click a chance to reroute before changing nullability.
-			diagram_optionality_timer.start(QApplication::doubleClickInterval());
+			if(pressed.field == ColumnField::Name)
+			{
+				if(Mdm::editRelationshipLabel(this, db_model, op_list, relationship->getUnderlyingObject()))
+				{
+					setModified(true);
+					emit s_objectModified();
+				}
+			}
+			else
+			{
+				if(diagram_pending_optionality)
+					toggleDiagramRelationshipOptionality(diagram_pending_optionality);
+				diagram_pending_optionality = relationship->getUnderlyingObject();
+				// Give Ctrl-double-click a chance to reroute before changing nullability.
+				diagram_optionality_timer.start(QApplication::doubleClickInterval());
+			}
 		}
 		else if(auto *column = dynamic_cast<Column *>(pressed.view->getUnderlyingObject()))
 		{
@@ -1289,6 +1304,8 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 		const auto hit = diagramFieldAt(event->scenePos());
 		if(auto *view = qobject_cast<RelationshipView *>(hit.view.data()))
 		{
+			if(hit.field == ColumnField::Name)
+				return true;
 			if(diagram_pending_optionality == view->getUnderlyingObject())
 			{
 				diagram_optionality_timer.stop();

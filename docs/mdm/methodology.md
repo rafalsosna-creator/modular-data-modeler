@@ -95,7 +95,7 @@ Adding or reconnecting a structural relationship moves the child into the new pa
 
 A self-link of kind Ownership or Descriptive always uses its detached variant. Dropping an FK relationship end on empty canvas with **Alt**, or deleting the relationship, removes the FK constraint and its dedicated index. When the editor removes the FK column, it drops that column from each editable `UNIQUE` constraint. It removes any `UNIQUE` constraint left with zero columns. It retains a shared column where another model object still needs it.
 
-Edit **Label** in relationship properties. The label is optional and supplies the FK column suffix. The editor updates names for the corresponding FK and dedicated index. On the diagram, the label follows the direction of the selected line segment.
+Hold **Ctrl** and click the label to edit it on the diagram. You can also add or edit it in relationship properties. The optional label supplies the FK column suffix. The editor updates the FK column, constraint and dedicated index names. The label uses white, upright text and follows the line beside the FK symbol.
 
 ### Create a standalone module
 

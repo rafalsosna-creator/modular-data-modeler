@@ -1100,6 +1100,8 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 				addToGroup(mdm_role_label);
 			}
 			auto font = getFontStyle(Attributes::Label).font();
+			font.setItalic(false);
+			font.setWeight(QFont::Normal);
 			if(font.pointSizeF() > 0)
 				font.setPointSizeF(font.pointSizeF() * 0.90);
 			mdm_role_label->setFont(font);
