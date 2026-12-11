@@ -149,11 +149,18 @@ void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_ca
 	const double icon_size = name_bounds.height() * 0.68;
 	const bool can_translate = Mdm::canTranslate(module_table);
 	translation_present = can_translate && Mdm::languageExtensionOf(module_table);
-	catalog_enum = foldable_catalog && module_table->getName().endsWith("_e");
-	fold_control = foldable_catalog ? QRectF(0, 0, icon_size, icon_size) : QRectF();
+	module_type = ModuleSymbol::None;
+	if(foldable_catalog)
+		module_type = module_table->getName().endsWith("_e") ? ModuleSymbol::Enum : ModuleSymbol::Dictionary;
+	else if(Mdm::isNamespace(module_table))
+		module_type = ModuleSymbol::Namespace;
+	else if(module_table && module_table->getName().endsWith("_r") && Mdm::describe(module_table))
+		module_type = ModuleSymbol::Register;
+	const bool show_symbol = module_type != ModuleSymbol::None;
+	module_symbol = show_symbol ? QRectF(0, 0, icon_size, icon_size) : QRectF();
 	translation_control = can_translate ? QRectF(0, 0, icon_size, icon_size) : QRectF();
 	const double controls_width =
-			(static_cast<int>(can_translate) + static_cast<int>(foldable_catalog)) * (icon_size + 2 * HorizSpacing);
+			(static_cast<int>(can_translate) + static_cast<int>(show_symbol)) * (icon_size + 2 * HorizSpacing);
 	resizeTitle(name_bounds.width() + qualifier_bounds.width() + 2 * HorizSpacing + controls_width,
 				std::max(name_bounds.height(), qualifier_bounds.height()) + 2 * VertSpacing);
 }
@@ -175,13 +182,14 @@ void TableTitleView::resizeTitle(double width, double height)
 		translation_control.moveCenter(QPointF(right - translation_control.width() / 2, height / 2));
 		right = translation_control.left() - 2 * HorizSpacing;
 	}
-	if(!fold_control.isEmpty())
-		fold_control.moveCenter(QPointF(right - fold_control.width() / 2, height / 2));
+	if(!module_symbol.isEmpty())
+		module_symbol.moveCenter(QPointF(right - module_symbol.width() / 2, height / 2));
 }
 
 bool TableTitleView::catalogFoldControlAt(const QPointF &scene_position) const
 {
-	return !fold_control.isEmpty() && fold_control.adjusted(-2, -2, 2, 2).contains(mapFromScene(scene_position));
+	return (module_type == ModuleSymbol::Dictionary || module_type == ModuleSymbol::Enum) &&
+			module_symbol.adjusted(-2, -2, 2, 2).contains(mapFromScene(scene_position));
 }
 
 bool TableTitleView::translationControlAt(const QPointF &scene_position) const
@@ -201,8 +209,22 @@ void TableTitleView::paint(QPainter *painter, const QStyleOptionGraphicsItem *op
 	painter->setPen(obj_name->brush().color());
 	painter->drawText(obj_name->pos(), obj_name->text());
 
-	if(!fold_control.isEmpty())
-		Mdm::paintCatalogGlyph(painter, fold_control, obj_name->brush().color(), catalog_enum);
+	const auto ink = obj_name->brush().color();
+	switch(module_type)
+	{
+		case ModuleSymbol::Dictionary:
+		case ModuleSymbol::Enum:
+			Mdm::paintCatalogGlyph(painter, module_symbol, ink, module_type == ModuleSymbol::Enum);
+			break;
+		case ModuleSymbol::Register:
+			Mdm::paintRegisterGlyph(painter, module_symbol, ink);
+			break;
+		case ModuleSymbol::Namespace:
+			Mdm::paintNamespaceGlyph(painter, module_symbol, ink);
+			break;
+		case ModuleSymbol::None:
+			break;
+	}
 	if(!translation_control.isEmpty())
 		Mdm::paintTranslationGlyph(painter, translation_control, obj_name->brush().color(), translation_present);
 }

@@ -41,9 +41,10 @@ class __libcanvas TableTitleView: public BaseObjectView {
 		//! \brief Graphical texts that is used to store the object name and schema name
 		QGraphicsSimpleTextItem *obj_name,
 		*schema_name;
-		QRectF fold_control;
+		enum class ModuleSymbol { None, Dictionary, Enum, Register, Namespace };
+		QRectF module_symbol;
 		QRectF translation_control;
-		bool catalog_enum = false;
+		ModuleSymbol module_type = ModuleSymbol::None;
 		bool translation_present = false;
 
 		void configureObject(void) override {}

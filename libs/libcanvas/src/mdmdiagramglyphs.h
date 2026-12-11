@@ -42,6 +42,36 @@ inline void paintTranslationGlyph(QPainter *painter, const QRectF &bounds, const
 	painter->restore();
 }
 
+inline void paintRegisterGlyph(QPainter *painter, const QRectF &bounds, const QColor &ink)
+{
+	painter->save();
+	painter->setPen(QPen(ink, 1));
+	painter->setBrush(Qt::NoBrush);
+	const auto icon = bounds.adjusted(1.5, 1, -1.5, -1);
+	painter->drawRoundedRect(icon, 1, 1);
+	const double spine = icon.left() + icon.width() * 0.27;
+	painter->drawLine(QPointF(spine, icon.top()), QPointF(spine, icon.bottom()));
+	for(int line = 1; line <= 3; ++line)
+	{
+		const double y = icon.top() + icon.height() * line / 4;
+		painter->drawLine(QPointF(spine + 1.5, y), QPointF(icon.right() - 1.5, y));
+	}
+	painter->restore();
+}
+
+inline void paintNamespaceGlyph(QPainter *painter, const QRectF &bounds, const QColor &ink)
+{
+	painter->save();
+	painter->setPen(QPen(ink, 1));
+	painter->setBrush(Qt::NoBrush);
+	const auto icon = bounds.adjusted(1, 2, -1, -2);
+	const double shoulder = icon.left() + icon.width() * 0.42;
+	painter->drawPolygon(QPolygonF{icon.bottomLeft(), icon.topLeft(), QPointF(shoulder, icon.top()),
+								 QPointF(shoulder + 1.5, icon.top() + 2), QPointF(icon.right(), icon.top() + 2),
+								 icon.bottomRight()});
+	painter->restore();
+}
+
 }
 
 #endif
