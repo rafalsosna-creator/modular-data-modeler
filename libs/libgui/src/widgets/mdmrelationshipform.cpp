@@ -1,5 +1,6 @@
 /* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
 #include "mdmrelationshipform.h"
+#include "mdmcolumnform.h"
 #include "mdmstandardcolumns.h"
 #include "baserelationship.h"
 #include "databasemodel.h"
@@ -892,37 +893,7 @@ QString Mdm::setRelationshipMandatory(DatabaseModel *model, OperationList *opera
 	if(model->isProtected() || relationship->isProtected() || owner->isProtected() || fk->isProtected() ||
 			column->isProtected() || column->isAddedByRelationship())
 		return tr("This foreign key is protected.");
-	if(!mandatory && (column->isIdentity() || owner->isConstraintRefColumn(column, ConstraintType::PrimaryKey)))
-		return tr("A primary key or identity column cannot be optional.");
-
-	try
-	{
-		operations->registerObject(column, Operation::ObjModified, -1, owner);
-		column->setNotNull(mandatory);
-		owner->resetHashCode();
-		owner->setModified(true);
-
-		std::vector<Constraint *> keys;
-		owner->getForeignKeys(keys, true);
-		for(auto *key : keys)
-		{
-			if(!key->isColumnExists(column, Constraint::SourceCols))
-				continue;
-			if(auto *link_view = model->getRelationship(owner, key->getReferencedTable(), key))
-			{
-				const auto columns = key->getColumns(Constraint::SourceCols);
-				link_view->setMandatoryTable(BaseRelationship::DstTable,
-					std::any_of(columns.cbegin(), columns.cend(), [](Column *col) { return col->isNotNull(); }));
-				if(auto *view = dynamic_cast<RelationshipView *>(link_view->getOverlyingObject()))
-					view->invalidateRoute();
-			}
-		}
-	}
-	catch(Exception &failure)
-	{
-		return failure.getErrorMessage();
-	}
-	return {};
+	return setColumnMandatory(model, operations, column, mandatory);
 }
 
 QString Mdm::configureDefaultRoot(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,

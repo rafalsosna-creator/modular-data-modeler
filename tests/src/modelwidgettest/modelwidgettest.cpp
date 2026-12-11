@@ -5695,6 +5695,12 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	auto *former_fk = create_fk(employee, person, "peremp1__", "per__", true);
 	create_fk(address, employee, "perempadr1__", "peremp__", true);
 	auto *billing = create_fk(ledger, address, "led_perempadr_billing", "perempadr_billing", false);
+	auto *note = new Column;
+	note->setName("contactNote");
+	note->setType(PgSqlType("text"));
+	person->addColumn(note);
+	person->resetHashCode();
+	person->setModified(true);
 
 	widget.resize(1040, 740);
 	widget.show();
@@ -5702,6 +5708,60 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	auto *viewport = widget.getViewport();
 	widget.getScene()->setSceneRect(QRectF(-200, -200, 1100, 900));
 	viewport->centerOn(320, 210);
+	const auto column_part = [&](Column *column, TableObjectView::ChildObjectId part) {
+		for(auto *item : widget.getScene()->items())
+		{
+			auto *row = dynamic_cast<TableObjectView *>(item);
+			if(row && row->isVisible() && row->getUnderlyingObject() == column)
+			{
+				auto *label = row->getChildObject(part);
+				return viewport->mapFromScene(row->mapToScene(label->boundingRect().center() + label->pos()));
+			}
+		}
+		return QPoint(-1, -1);
+	};
+	const auto indicator = column_part(note, TableObjectView::ObjDescriptor);
+	QVERIFY(viewport->viewport()->rect().contains(indicator));
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, indicator);
+	QVERIFY(!note->isNotNull());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, indicator);
+	QVERIFY(note->isNotNull());
+	widget.getOperationList()->undoOperation();
+	QVERIFY(!note->isNotNull());
+
+	const auto edit_field = [&](TableObjectView::ChildObjectId part, const QString &name, const QString &type) {
+		const auto hit = column_part(note, part);
+		QVERIFY(viewport->viewport()->rect().contains(hit));
+		bool found = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!dialog || dialog->objectName() != "mdm_edit_column_form")
+				return;
+			auto *name_edit = dialog->findChild<QLineEdit *>("mdm_edit_column_name");
+			auto *type_edit = dialog->findChild<QComboBox *>("type_cmb");
+			auto *optional = dialog->findChild<QCheckBox *>("mdm_edit_column_optional");
+			found = name_edit && type_edit && optional;
+			if(found)
+			{
+				name_edit->setText(name);
+				type_edit->setCurrentText(type);
+				optional->setChecked(false);
+				dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			}
+			if(dialog->result() != QDialog::Accepted)
+				dialog->reject();
+		});
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, hit);
+		QVERIFY(found);
+		QCOMPARE(note->getName(), name);
+		QCOMPARE(~note->getType(), type);
+		QVERIFY(note->isNotNull());
+	};
+	edit_field(TableObjectView::NameLabel, "contactDetail", "text");
+	edit_field(TableObjectView::TypeLabel, "contactDetail", "integer");
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(~note->getType(), QStringLiteral("text"));
+
 	const auto center = [&](Table *table) {
 		auto *view = dynamic_cast<TableView *>(table->getOverlyingObject());
 		return viewport->mapFromScene(view->sceneBoundingRect().center());
@@ -5762,7 +5822,9 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	const auto unmodified_layout = relationship->getDiagramLayout();
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
-	QVERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, optionality_hit);
+	QTRY_VERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	QVERIFY(!Mdm::describeLink(relationship)->mandatory);
 	QVERIFY(relationship->getDiagramLayout().anchors == unmodified_layout.anchors);
 	QVERIFY(relationship->getDiagramLayout().route == unmodified_layout.route);
@@ -5770,8 +5832,8 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	widget.getOperationList()->redoOperation();
 	QVERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
-	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, optionality_hit);
+	QTRY_VERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 
 	QLineF longest_segment;
 	for(auto *item : relationship_view->childItems())
@@ -5842,6 +5904,15 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	const auto moved_file = moved_model.filePath("translated.dbm");
 	widget.saveModel(moved_file);
 	verifyUpstreamMdmExport(moved_file, true);
+
+	const auto reset_at_marker = viewport->mapFromScene(*relationship_view->getMdmOptionalityPoint());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, reset_at_marker);
+	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, reset_at_marker);
+	QVERIFY(relationship->getDiagramLayout().isEmpty());
+	QTest::qWait(QApplication::doubleClickInterval() + 30);
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	widget.getOperationList()->undoOperation();
+	QVERIFY(relationship->getDiagramLayout().route == translated_route);
 
 	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, viewport->mapFromScene(grid_point));
 	QVERIFY(relationship->getDiagramLayout().isEmpty());
@@ -5960,6 +6031,32 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QCOMPARE(Mdm::describeLink(self_relationship)->role, QStringLiteral("secondary"));
 
 	auto *status = create_table("per_status_d", "persts_", {570, 0});
+	auto *ordinal = new Column;
+	ordinal->setName("ordinal");
+	ordinal->setType(PgSqlType("integer"));
+	ordinal->setNotNull(true);
+	status->addColumn(ordinal);
+	status->resetHashCode();
+	status->setModified(true);
+	for(auto part : {TableObjectView::ObjDescriptor, TableObjectView::NameLabel, TableObjectView::TypeLabel})
+	{
+		const auto hit = column_part(ordinal, part);
+		QVERIFY(viewport->viewport()->rect().contains(hit));
+		bool opened = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			if(auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+			{
+				opened = true;
+				dialog->reject();
+			}
+		});
+		const auto operation = widget.getOperationList()->getCurrentIndex();
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, hit);
+		QCoreApplication::processEvents();
+		QVERIFY(!opened);
+		QCOMPARE(widget.getOperationList()->getCurrentIndex(), operation);
+		QVERIFY(ordinal->isNotNull());
+	}
 	auto *original_description = create_fk(person, status, "per0sts_", "persts_", false);
 	const auto describe_fk = [&](Constraint *key) {
 		return Mdm::describeLink(model->getRelationship(key->getParentTable(), key->getReferencedTable(), key));

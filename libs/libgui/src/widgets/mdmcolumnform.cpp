@@ -1,8 +1,10 @@
 /* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
 #include "mdmcolumnform.h"
 #include "databasemodel.h"
-#include "mdm.h"
+#include "mdmstandardcolumns.h"
 #include "operationlist.h"
+#include "dbobjects/pgsqltypewidget.h"
+#include "relationshipview.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
@@ -13,6 +15,7 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <algorithm>
 #include <memory>
 
 namespace
@@ -23,11 +26,167 @@ QString tr(const char *text)
 	return QCoreApplication::translate("MdmColumnForm", text);
 }
 
+bool validColumnName(const QString &name)
+{
+	static const QRegularExpression convention(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+	return convention.match(name).hasMatch();
+}
+
+bool fixedColumnDefinition(Table *table, const QString &name)
+{
+	const auto kind = Mdm::standardColumnKind(table);
+	return (kind == Mdm::TableKind::Dictionary && (name == "name" || name == "description" ||
+												 name == "ordinal" || name == "activeFlag")) ||
+			(kind == Mdm::TableKind::Enum && (name == "label" || name == "description" || name == "code")) ||
+			(kind == Mdm::TableKind::Translation && name == "languageCode") ||
+			(kind && (name == "stdusr_created" || name == "createdDati" || name == "stdusr_changed" || name == "changedDati"));
+}
+
+Column *mainColumn(Column *column)
+{
+	auto *table = static_cast<Table *>(column->getParentTable());
+	if(auto *main = Mdm::translationOwner(table))
+	{
+		auto *source = main->getColumn(column->getName());
+		if(Mdm::isTranslatableColumn(main, source))
+			return source;
+	}
+	return column;
+}
+
+struct ColumnDefinition
+{
+	QString name;
+	PgSqlType type;
+	bool mandatory;
+};
+
+QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, Column *column, ColumnDefinition definition)
+{
+	auto *table = static_cast<Table *>(column->getParentTable());
+	const bool rename = definition.name != column->getName();
+	const bool change_type = !definition.type.isExactTo(column->getType());
+	if(fixedColumnDefinition(table, column->getName()))
+		return tr("The modeling standard defines this column.");
+	if(rename)
+	{
+		if(!validColumnName(definition.name))
+			return tr("Use camelCase without underscores for the column name.");
+		if(fixedColumnDefinition(table, definition.name))
+			return tr("This name is reserved for a standard column.");
+	}
+
+	std::vector<Column *> affected {column};
+	if(Mdm::isTranslatableColumn(table, column))
+	{
+		for(auto *object : *model->getObjectList(ObjectType::Table))
+		{
+			auto *extension = static_cast<Table *>(object);
+			if(Mdm::translationOwner(extension) == table)
+			{
+				if(auto *copy = extension->getColumn(column->getName()))
+					affected.push_back(copy);
+			}
+		}
+	}
+	if(affected.size() > 1 && change_type && (definition.type.getDimension() != 0 || !definition.type.isCharacterType()))
+		return tr("Remove the language columns before changing this field to a non-text type.");
+
+	for(auto *field : affected)
+	{
+		auto *owner = static_cast<Table *>(field->getParentTable());
+		if(model->isProtected() || owner->isProtected() || owner->getSchema()->isProtected() ||
+				field->isProtected() || field->isAddedByRelationship())
+			return tr("This column or one of its translations is protected.");
+		const bool primary_key = owner->isConstraintRefColumn(field, ConstraintType::PrimaryKey);
+		if(!definition.mandatory && (field->isIdentity() || primary_key))
+			return tr("A primary key or identity column cannot be optional.");
+		if((rename || change_type) && (primary_key || owner->isConstraintRefColumn(field, ConstraintType::ForeignKey)))
+			return tr("Edit the key or relationship to change this column's name or type.");
+		if(rename && owner->getColumn(definition.name))
+			return tr("A column with this name already exists in %1.").arg(owner->getSignature());
+		if(change_type)
+		{
+			for(auto *reference : field->getReferences())
+			{
+				auto *key = dynamic_cast<Constraint *>(reference);
+				if(key && key->getConstraintType() == ConstraintType::ForeignKey)
+					return tr("This column is referenced by a foreign key.");
+			}
+		}
+	}
+
+	const bool own_chain = affected.size() > 1 && !operations->isOperationChainStarted();
+	const int initial_operation = operations->getCurrentIndex();
+	if(own_chain)
+		operations->startOperationChain();
+	try
+	{
+		for(auto *field : affected)
+		{
+			auto *owner = static_cast<Table *>(field->getParentTable());
+			operations->registerObject(field, Operation::ObjModified, -1, owner);
+			if(rename)
+				field->setName(definition.name);
+			if(change_type)
+				field->setType(definition.type);
+			if(field->isNotNull() != definition.mandatory)
+				field->setNotNull(definition.mandatory);
+			owner->resetHashCode();
+			owner->setModified(true);
+			model->updateViewsReferencingTable(owner);
+
+			std::vector<Constraint *> keys;
+			owner->getForeignKeys(keys, true);
+			for(auto *key : keys)
+			{
+				if(!key->isColumnExists(field, Constraint::SourceCols))
+					continue;
+				if(auto *relationship = model->getRelationship(owner, key->getReferencedTable(), key))
+				{
+					const auto columns = key->getColumns(Constraint::SourceCols);
+					relationship->setMandatoryTable(BaseRelationship::DstTable,
+						std::any_of(columns.cbegin(), columns.cend(), [](Column *col) { return col->isNotNull(); }));
+					if(auto *view = dynamic_cast<RelationshipView *>(relationship->getOverlyingObject()))
+						view->invalidateRoute();
+				}
+			}
+		}
+		if(own_chain)
+			operations->finishOperationChain();
+	}
+	catch(Exception &error)
+	{
+		operations->ignoreOperationChain(true);
+		while(operations->getCurrentIndex() > initial_operation)
+		{
+			operations->undoOperation();
+			operations->removeLastOperation();
+		}
+		operations->ignoreOperationChain(false);
+		if(own_chain)
+			operations->finishOperationChain();
+		return error.getErrorMessage();
+	}
+	return {};
+}
+
 }
 
 bool Mdm::canAddColumn(Table *table)
 {
 	return describe(table).has_value() && !isNamespace(table) && !table->isProtected();
+}
+
+bool Mdm::canEditColumn(Column *column)
+{
+	auto *table = column ? dynamic_cast<Table *>(column->getParentTable()) : nullptr;
+	if(!table || table->isProtected() || column->isProtected() || column->isAddedByRelationship())
+		return false;
+	auto *source = mainColumn(column);
+	auto *owner = static_cast<Table *>(source->getParentTable());
+	return !owner->isProtected() && !source->isProtected() && !source->isAddedByRelationship() &&
+			!fixedColumnDefinition(owner, source->getName());
 }
 
 Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
@@ -63,14 +222,13 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		form.accept();
 	});
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
-		static const QRegularExpression convention(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
 		const auto column_name = name.text().trimmed();
 		if(!canAddColumn(table) || model->isProtected())
 		{
 			error.setText(tr("The module is protected or unavailable."));
 			return;
 		}
-		if(!convention.match(column_name).hasMatch())
+		if(!validColumnName(column_name))
 		{
 			error.setText(tr("Use camelCase without underscores for the column name."));
 			return;
@@ -103,4 +261,66 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	name.setFocus();
 	form.exec();
 	return result;
+}
+
+QString Mdm::setColumnMandatory(DatabaseModel *model, OperationList *operations, Column *column, bool mandatory)
+{
+	auto *source = mainColumn(column);
+	return applyColumnDefinition(model, operations, source, {source->getName(), source->getType(), mandatory});
+}
+
+bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *operations, Column *column, ColumnField field)
+{
+	auto *source = mainColumn(column);
+	QDialog form(parent);
+	QFormLayout layout(&form);
+	form.setObjectName(QStringLiteral("mdm_edit_column_form"));
+	form.setWindowTitle(tr("Edit column"));
+	QLineEdit name(source->getName());
+	name.setMaxLength(BaseObject::ObjectNameMaxLength);
+	name.setObjectName(QStringLiteral("mdm_edit_column_name"));
+	PgSQLTypeWidget type;
+	type.setObjectName(QStringLiteral("mdm_edit_column_type"));
+	type.setAttributes(source->getType(), model, true, UserTypeConfig::AllUserTypes, true, false);
+	QCheckBox optional(tr("Optional"));
+	optional.setObjectName(QStringLiteral("mdm_edit_column_optional"));
+	optional.setChecked(!source->isNotNull());
+	layout.addRow(tr("Name"), &name);
+	layout.addRow(&type);
+	layout.addRow(&optional);
+	if(field == ColumnField::Name)
+	{
+		name.setFocus();
+		name.selectAll();
+	}
+	else
+		type.type_cmb->setFocus();
+	QLabel error;
+	error.setTextFormat(Qt::PlainText);
+	error.setWordWrap(true);
+	layout.addRow(&error);
+	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	layout.addRow(&buttons);
+	bool changed = false;
+	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
+	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
+		const auto new_name = name.text().trimmed();
+		auto new_type = type.getPgSQLType();
+		const bool mandatory = !optional.isChecked();
+		if(new_name == source->getName() && new_type.isExactTo(source->getType()) && mandatory == source->isNotNull())
+		{
+			form.accept();
+			return;
+		}
+		const auto message = applyColumnDefinition(model, operations, source, {new_name, new_type, mandatory});
+		if(!message.isEmpty())
+		{
+			error.setText(message);
+			return;
+		}
+		changed = true;
+		form.accept();
+	});
+	form.exec();
+	return changed;
 }

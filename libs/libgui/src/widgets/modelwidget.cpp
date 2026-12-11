@@ -77,6 +77,7 @@
 #include "schemaview.h"
 #include "styledtextboxview.h"
 #include "tableview.h"
+#include "tableobjectview.h"
 #include "pgmodelerguiplugin.h"
 #include <QScrollBar>
 #include <QRandomGenerator>
@@ -769,6 +770,13 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	connect(action_bring_to_front, &QAction::triggered, this, &ModelWidget::bringToFront);
 	connect(action_edit_data, &QAction::triggered, this, &ModelWidget::editTableData);
 	connect(&zoom_info_timer, &QTimer::timeout, zoom_info_lbl, &QLabel::hide);
+	diagram_optionality_timer.setSingleShot(true);
+	connect(&diagram_optionality_timer, &QTimer::timeout, this, [this]() {
+		const auto pending = diagram_pending_optionality;
+		diagram_pending_optionality.clear();
+		if(pending)
+			toggleDiagramRelationshipOptionality(pending);
+	});
 	connect(action_source_code, &QAction::triggered, this, &ModelWidget::showSourceCode);
 	connect(action_edit, &QAction::triggered, this, &ModelWidget::editObject);
 	connect(action_protect, &QAction::triggered, this, &ModelWidget::protectObject);
@@ -914,11 +922,12 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 			const auto position = viewport->mapToScene(mouse->position().toPoint());
 			Qt::Edges edges;
 			bool at_optionality = false;
-			if(mouse->buttons() == Qt::NoButton && mouse->modifiers() == Qt::NoModifier &&
-					!panning_mode && !mdm_drag_kind && viewport->isInteractive() && !db_model->isProtected())
+			if(mouse->buttons() == Qt::NoButton && !panning_mode && !mdm_drag_kind &&
+					viewport->isInteractive() && !db_model->isProtected())
 			{
-				at_optionality = diagramOptionalityAt(position) != nullptr;
-				if(!at_optionality)
+				if(mouse->modifiers() == Qt::ControlModifier)
+					at_optionality = diagramFieldAt(position).view != nullptr;
+				else if(mouse->modifiers() == Qt::NoModifier)
 					edges = diagramResizeTarget(position).second;
 			}
 			const bool at_endpoint = edges && diagramLinkEndAt(position, 12.0 / viewport->transform().m11(), false).first.object;
@@ -1005,22 +1014,13 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 		if(!m_event)
 			return false;
 		if(evt_scene == scene && !mdm_drag_kind && !diagram_drag_object && !panning_mode &&
-				viewport->isInteractive() && !db_model->isProtected() && m_event->button() == Qt::LeftButton)
+				viewport->isInteractive() && !db_model->isProtected())
 		{
-			if(event->type() == QEvent::GraphicsSceneMouseDoubleClick && m_event->modifiers() == Qt::ControlModifier &&
-					resetDiagramRoute(m_event->scenePos()))
+			if(handleDiagramFieldClick(event->type(), m_event))
 				return true;
-			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->modifiers() == Qt::NoModifier)
-			{
-				if(auto *view = diagramOptionalityAt(m_event->scenePos()); view &&
-						beginDiagramRouteDrag(m_event->scenePos(), m_event->screenPos(), view))
-				{
-					diagram_optionality_click = view->getUnderlyingObject();
-					return true;
-				}
-				if(beginMdmRewire(m_event))
-					return true;
-			}
+			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::LeftButton &&
+					m_event->modifiers() == Qt::NoModifier && beginMdmRewire(m_event))
+				return true;
 		}
 		if(evt_scene == scene && handleDiagramDrag(event->type(), m_event))
 			return true;
@@ -1213,11 +1213,122 @@ RelationshipView *ModelWidget::diagramOptionalityAt(const QPointF &position)
 	return hit;
 }
 
-bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position, RelationshipView *known)
+ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 {
-	const auto link = known ? DiagramLink{known->getUnderlyingObject(), known,
-					{known->getDiagramTable(BaseRelationship::SrcTable), known->getDiagramTable(BaseRelationship::DstTable)}} :
-					diagramLinkAt(position, 6.0 / viewport->transform().m11());
+	using Mdm::ColumnField;
+	for(auto *item : scene->items(position, Qt::IntersectsItemShape, Qt::DescendingOrder, viewport->transform()))
+	{
+		if(auto *row = dynamic_cast<TableObjectView *>(item))
+		{
+			auto *column = dynamic_cast<Column *>(row->getUnderlyingObject());
+			if(!Mdm::canEditColumn(column))
+				return {};
+			const auto point = row->mapFromScene(position);
+			for(const auto &[id, field] : {std::pair{TableObjectView::ObjDescriptor, ColumnField::Optionality},
+										  {TableObjectView::NameLabel, ColumnField::Name},
+										  {TableObjectView::TypeLabel, ColumnField::Type}})
+			{
+				auto *part = row->getChildObject(id);
+				if(part->isVisible() && part->boundingRect().translated(part->pos()).contains(point))
+					return {row, field};
+			}
+		}
+		if(dynamic_cast<BaseTableView *>(item))
+			return {};
+	}
+	return {diagramOptionalityAt(position), ColumnField::Optionality};
+}
+
+void ModelWidget::toggleDiagramRelationshipOptionality(BaseRelationship *relationship)
+{
+	if(const auto link = Mdm::describeLink(relationship))
+	{
+		const auto error = Mdm::setRelationshipMandatory(db_model, op_list, relationship, !link->mandatory);
+		if(error.isEmpty())
+		{
+			setModified(true);
+			emit s_objectModified();
+		}
+		else
+			Messagebox::alert(error);
+	}
+}
+
+bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
+{
+	using Mdm::ColumnField;
+	if(diagram_field_press.view && type == QEvent::GraphicsSceneMouseMove)
+	{
+		diagram_field_dragged |= (event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance();
+		return true;
+	}
+	if(event->button() != Qt::LeftButton)
+		return false;
+	if(diagram_field_press.view && type == QEvent::GraphicsSceneMouseRelease)
+	{
+		const auto pressed = diagram_field_press;
+		diagram_field_press = {};
+		if(diagram_field_dragged || event->modifiers() != Qt::ControlModifier ||
+				(event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance())
+			return true;
+		const auto released = diagramFieldAt(event->scenePos());
+		if(released.view != pressed.view || released.field != pressed.field)
+			return true;
+		if(auto *relationship = qobject_cast<RelationshipView *>(pressed.view.data()))
+		{
+			if(diagram_pending_optionality)
+				toggleDiagramRelationshipOptionality(diagram_pending_optionality);
+			diagram_pending_optionality = relationship->getUnderlyingObject();
+			// Give Ctrl-double-click a chance to reroute before changing nullability.
+			diagram_optionality_timer.start(QApplication::doubleClickInterval());
+		}
+		else if(auto *column = dynamic_cast<Column *>(pressed.view->getUnderlyingObject()))
+		{
+			bool changed = false;
+			if(pressed.field == ColumnField::Optionality)
+			{
+				const auto error = Mdm::setColumnMandatory(db_model, op_list, column, !column->isNotNull());
+				changed = error.isEmpty();
+				if(!changed)
+					Messagebox::alert(error);
+			}
+			else
+				changed = Mdm::editColumn(this, db_model, op_list, column, pressed.field);
+			if(changed)
+			{
+				setModified(true);
+				emit s_objectModified();
+			}
+		}
+		return true;
+	}
+	if(event->modifiers() != Qt::ControlModifier)
+		return false;
+	if(type == QEvent::GraphicsSceneMouseDoubleClick)
+	{
+		const auto hit = diagramFieldAt(event->scenePos());
+		if(auto *view = qobject_cast<RelationshipView *>(hit.view.data()))
+		{
+			if(diagram_pending_optionality == view->getUnderlyingObject())
+			{
+				diagram_optionality_timer.stop();
+				diagram_pending_optionality.clear();
+			}
+			return resetDiagramRoute(event->scenePos(), view);
+		}
+		return hit.view || resetDiagramRoute(event->scenePos());
+	}
+	if(type != QEvent::GraphicsSceneMousePress)
+		return false;
+	diagram_field_press = diagramFieldAt(event->scenePos());
+	diagram_field_press_screen = event->screenPos();
+	diagram_field_dragged = false;
+	return diagram_field_press.view != nullptr;
+}
+
+bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position)
+{
+	const auto link = diagramLinkAt(position, 6.0 / viewport->transform().m11());
 	if(!link.object || link.object->isProtected() || !link.tables[0] || !link.tables[1])
 		return false;
 	const auto route = link.relationship ? link.relationship->getDiagramRoute() : scene->moduleMembershipRoute(link.tables[1]);
@@ -1251,10 +1362,10 @@ bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &s
 	return true;
 }
 
-bool ModelWidget::resetDiagramRoute(const QPointF &position)
+bool ModelWidget::resetDiagramRoute(const QPointF &position, RelationshipView *known)
 {
 	const double tolerance = 8.0 / viewport->transform().m11();
-	auto link = diagramLinkAt(position, tolerance);
+	auto link = known ? DiagramLink{known->getUnderlyingObject(), known, {}} : diagramLinkAt(position, tolerance);
 	if(!link.object)
 		link = diagramLinkEndAt(position, tolerance, false).first;
 	if(!link.object || link.object->isProtected())
@@ -1287,10 +1398,6 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 	{
 		if(type == QEvent::GraphicsSceneMouseRelease && event->button() == Qt::LeftButton)
 		{
-			const auto pending_click = diagram_optionality_click;
-			const bool click = pending_click && !diagram_drag_registered && event->modifiers() == Qt::NoModifier &&
-					(event->screenPos() - diagram_press_screen).manhattanLength() < QApplication::startDragDistance();
-			diagram_optionality_click.clear();
 			if(diagram_drag_registered && diagram_resize_edges)
 			{
 				table_route_edits.clear();
@@ -1309,19 +1416,6 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 				setDiagramResizeCursor({});
 			else
 				viewport->unsetCursor();
-			if(click)
-				if(auto *view = diagramOptionalityAt(event->scenePos()); view && view->getUnderlyingObject() == pending_click)
-					if(const auto link = Mdm::describeLink(pending_click))
-					{
-						const auto error = Mdm::setRelationshipMandatory(db_model, op_list, pending_click, !link->mandatory);
-						if(error.isEmpty())
-						{
-							setModified(true);
-							emit s_objectModified();
-						}
-						else
-							Messagebox::alert(error);
-					}
 			return true;
 		}
 		if(type != QEvent::GraphicsSceneMouseMove)
@@ -4250,7 +4344,9 @@ void ModelWidget::cancelObjectAddition()
 	//Reset the new object type to a invalid one forcing the user to select a correct type again
 	new_obj_type=ObjectType::BaseObject;
 	mdm_drag_kind.reset();
-	diagram_optionality_click.clear();
+	diagram_field_press = {};
+	diagram_optionality_timer.stop();
+	diagram_pending_optionality.clear();
 	if(diagram_drag_registered && diagram_resize_edges)
 	{
 		table_route_edits.clear();

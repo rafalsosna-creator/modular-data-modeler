@@ -3,17 +3,23 @@
 #define MDMCOLUMNFORM_H
 
 class DatabaseModel;
+class Column;
 class OperationList;
 class Table;
 class QWidget;
+class QString;
 
 namespace Mdm
 {
 
 enum class ColumnDialogResult { Cancelled, Created, Advanced };
+enum class ColumnField { Optionality, Name, Type };
 
 bool canAddColumn(Table *table);
+bool canEditColumn(Column *column);
 ColumnDialogResult createColumn(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table);
+QString setColumnMandatory(DatabaseModel *model, OperationList *operations, Column *column, bool mandatory);
+bool editColumn(QWidget *parent, DatabaseModel *model, OperationList *operations, Column *column, ColumnField field);
 
 }
 

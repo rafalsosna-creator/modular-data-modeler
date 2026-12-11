@@ -38,6 +38,8 @@
 #include "newobjectoverlaywidget.h"
 #include "layerswidget.h"
 
+namespace Mdm { enum class ColumnField; }
+
 class PgModelerGuiPlugin;
 class CodePreviewWidget;
 class BaseObjectWidget;
@@ -287,7 +289,16 @@ class __libgui ModelWidget: public QWidget {
 		QPoint mdm_drag_origin;
 		bool mdm_drag_moved = false;
 		QPointer<BaseGraphicObject> diagram_drag_object;
-		QPointer<BaseRelationship> diagram_optionality_click;
+		struct DiagramField
+		{
+			QPointer<BaseObjectView> view;
+			Mdm::ColumnField field;
+		};
+		DiagramField diagram_field_press {};
+		QPoint diagram_field_press_screen;
+		bool diagram_field_dragged = false;
+		QPointer<BaseRelationship> diagram_pending_optionality;
+		QTimer diagram_optionality_timer;
 		QPointer<BaseTableView> diagram_drag_table;
 		QPointF diagram_press_position;
 		QPoint diagram_press_screen;
@@ -308,8 +319,11 @@ class __libgui ModelWidget: public QWidget {
 		DiagramLink diagramLinkAt(const QPointF &position, double tolerance);
 		std::pair<DiagramLink, unsigned> diagramLinkEndAt(const QPointF &position, double tolerance, bool allow_table_interior);
 		RelationshipView *diagramOptionalityAt(const QPointF &position);
-		bool beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position, RelationshipView *known = nullptr);
-		bool resetDiagramRoute(const QPointF &position);
+		DiagramField diagramFieldAt(const QPointF &position);
+		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
+		void toggleDiagramRelationshipOptionality(BaseRelationship *relationship);
+		bool beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position);
+		bool resetDiagramRoute(const QPointF &position, RelationshipView *known = nullptr);
 		struct MdmTableRouteEdit
 		{
 			QPointer<BaseGraphicObject> object;
