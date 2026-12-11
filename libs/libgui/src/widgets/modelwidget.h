@@ -306,6 +306,7 @@ class __libgui ModelWidget: public QWidget {
 		std::array<QPointer<BaseTableView>, 2> diagram_route_tables;
 		std::array<DiagramAnchor, 2> diagram_previous_anchors;
 		QPointF diagram_route_grab_point;
+		std::array<QPointF, 2> diagram_route_ends;
 		unsigned diagram_anchor_index = 0;
 		Qt::Edges diagram_resize_edges;
 		bool diagram_resize_hover = false;

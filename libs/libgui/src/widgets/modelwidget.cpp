@@ -93,28 +93,6 @@ Qt::CursorShape resizeCursor(Qt::Edges edges)
 	return horizontal ? Qt::SizeHorCursor : Qt::SizeVerCursor;
 }
 
-DiagramAnchor moveDiagramAnchor(const QRectF &bounds, DiagramAnchor anchor, const QPointF &delta)
-{
-	const auto position = RelationshipView::anchorGeometry(bounds, anchor).first + delta;
-	const bool vertical = anchor.side == DiagramSide::Left || anchor.side == DiagramSide::Right;
-	const double start = vertical ? bounds.top() : bounds.left();
-	const double length = vertical ? bounds.height() : bounds.width();
-	double coordinate = vertical ? position.y() : position.x();
-	if(ObjectsScene::isAlignObjectsToGrid())
-	{
-		const double grid = ObjectsScene::getGridSize();
-		const double first = std::ceil((start + 0.05 * length) / grid) * grid;
-		const double last = std::floor((start + 0.95 * length) / grid) * grid;
-		if(first <= last)
-		{
-			const auto snapped = ObjectsScene::alignPointToGrid(position);
-			coordinate = std::clamp(vertical ? snapped.y() : snapped.x(), first, last);
-		}
-	}
-	anchor.offset = std::clamp((coordinate - start) / length, 0.05, 0.95);
-	return anchor;
-}
-
 QIcon mdmRelationshipIcon(Mdm::Kind kind, const QColor &color, bool outside_path)
 {
 	QPixmap pixmap(48, 48);
@@ -1347,9 +1325,12 @@ bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &s
 			diagram_route_grab_point = point;
 	}
 
+	diagram_route_ends = {route.front(), route.back()};
 	for(unsigned idx = 0; idx < diagram_route_tables.size(); ++idx)
+	{
 		diagram_route_tables[idx] = link.tables[idx];
-	diagram_previous_anchors = {};
+		diagram_previous_anchors[idx] = RelationshipView::anchorAt(link.tables[idx]->sceneBoundingRect(), diagram_route_ends[idx]);
+	}
 	if(link.relationship && !link.relationship->isSelected())
 	{
 		scene->clearSelection();
@@ -1451,24 +1432,27 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 			layout.anchors = {};
 			layout.route.clear();
 			std::optional<QPointF> through;
+			std::optional<std::array<QPointF, 2>> translated_ends;
 			if(diagram_drag_table)
 			{
 				const auto bounds = diagram_drag_table->sceneBoundingRect();
 				auto anchor = RelationshipView::anchorAt(bounds, event->scenePos());
 				if(ObjectsScene::isAlignObjectsToGrid())
-					anchor = moveDiagramAnchor(bounds, anchor, {});
+					anchor = RelationshipView::anchorOnSide(bounds, anchor.side, event->scenePos(), true);
 				if(anchor == old_layout.anchors[diagram_anchor_index])
 					return true;
 				layout.anchors[diagram_anchor_index] = anchor;
 			}
 			else
 			{
-				const auto position = diagram_route_grab_point + event->scenePos() - diagram_press_position;
+				const auto delta = event->scenePos() - diagram_press_position;
+				const auto position = diagram_route_grab_point + delta;
 				through = ObjectsScene::isAlignObjectsToGrid() ? ObjectsScene::alignPointToGrid(position) : position;
+				translated_ends = std::array<QPointF, 2>{diagram_route_ends[0] + delta, diagram_route_ends[1] + delta};
 			}
 			const bool membership = !dynamic_cast<BaseRelationship *>(diagram_drag_object.data());
 			auto routed = RelationshipView::routeMdmLink(diagram_route_tables[0], diagram_route_tables[1], layout,
-														RelationshipView::mdmRouteClearance(membership), through, diagram_previous_anchors);
+														RelationshipView::mdmRouteClearance(membership), through, diagram_previous_anchors, translated_ends);
 			if(routed.points.size() < 2)
 				return true;
 			layout.anchors[0] = RelationshipView::anchorAt(diagram_route_tables[0]->sceneBoundingRect(), routed.points.front());

@@ -352,21 +352,50 @@ BaseTableView *RelationshipView::getDiagramTable(BaseRelationship::TableId table
 	return table_idx == BaseRelationship::DstTable && mdm_display_target ? mdm_display_target.data() : tables[table_idx];
 }
 
+static double minimumMdmAnchorOffset(double side_length)
+{
+	const double corner_clearance = RoundedRectItem::DefaultRadius + 6 * BaseObjectView::getScreenDpiFactor() *
+									std::max(1.0, BaseObjectView::getFontFactor());
+	return side_length > 0 ? std::clamp(corner_clearance / side_length, 0.05, 0.5) : 0.5;
+}
+
+DiagramAnchor RelationshipView::anchorOnSide(const QRectF &bounds, DiagramSide side, const QPointF &position, bool snap)
+{
+	const bool vertical = side == DiagramSide::Left || side == DiagramSide::Right;
+	const double start = vertical ? bounds.top() : bounds.left();
+	const double length = vertical ? bounds.height() : bounds.width();
+	if(length <= 0)
+		return {side, 0.5};
+	const auto margin = minimumMdmAnchorOffset(length);
+	double coordinate = vertical ? position.y() : position.x();
+	if(snap)
+	{
+		const double grid = ObjectsScene::getGridSize();
+		const double first = std::ceil((start + margin * length) / grid) * grid;
+		const double last = std::floor((start + (1 - margin) * length) / grid) * grid;
+		if(first <= last)
+		{
+			const auto snapped = ObjectsScene::alignPointToGrid(position);
+			coordinate = std::clamp(vertical ? snapped.y() : snapped.x(), first, last);
+		}
+	}
+	return {side, std::clamp((coordinate - start) / length, margin, 1 - margin)};
+}
+
 DiagramAnchor RelationshipView::anchorAt(const QRectF &bounds, const QPointF &position)
 {
 	const double distances[] = {std::abs(position.x() - bounds.left()), std::abs(position.y() - bounds.top()),
 								std::abs(position.x() - bounds.right()), std::abs(position.y() - bounds.bottom())};
 	const auto index = std::min_element(std::begin(distances), std::end(distances)) - std::begin(distances);
-	const bool vertical = index == 0 || index == 2;
-	const double offset = vertical ? (position.y() - bounds.top()) / bounds.height() :
-									   (position.x() - bounds.left()) / bounds.width();
-	return {static_cast<DiagramSide>(index + 1), std::clamp(offset, 0.05, 0.95)};
+	return anchorOnSide(bounds, static_cast<DiagramSide>(index + 1), position);
 }
 
 QPair<QPointF, QPointF> RelationshipView::anchorGeometry(const QRectF &bounds, const DiagramAnchor &anchor)
 {
-	const auto x = bounds.left() + anchor.offset * bounds.width();
-	const auto y = bounds.top() + anchor.offset * bounds.height();
+	const auto x_margin = minimumMdmAnchorOffset(bounds.width());
+	const auto y_margin = minimumMdmAnchorOffset(bounds.height());
+	const auto x = bounds.left() + std::clamp(anchor.offset, x_margin, 1 - x_margin) * bounds.width();
+	const auto y = bounds.top() + std::clamp(anchor.offset, y_margin, 1 - y_margin) * bounds.height();
 	switch(anchor.side)
 	{
 		case DiagramSide::Left: return {QPointF(bounds.left(), y), QPointF(-1, 0)};
@@ -2865,7 +2894,8 @@ std::array<double, 2> RelationshipView::mdmRouteClearance(bool membership)
 
 RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source, BaseTableView *target,
 														 const DiagramLayout &layout, const std::array<double, 2> &stubs,
-														 std::optional<QPointF> through, std::array<DiagramAnchor, 2> previous)
+														 std::optional<QPointF> through, std::array<DiagramAnchor, 2> previous,
+														 std::optional<std::array<QPointF, 2>> translated_ends)
 {
 	const std::array<QRectF, 2> boxes {source->sceneBoundingRect(), target->sceneBoundingRect()};
 	const bool self = source == target;
@@ -2896,8 +2926,8 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 			}
 	}
 
-	using Score = std::tuple<bool, size_t, unsigned, double, double, double>;
-	const Score worst {true, std::numeric_limits<size_t>::max(), 0, 0, 0, 0};
+	using Score = std::tuple<bool, size_t, unsigned, double, double, double, double>;
+	const Score worst {true, std::numeric_limits<size_t>::max(), 0, 0, 0, 0, 0};
 	Score best_score = worst, fallback_score = worst;
 	MdmRoute best, fallback;
 	struct Detour
@@ -2922,8 +2952,10 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 				distance_from_pointer = std::min(distance_from_pointer, QLineF(*through, closest).length());
 			}
 		}
+		const auto end_distance = translated_ends ?
+				QLineF((*translated_ends)[0], points.front()).length() + QLineF((*translated_ends)[1], points.back()).length() : 0;
 		return Score(distance_from_pointer > 0.01, points.size(), candidate.changed_sides,
-					 distance_from_pointer, length, candidate.center_cost);
+					 distance_from_pointer, end_distance, length, candidate.center_cost);
 	};
 	const auto consider = [&](std::vector<QPointF> points, const Detour &candidate) {
 		points = cleanRoute(points, true);
@@ -2984,6 +3016,14 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 				detours.push_back(candidate);
 			};
 			std::array<DiagramAnchor, 2> ports {from, to};
+			if(translated_ends)
+			{
+				for(unsigned i = 0; i < 2; ++i)
+					if(layout.anchors[i].side == DiagramSide::Automatic)
+						ports[i] = anchorOnSide(boxes[i], ports[i].side, (*translated_ends)[i], ObjectsScene::isAlignObjectsToGrid());
+				route_ports(ports);
+				continue;
+			}
 			if(vertical_edge(from.side) == vertical_edge(to.side))
 			{
 				const bool vertical = vertical_edge(from.side);
@@ -2993,8 +3033,10 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 				for(unsigned i = 0; i < 2; ++i)
 				{
 					const bool free = layout.anchors[i].side == DiagramSide::Automatic;
-					low[i] = start[i] + size[i] * (free ? 0.05 : ports[i].offset);
-					high[i] = start[i] + size[i] * (free ? 0.95 : ports[i].offset);
+					const auto margin = minimumMdmAnchorOffset(size[i]);
+					const auto fixed = std::clamp(ports[i].offset, margin, 1 - margin);
+					low[i] = start[i] + size[i] * (free ? margin : fixed);
+					high[i] = start[i] + size[i] * (free ? 1 - margin : fixed);
 				}
 				const double overlap_start = std::max(low[0], low[1]), overlap_end = std::min(high[0], high[1]);
 				const double preference = through ? (vertical ? through->y() : through->x()) :
@@ -3020,10 +3062,7 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 							continue;
 						const auto [other, direction] = anchorGeometry(boxes[1 - i], ports[1 - i]);
 						const auto point = at_pointer ? *through : other + direction * stubs[1 - i];
-						const auto &box = boxes[i];
-						const bool vertical = vertical_edge(ports[i].side);
-						const double offset = vertical ? (point.y() - box.top()) / box.height() : (point.x() - box.left()) / box.width();
-						adjusted[i].offset = std::clamp(offset, 0.05, 0.95);
+						adjusted[i] = anchorOnSide(boxes[i], ports[i].side, point);
 					}
 					if(adjusted != ports)
 						route_ports(adjusted);

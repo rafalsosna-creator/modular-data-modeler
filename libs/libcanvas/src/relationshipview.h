@@ -586,13 +586,15 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		};
 		static MdmRoute routeMdmLink(BaseTableView *source, BaseTableView *target,
 									 const DiagramLayout &layout, const std::array<double, 2> &stubs,
-									 std::optional<QPointF> through = {}, std::array<DiagramAnchor, 2> previous = {});
+									 std::optional<QPointF> through = {}, std::array<DiagramAnchor, 2> previous = {},
+									 std::optional<std::array<QPointF, 2>> translated_ends = {});
 		static std::array<DiagramAnchor, 2> anchorsAfterMdmTableChange(BaseTableView *source, BaseTableView *target,
 														const std::array<DiagramAnchor, 2> &stationary, bool membership);
 		static std::array<double, 2> mdmRouteClearance(bool membership);
 		static QPen mdmLinePen();
 		static double mdmCornerRadius();
 		static DiagramAnchor anchorAt(const QRectF &bounds, const QPointF &position);
+		static DiagramAnchor anchorOnSide(const QRectF &bounds, DiagramSide side, const QPointF &position, bool snap = false);
 		static QPair<QPointF, QPointF> anchorGeometry(const QRectF &bounds, const DiagramAnchor &anchor);
 		static std::vector<QPointF> getAnchoredRoute(QPointF p0, QPointF dir0, double stub0,
 												  QPointF p1, QPointF dir1, double stub1, double mid_shift = 0);

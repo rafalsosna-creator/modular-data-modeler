@@ -6390,6 +6390,28 @@ void ModelWidgetTest::mdmRoutingMovesAcrossTableSidesWithFewestBends()
 	QVERIFY(std::abs(whole.points[1].y() - drag_point.y()) < 0.01);
 	QVERIFY(std::abs(whole.points[2].y() - drag_point.y()) < 0.01);
 
+	const bool grid_alignment = ObjectsScene::isAlignObjectsToGrid();
+	const auto restore_grid = qScopeGuard([&]() { ObjectsScene::setAlignObjectsToGrid(grid_alignment); });
+	ObjectsScene::setAlignObjectsToGrid(false);
+	const std::array<QPointF, 2> start {QPointF(left_bounds.right(), 110), QPointF(right_bounds.left(), 180)};
+	const QPointF delta(20, 12);
+	const QPointF grabbed((left_bounds.right() + right_bounds.left()) / 2, 145);
+	const auto bent = RelationshipView::routeMdmLink(left, right, {}, stubs, grabbed + delta,
+			{DiagramAnchor{DiagramSide::Right}, DiagramAnchor{DiagramSide::Left}},
+			std::array<QPointF, 2>{start[0] + delta, start[1] + delta});
+	QVERIFY(bent.unobstructed);
+	QCOMPARE(bent.points.size(), size_t(4));
+	QVERIFY(std::abs(bent.points.front().y() - (start[0].y() + delta.y())) < 0.01);
+	QVERIFY(std::abs(bent.points.back().y() - (start[1].y() + delta.y())) < 0.01);
+
+	const QRectF small_table(0, 0, 55, 40);
+	for(const auto corner : {small_table.topLeft(), small_table.topRight(), small_table.bottomLeft(), small_table.bottomRight()})
+	{
+		const auto anchor = RelationshipView::anchorAt(small_table, corner);
+		const auto position = RelationshipView::anchorGeometry(small_table, anchor).first;
+		QVERIFY(QLineF(corner, position).length() > RoundedRectItem::DefaultRadius);
+	}
+
 	DiagramLayout pinned;
 	pinned.anchors[1] = {DiagramSide::Bottom, 0.2};
 	const auto single = RelationshipView::routeMdmLink(left, right, pinned, stubs, {},
