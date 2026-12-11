@@ -106,6 +106,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		TextboxView *labels[3];
 		QGraphicsPathItem *mdm_symbols = nullptr;
 		QGraphicsPathItem *mdm_filled_symbol = nullptr;
+		QGraphicsSimpleTextItem *mdm_role_label = nullptr;
 		QPointer<BaseTableView> mdm_display_target;
 		QPointF mdm_endpoints[2];
 		std::optional<QPointF> mdm_optionality_point;
@@ -578,6 +579,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		BaseTableView *getDiagramTable(BaseRelationship::TableId table_idx) const;
 		std::vector<QPointF> getDiagramRoute() const;
 		bool isMdmRouted() const { return mdm_route_active; }
+		bool mdmRoleLabelAt(const QPointF &scene_position) const;
 		struct MdmRoute
 		{
 			std::vector<QPointF> points;

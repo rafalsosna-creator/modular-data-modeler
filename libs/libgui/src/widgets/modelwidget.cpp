@@ -1127,6 +1127,8 @@ ModelWidget::DiagramLink ModelWidget::diagramLinkAt(const QPointF &position, dou
 		if(dynamic_cast<BaseTableView *>(top))
 			return {};
 		auto *view = dynamic_cast<RelationshipView *>(top);
+		if(view && view->mdmRoleLabelAt(position))
+			return {};
 		if(view && Mdm::describeLink(view->getUnderlyingObject()))
 			return {view->getUnderlyingObject(), view, {view->getDiagramTable(BaseRelationship::SrcTable),
 														view->getDiagramTable(BaseRelationship::DstTable)}};

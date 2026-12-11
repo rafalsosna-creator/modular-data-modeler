@@ -6629,6 +6629,56 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 			QVERIFY(marker != items.end());
 			const auto glyph = static_cast<QGraphicsPathItem *>(*marker)->path();
 			QCOMPARE(glyph.toSubpathPolygons().size(), mandatory ? 1 : 2);
+
+			if(mandatory)
+			{
+				const auto label_item = std::find_if(items.begin(), items.end(), [](QGraphicsItem *item) {
+					auto *text = dynamic_cast<QGraphicsSimpleTextItem *>(item);
+					return text && text->text() == "relatedItem";
+				});
+				QVERIFY(label_item != items.end());
+				auto *label = static_cast<QGraphicsSimpleTextItem *>(*label_item);
+				QCOMPARE(label->brush().color(), QColor(Qt::white));
+				QCOMPARE(label->acceptedMouseButtons(), Qt::MouseButtons(Qt::NoButton));
+
+				const bool grid_alignment = ObjectsScene::isAlignObjectsToGrid();
+				const auto restore_grid = qScopeGuard([&]() { ObjectsScene::setAlignObjectsToGrid(grid_alignment); });
+				ObjectsScene::setAlignObjectsToGrid(false);
+				auto *target_view = relationship_view->getDiagramTable(BaseRelationship::DstTable);
+				static_cast<TableView *>(attributes->getOverlyingObject())->setLayoutPosition(QPointF(690, 500));
+				const auto source_box = source_view->sceneBoundingRect();
+				const auto target_box = target_view->sceneBoundingRect();
+				relationship->setLabelDistance(BaseRelationship::RelNameLabel, QPointF(220, 180));
+				for(bool vertical : {false, true})
+				{
+					const auto position = vertical ?
+							QPointF(source_box.center().x() - target_box.width() / 2, source_box.bottom() + 220) :
+							QPointF(source_box.right() + 220, source_box.center().y() - target_box.height() / 2);
+					target_view->setLayoutPosition(position);
+					relationship_view->invalidateRoute();
+					const auto route = relationship_view->getDiagramRoute();
+					QCOMPARE(route.size(), size_t(2));
+					QCOMPARE(std::abs(label->rotation()), vertical ? 90.0 : 0.0);
+					const auto direction = (route.back() - route.front()) / QLineF(route.front(), route.back()).length();
+					const auto center = label->mapToScene(label->boundingRect().center());
+					const auto delta = center - relationship_view->getMdmEndpoint(BaseRelationship::SrcTable);
+					const double gap = std::abs(direction.x() * delta.y() - direction.y() * delta.x()) - label->boundingRect().height() / 2;
+					const double factor = std::max(0.5, BaseObjectView::getFontFactor()) * BaseObjectView::getScreenDpiFactor();
+					QVERIFY(std::abs(gap - 3 * factor) < 0.1);
+					const double near_end = QPointF::dotProduct(delta, direction) - label->boundingRect().width() / 2;
+					QVERIFY(std::abs(near_end - 17 * factor) < 0.1);
+
+					const auto pos = label->pos();
+					const auto hit = view->mapFromScene(center);
+					QVERIFY(view->viewport()->rect().contains(hit));
+					QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, hit);
+					QTest::mouseMove(view->viewport(), hit + QPoint(40, 35));
+					QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, hit + QPoint(40, 35));
+					QCOMPARE(label->pos(), pos);
+					QVERIFY(relationship->getDiagramLayout().isEmpty());
+					QCOMPARE(relationship->getLabelDistance(BaseRelationship::RelNameLabel), QPointF(220, 180));
+				}
+			}
 		}
 	}
 

@@ -562,6 +562,9 @@ void RelationshipView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 	BaseObjectView::mousePressEvent(event);
 	this->setFlag(QGraphicsItem::ItemIsMovable, false);
 
+	if(mdmRoleLabelAt(event->scenePos()))
+		return;
+
 	if(!this->getUnderlyingObject()->isProtected())
 	{
 		BaseRelationship *base_rel=this->getUnderlyingObject();
@@ -569,8 +572,11 @@ void RelationshipView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 		//Resets the labels position when mid-button is pressed
 		if(event->buttons()==Qt::LeftButton && event->modifiers()==(Qt::AltModifier | Qt::ShiftModifier))
 		{
-			base_rel->resetLabelsDistance();
-			this->configureLabels();
+			if(!mdm_route_active)
+			{
+				base_rel->resetLabelsDistance();
+				this->configureLabels();
+			}
 
 			if(line_style == OrthogonalLines && !base_rel->getSegmentShifts().empty())
 			{
@@ -670,9 +676,9 @@ void RelationshipView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 			}
 
 			//Checks if there is some label selected
-			for(i=0; i < 3 && !sel_object; i++)
+			for(i=0; !mdm_route_active && i < 3 && !sel_object; i++)
 			{
-				if(labels[i])
+				if(labels[i] && labels[i]->isVisible())
 				{
 					rect.setTopLeft(labels[i]->pos());
 					rect.setSize(labels[i]->boundingRect().size());
@@ -958,10 +964,11 @@ void RelationshipView::configureLine()
 bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 {
 	mdm_optionality_point.reset();
+	if(mdm_role_label)
+		mdm_role_label->hide();
 	const auto link = Mdm::describeLink(getUnderlyingObject());
 	if(!link)
 	{
-		labels[BaseRelationship::RelNameLabel]->setRotation(0);
 		if(mdm_symbols)
 		{
 			mdm_symbols->hide();
@@ -981,34 +988,9 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 	descriptor->hide();
 	obj_shadow->hide();
 	obj_selection->hide();
-	for(auto id : {BaseRelationship::SrcCardLabel, BaseRelationship::DstCardLabel})
-		if(labels[id])
-			labels[id]->hide();
-	auto *label = labels[BaseRelationship::RelNameLabel];
-	label->setVisible(!hide_name_label && !link->role.isEmpty());
-	if(label->isVisible())
-	{
-		auto *textbox = static_cast<Textbox *>(label->getUnderlyingObject());
-		if(textbox->getComment() != link->role)
-		{
-			textbox->setComment(link->role);
-			textbox->setModified(true);
-		}
-		if(geometry.points.size() >= 2)
-		{
-			double angle = 0;
-			const auto pivot = label->boundingRect().center();
-			const auto center = getDescriptorPosition(geometry.points, pivot.x(), VertSpacing, angle);
-			angle = std::remainder(angle, 180.0);
-			const auto offset = QTransform().rotate(angle).map(QPointF(0, pivot.y() + VertSpacing));
-			label->setTransformOriginPoint(pivot);
-			label->setRotation(angle);
-			const auto position = center + offset - pivot;
-			configureLabelPosition(BaseRelationship::RelNameLabel, position.x(), position.y());
-			label->setColorStyle(Qt::NoBrush, QPen(Qt::NoPen));
-			textbox->setModified(true);
-		}
-	}
+	for(auto *label : labels)
+		if(label)
+			label->hide();
 
 	if(!mdm_symbols)
 	{
@@ -1092,15 +1074,60 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 		QPainterPath markers;
 		const double circle = length + radius + factor;
 		mdm_optionality_point = at_fk->map(QPointF(circle, 0));
+		double glyph_end = length;
 		if(!link->mandatory)
+		{
 			markers.addEllipse(QPointF(circle, 0), radius, radius);
+			glyph_end = circle + radius;
+		}
 		if(link->kind == Mdm::Kind::Ownership && !link->in_path)
 		{
-			const double stroke = (link->mandatory ? length : circle + radius) + 4 * factor;
-			markers.moveTo(stroke, -half_width);
-			markers.lineTo(stroke, half_width);
+			glyph_end += 4 * factor;
+			markers.moveTo(glyph_end, -half_width);
+			markers.lineTo(glyph_end, half_width);
 		}
 		open.addPath(at_fk->map(markers));
+
+		if(!hide_name_label && !link->role.isEmpty())
+		{
+			if(!mdm_role_label)
+			{
+				mdm_role_label = new QGraphicsSimpleTextItem;
+				mdm_role_label->setBrush(Qt::white);
+				mdm_role_label->setPen(Qt::NoPen);
+				mdm_role_label->setZValue(3);
+				mdm_role_label->setAcceptedMouseButtons(Qt::NoButton);
+				addToGroup(mdm_role_label);
+			}
+			auto font = getFontStyle(Attributes::Label).font();
+			if(font.pointSizeF() > 0)
+				font.setPointSizeF(font.pointSizeF() * 0.90);
+			mdm_role_label->setFont(font);
+			mdm_role_label->setText(link->role);
+
+			// Use the first straight segment at the FK, even on a long or bent route.
+			const auto to_fk = at_fk->inverted();
+			double straight_length = 0;
+			for(const auto &point : points)
+			{
+				const auto local = to_fk.map(point);
+				if(std::abs(local.y()) > 0.01 || local.x() < straight_length - 0.01)
+					break;
+				straight_length = std::max(straight_length, local.x());
+			}
+			const auto rect = mdm_role_label->boundingRect();
+			const double gap = 3 * factor;
+			const double start = std::clamp(straight_length - rect.width() - gap, 0.0, glyph_end + gap);
+			const double clearance = start < glyph_end ? half_width + gap : gap;
+			const auto direction = QPointF(at_fk->m11(), at_fk->m12());
+			const auto angle = std::remainder(-QLineF(QPointF(), direction).angle(), 180.0);
+			const auto normal_offset = QTransform().rotate(angle).map(QPointF(0, -clearance - rect.height() / 2));
+			const auto center = at_fk->map(QPointF(start + rect.width() / 2, 0)) + normal_offset;
+			mdm_role_label->setTransformOriginPoint(rect.center());
+			mdm_role_label->setRotation(angle);
+			mdm_role_label->setPos(center - rect.center());
+			mdm_role_label->show();
+		}
 	}
 
 	auto pen = getLinePen();
@@ -1114,6 +1141,12 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 	mdm_filled_symbol->setPath(filled);
 	mdm_filled_symbol->setVisible(!filled.isEmpty());
 	return true;
+}
+
+bool RelationshipView::mdmRoleLabelAt(const QPointF &scene_position) const
+{
+	return mdm_role_label && mdm_role_label->isVisible() &&
+			mdm_role_label->boundingRect().contains(mdm_role_label->mapFromScene(scene_position));
 }
 
 void RelationshipView::swapIdentifierTables()
@@ -4412,6 +4445,8 @@ void RelationshipView::configureBoundingRect()
 	}
 
 	bounding_rect = rel_shape.boundingRect();
+	if(mdm_role_label && mdm_role_label->isVisible())
+		bounding_rect = bounding_rect.united(mdm_role_label->mapRectToItem(this, mdm_role_label->boundingRect()));
 }
 
 void RelationshipView::paint(QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget)
