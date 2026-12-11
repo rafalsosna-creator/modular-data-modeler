@@ -5697,7 +5697,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	auto *billing = create_fk(ledger, address, "led_perempadr_billing", "perempadr_billing", false);
 	auto *note = new Column;
 	note->setName("contactNote");
-	note->setType(PgSqlType("text"));
+	note->setType(PgSqlType::parseString("varchar(51)"));
 	person->addColumn(note);
 	person->resetHashCode();
 	person->setModified(true);
@@ -5729,22 +5729,26 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	widget.getOperationList()->undoOperation();
 	QVERIFY(!note->isNotNull());
 
-	const auto edit_field = [&](TableObjectView::ChildObjectId part, const QString &name, const QString &type) {
+	const auto edit_field = [&](TableObjectView::ChildObjectId part, const QString &name, const QString &type, const QString &expected_type) {
 		const auto hit = column_part(note, part);
 		QVERIFY(viewport->viewport()->rect().contains(hit));
 		bool found = false;
+		QStringList offered_types;
 		QTimer::singleShot(0, &widget, [&]() {
 			auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 			if(!dialog || dialog->objectName() != "mdm_edit_column_form")
 				return;
 			auto *name_edit = dialog->findChild<QLineEdit *>("mdm_edit_column_name");
-			auto *type_edit = dialog->findChild<QComboBox *>("type_cmb");
+			auto *type_edit = dialog->findChild<QComboBox *>("mdm_edit_column_type");
 			auto *optional = dialog->findChild<QCheckBox *>("mdm_edit_column_optional");
 			found = name_edit && type_edit && optional;
 			if(found)
 			{
+				for(int idx = 0; idx < type_edit->count(); ++idx)
+					offered_types << type_edit->itemText(idx);
 				name_edit->setText(name);
-				type_edit->setCurrentText(type);
+				if(!type.isEmpty())
+					type_edit->setCurrentText(type);
 				optional->setChecked(false);
 				dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 			}
@@ -5753,14 +5757,17 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 		});
 		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, hit);
 		QVERIFY(found);
+		const QStringList standard_types {"smallint", "integer", "bigint", "numeric", "boolean", "text",
+										  "varchar", "date", "time", "timestamptz", "uuid", "bytea"};
+		QCOMPARE(offered_types, standard_types);
 		QCOMPARE(note->getName(), name);
-		QCOMPARE(~note->getType(), type);
+		QCOMPARE(note->getType().getTypeSql(), expected_type);
 		QVERIFY(note->isNotNull());
 	};
-	edit_field(TableObjectView::NameLabel, "contactDetail", "text");
-	edit_field(TableObjectView::TypeLabel, "contactDetail", "integer");
+	edit_field(TableObjectView::NameLabel, "contactDetail", {}, "varchar(51)");
+	edit_field(TableObjectView::TypeLabel, "contactDetail", "integer", "integer");
 	widget.getOperationList()->undoOperation();
-	QCOMPARE(~note->getType(), QStringLiteral("text"));
+	QCOMPARE(note->getType().getTypeSql(), QStringLiteral("varchar(51)"));
 
 	const auto center = [&](Table *table) {
 		auto *view = dynamic_cast<TableView *>(table->getOverlyingObject());

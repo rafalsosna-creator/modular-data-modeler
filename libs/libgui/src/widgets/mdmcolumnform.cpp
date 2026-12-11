@@ -15,11 +15,15 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <algorithm>
 #include <memory>
 
 namespace
 {
+
+const QStringList StandardColumnTypes {"smallint", "integer", "bigint", "numeric", "boolean", "text",
+									   "varchar", "date", "time", "timestamptz", "uuid", "bytea"};
 
 QString tr(const char *text)
 {
@@ -203,7 +207,7 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	optional.setObjectName(QStringLiteral("mdm_column_optional"));
 	QComboBox type;
 	type.setObjectName(QStringLiteral("mdm_column_type"));
-	type.addItems({"smallint", "integer", "bigint", "numeric", "boolean", "text", "varchar", "date", "time", "timestamptz", "uuid", "bytea"});
+	type.addItems(StandardColumnTypes);
 	type.setCurrentText(QStringLiteral("text"));
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
@@ -280,8 +284,27 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 	name.setMaxLength(BaseObject::ObjectNameMaxLength);
 	name.setObjectName(QStringLiteral("mdm_edit_column_name"));
 	PgSQLTypeWidget type;
-	type.setObjectName(QStringLiteral("mdm_edit_column_type"));
-	type.setAttributes(source->getType(), model, true, UserTypeConfig::AllUserTypes, true, false);
+	auto &type_choices = *type.type_cmb;
+	type_choices.setObjectName(QStringLiteral("mdm_edit_column_type"));
+	auto original_type = source->getType();
+	type.setAttributes(original_type, model, true, UserTypeConfig::AllUserTypes, true, false);
+	auto base_type = original_type.getTypeName(false);
+	if(base_type == "timestamp with time zone")
+		base_type = QStringLiteral("timestamptz");
+	else if(base_type == "character varying")
+		base_type = QStringLiteral("varchar");
+	const int original_index = original_type.getDimension() == 0 && !original_type.isUserType() ?
+								StandardColumnTypes.indexOf(base_type) : -1;
+	{
+		const QSignalBlocker blocking(&type_choices);
+		type_choices.setEditable(false);
+		type_choices.clear();
+		type_choices.addItems(StandardColumnTypes);
+		type_choices.setPlaceholderText(tr("Current type (%1)").arg(original_type.getTypeSql()));
+		type_choices.setCurrentIndex(-1);
+	}
+	type_choices.setCurrentIndex(original_index);
+	const auto initial_type = original_index < 0 ? original_type : type.getPgSQLType();
 	QCheckBox optional(tr("Optional"));
 	optional.setObjectName(QStringLiteral("mdm_edit_column_optional"));
 	optional.setChecked(!source->isNotNull());
@@ -294,7 +317,7 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 		name.selectAll();
 	}
 	else
-		type.type_cmb->setFocus();
+		type_choices.setFocus();
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
 	error.setWordWrap(true);
@@ -305,7 +328,21 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
 		const auto new_name = name.text().trimmed();
-		auto new_type = type.getPgSQLType();
+		auto new_type = original_type;
+		if(type_choices.currentIndex() >= 0)
+		{
+			try
+			{
+				auto selected_type = type.getPgSQLType();
+				if(type_choices.currentIndex() != original_index || !selected_type.isExactTo(initial_type))
+					new_type = selected_type;
+			}
+			catch(Exception &failure)
+			{
+				error.setText(failure.getErrorMessage());
+				return;
+			}
+		}
 		const bool mandatory = !optional.isChecked();
 		if(new_name == source->getName() && new_type.isExactTo(source->getType()) && mandatory == source->isNotNull())
 		{
