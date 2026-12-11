@@ -40,6 +40,9 @@ class __libcore BaseRelationship: public BaseGraphicObject  {
 	//! \brief Gives the class its own tr(), so the texts it translates are in the context BaseRelationship
 	Q_DECLARE_TR_FUNCTIONS(BaseRelationship)
 
+	private:
+		QString xml_src_table, xml_dst_table, xml_reference_fk;
+
 	public:
 		//! \brief Constants used to assign the type to relationship
 		enum RelType: unsigned {

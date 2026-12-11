@@ -5503,6 +5503,11 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	QVERIFY(Mdm::defaultRoot(model, schema));
 	QVERIFY(model->getTable("billing.app_invoice"));
 
+	auto *relation = model->getRelationship(product, customer, reference);
+	QVERIFY(relation);
+	const auto previous_xml = relation->getSourceCode(SchemaParser::XmlCode);
+	QVERIFY(previous_xml.contains(QStringLiteral("dst-table=\"public.app_customer\"")));
+	QVERIFY(previous_xml.contains(QStringLiteral("reference-fk=\"catprd_appcus_customer\"")));
 	configure("suite", "ste");
 	QCOMPARE(Mdm::defaultRoot(model, schema)->getName(), QStringLiteral("suite_m"));
 	QCOMPARE(customer->getName(), QStringLiteral("ste_customer"));
@@ -5512,6 +5517,9 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	QVERIFY(directory.isValid());
 	const auto file = directory.filePath("default-root.dbm");
 	widget.saveModel(file);
+	const auto saved_xml = UtilsNs::loadFile(file);
+	QVERIFY(saved_xml.contains("dst-table=\"public.ste_customer\""));
+	QVERIFY(saved_xml.contains("reference-fk=\"catprd_stecus_customer\""));
 	verifyUpstreamMdmExport(file, true);
 	ModelWidget loaded;
 	loaded.getDatabaseModel()->createSystemObjects(false);

@@ -353,11 +353,12 @@ void BaseRelationship::setRelationshipAttributes()
 		attributes[Attributes::SrcRequired] = (src_mandatory ? Attributes::True : "");
 		attributes[Attributes::DstRequired] = (dst_mandatory ? Attributes::True : "");
 
-		if(src_table)
-			attributes[Attributes::SrcTable] = src_table->getName(true);
-
-		if(dst_table)
-			attributes[Attributes::DstTable] = dst_table->getName(true);
+		xml_src_table = src_table ? src_table->getName(true) : QString();
+		xml_dst_table = dst_table ? dst_table->getName(true) : QString();
+		xml_reference_fk = reference_fk ? reference_fk->getName() : QString();
+		attributes[Attributes::SrcTable] = xml_src_table;
+		attributes[Attributes::DstTable] = xml_dst_table;
+		attributes[Attributes::ReferenceFk] = xml_reference_fk;
 
 		attributes[Attributes::Points] = "";
 		for(auto &pnt : points)
@@ -408,8 +409,6 @@ void BaseRelationship::setRelationshipAttributes()
 		}
 
 		attributes[Attributes::CustomColor] = (custom_color != Qt::transparent ? custom_color.name() : "");
-		attributes[Attributes::ReferenceFk] = (reference_fk ? reference_fk->getName() : "");
-
 		setFadedOutAttribute();
 		setLayersAttribute();
 	}
@@ -421,6 +420,13 @@ void BaseRelationship::setRelationshipAttributes()
 
 QString BaseRelationship::getCachedCode(unsigned def_type)
 {
+	// Renaming a table or constraint can leave the relationship object untouched.
+	if(def_type == SchemaParser::XmlCode && !code_invalidated &&
+			(xml_src_table != (src_table ? src_table->getName(true) : QString()) ||
+			 xml_dst_table != (dst_table ? dst_table->getName(true) : QString()) ||
+			 xml_reference_fk != (reference_fk ? reference_fk->getName() : QString())))
+		BaseGraphicObject::setCodeInvalidated(true);
+
 	if(!code_invalidated &&
 			((!cached_code[def_type].isEmpty()) ||
 			 (def_type==SchemaParser::XmlCode  && !cached_reduced_code.isEmpty())))
