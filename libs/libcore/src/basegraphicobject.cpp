@@ -20,6 +20,7 @@
 */
 
 #include "basegraphicobject.h"
+#include <limits>
 
 bool BaseGraphicObject::updates_enabled { true };
 
@@ -133,8 +134,9 @@ void BaseGraphicObject::setPositionAttribute(const QPointF &pos, const QString &
 		return;
 
 	attributes[Attributes::Id] = id;
-	attributes[Attributes::XPos] = QString("%1").arg(pos.x());
-	attributes[Attributes::YPos] = QString("%1").arg(pos.y());
+	constexpr int coordinate_precision = std::numeric_limits<qreal>::max_digits10;
+	attributes[Attributes::XPos] = QString::number(pos.x(), 'g', coordinate_precision);
+	attributes[Attributes::YPos] = QString::number(pos.y(), 'g', coordinate_precision);
 	attributes[pos_attr] =
 			schparser.getSourceCode(Attributes::Position, attributes, SchemaParser::XmlCode);
 }

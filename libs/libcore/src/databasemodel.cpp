@@ -45,17 +45,35 @@ bool isMdmCatalogArtifact(Table *table)
 	return Mdm::translationOwner(table) || (Mdm::isDictionary(table) && Mdm::describe(table));
 }
 
-QByteArray saveDiagramLayout(DatabaseModel *model)
+QJsonArray diagramRouteToJson(const std::vector<QPointF> &points)
+{
+	QJsonArray route;
+	for(const auto &point : points)
+		route.append(QJsonArray{point.x(), point.y()});
+	return route;
+}
+
+QByteArray saveDiagramLayout(DatabaseModel *model, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
 {
 	QJsonArray entries;
 	for(auto type : diagram_layout_types)
 	{
 		for(auto *object : *model->getObjectList(type))
 		{
-			const auto &layout = static_cast<BaseGraphicObject *>(object)->getDiagramLayout();
-			if(layout.isEmpty())
+			auto *graphic = static_cast<BaseGraphicObject *>(object);
+			const auto &layout = graphic->getDiagramLayout();
+			const auto rendered = rendered_routes.constFind(graphic);
+			const auto *snapshot = rendered != rendered_routes.cend() ? &rendered.value() :
+				(layout.route_snapshot ? &*layout.route_snapshot : nullptr);
+			if(layout.isEmpty() && !snapshot)
 				continue;
 			QJsonObject entry {{"object", object->getSignature()}, {"type", static_cast<int>(type)}};
+			if(auto *link = dynamic_cast<BaseRelationship *>(graphic); link && link->getReferenceForeignKey())
+			{
+				entry.insert("fk-source", link->getTable(BaseRelationship::SrcTable)->getSignature());
+				entry.insert("fk-target", link->getTable(BaseRelationship::DstTable)->getSignature());
+				entry.insert("fk-name", link->getReferenceForeignKey()->getName());
+			}
 			if(layout.table_size.isValid())
 				entry.insert("size", QJsonArray{layout.table_size.width(), layout.table_size.height()});
 			if(type == ObjectType::Table && layout.catalog_folded)
@@ -65,11 +83,13 @@ QByteArray saveDiagramLayout(DatabaseModel *model)
 				anchors.append(QJsonArray{static_cast<int>(anchor.side), anchor.offset});
 			entry.insert("anchors", anchors);
 			if(!layout.route.empty())
+				entry.insert("route", diagramRouteToJson(layout.route));
+			if(snapshot)
 			{
-				QJsonArray route;
-				for(const auto &point : layout.route)
-					route.append(QJsonArray{point.x(), point.y()});
-				entry.insert("route", route);
+				QJsonArray bounds;
+				for(const auto &box : snapshot->bounds)
+					bounds.append(QJsonArray{box.x(), box.y(), box.width(), box.height()});
+				entry.insert("rendered-route", QJsonObject{{"bounds", bounds}, {"points", diagramRouteToJson(snapshot->points)}});
 			}
 			entries.append(entry);
 		}
@@ -92,15 +112,53 @@ QJsonArray readDiagramLayout(const QString &xml)
 	return QJsonDocument::fromJson(QByteArray::fromBase64(xml.mid(start, end - start).toLatin1())).array();
 }
 
+std::vector<QPointF> readDiagramRoute(const QJsonArray &points)
+{
+	std::vector<QPointF> route;
+	for(const auto &value : points)
+	{
+		const auto point = value.toArray();
+		if(point.size() != 2 || !point.at(0).isDouble() || !point.at(1).isDouble())
+			return {};
+		const QPointF next(point.at(0).toDouble(), point.at(1).toDouble());
+		if(!route.empty() && std::abs(route.back().x() - next.x()) > 0.001 &&
+				std::abs(route.back().y() - next.y()) > 0.001)
+			return {};
+		route.push_back(next);
+	}
+	return route.size() >= 2 ? std::move(route) : std::vector<QPointF>{};
+}
+
 void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
 {
+	QHash<const Constraint *, BaseRelationship *> foreign_key_links;
+	for(auto *object : *model->getObjectList(ObjectType::BaseRelationship))
+	{
+		auto *link = static_cast<BaseRelationship *>(object);
+		if(auto *key = link->getReferenceForeignKey())
+			foreign_key_links.insert(key, link);
+	}
 	for(const auto &value : entries)
 	{
 		const auto entry = value.toObject();
 		const auto type = static_cast<ObjectType>(entry.value("type").toInt(-1));
 		if(std::find(diagram_layout_types.begin(), diagram_layout_types.end(), type) == diagram_layout_types.end())
 			continue;
-		auto *object = dynamic_cast<BaseGraphicObject *>(model->getObject(entry.value("object").toString(), type));
+		BaseGraphicObject *object = nullptr;
+		const auto fk_name = entry.value("fk-name").toString();
+		if(type == ObjectType::BaseRelationship && !fk_name.isEmpty())
+		{
+			auto *source = model->getTable(entry.value("fk-source").toString());
+			auto *target = model->getTable(entry.value("fk-target").toString());
+			if(source && target)
+			{
+				auto *link = foreign_key_links.value(source->getConstraint(fk_name));
+				if(link && link->getTable(BaseRelationship::DstTable) == target)
+					object = link;
+			}
+		}
+		else
+			object = dynamic_cast<BaseGraphicObject *>(model->getObject(entry.value("object").toString(), type));
 		if(!object)
 			continue;
 		DiagramLayout layout;
@@ -118,26 +176,23 @@ void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
 			if(side > 0 && side <= static_cast<int>(DiagramSide::Bottom) && offset >= 0 && offset <= 1)
 				layout.anchors[idx] = {static_cast<DiagramSide>(side), offset};
 		}
-		std::vector<QPointF> route;
-		for(const auto &value : entry.value("route").toArray())
+		if(layout.anchors[0].side != DiagramSide::Automatic && layout.anchors[1].side != DiagramSide::Automatic)
+			layout.route = readDiagramRoute(entry.value("route").toArray());
+		const auto rendered = entry.value("rendered-route").toObject();
+		const auto bounds = rendered.value("bounds").toArray();
+		if(bounds.size() == 2)
 		{
-			const auto point = value.toArray();
-			if(point.size() != 2 || !point.at(0).isDouble() || !point.at(1).isDouble())
+			DiagramRouteSnapshot snapshot;
+			for(int i = 0; i < 2; ++i)
 			{
-				route.clear();
-				break;
+				const auto box = bounds.at(i).toArray();
+				if(box.size() == 4 && std::all_of(box.begin(), box.end(), [](const auto &number) { return number.isDouble(); }))
+					snapshot.bounds[i] = QRectF(box.at(0).toDouble(), box.at(1).toDouble(), box.at(2).toDouble(), box.at(3).toDouble());
 			}
-			const QPointF next(point.at(0).toDouble(), point.at(1).toDouble());
-			if(!route.empty() && std::abs(route.back().x() - next.x()) > 0.001 &&
-					std::abs(route.back().y() - next.y()) > 0.001)
-			{
-				route.clear();
-				break;
-			}
-			route.push_back(next);
+			snapshot.points = readDiagramRoute(rendered.value("points").toArray());
+			if(snapshot.bounds[0].isValid() && snapshot.bounds[1].isValid() && !snapshot.points.empty())
+				layout.route_snapshot = std::move(snapshot);
 		}
-		if(route.size() >= 2 && layout.anchors[0].side != DiagramSide::Automatic && layout.anchors[1].side != DiagramSide::Automatic)
-			layout.route = std::move(route);
 		object->setDiagramLayout(layout);
 		if(auto *table = dynamic_cast<BaseTable *>(object))
 			table->resetHashCode();
@@ -7607,9 +7662,16 @@ BaseRelationship *DatabaseModel::createRelationship()
 			added to the table after its creation. */
 			if(attribs[Attributes::Type]==Attributes::RelationshipFk)
 			{
+				auto *source = dynamic_cast<Table *>(tables[0]);
+				auto *target = dynamic_cast<Table *>(tables[1]);
+				const auto fk_name = attribs[Attributes::ReferenceFk];
+				auto *key = source && !fk_name.isEmpty() ? source->getConstraint(fk_name) : nullptr;
 				base_rel=new BaseRelationship(BaseRelationship::RelationshipFk, tables[0], tables[1], src_mand, dst_mand);
 				base_rel->setName(attribs[Attributes::Name]);
 				base_rel->setAlias(attribs[Attributes::Alias]);
+				if(key && key->getConstraintType() == ConstraintType::ForeignKey &&
+						key->getReferencedTable() == target && !getRelationship(source, target, key))
+					base_rel->setReferenceForeignKey(key);
 				addRelationship(base_rel);
 
 				/* If the source table doesn't have any fk that references the destination table indicates that the relationship
@@ -8825,7 +8887,8 @@ std::vector<BaseObject *> DatabaseModel::getCreationOrder(BaseObject *object, bo
 	return created_objs;
 }
 
-void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file)
+void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file,
+							 const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
 {
 	try
 	{
@@ -8837,7 +8900,7 @@ void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType de
 				// Older pgModeler releases assume the model root is the document's last node.
 				const auto root = contents.indexOf("<dbmodel");
 				if(root >= 0)
-					contents.insert(root, saveDiagramLayout(this));
+					contents.insert(root, saveDiagramLayout(this, rendered_routes));
 			}
 			UtilsNs::saveFile(filename, contents);
 

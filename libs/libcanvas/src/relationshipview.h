@@ -580,6 +580,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		std::optional<QPointF> getMdmOptionalityPoint() const;
 		BaseTableView *getDiagramTable(BaseRelationship::TableId table_idx) const;
 		std::vector<QPointF> getDiagramRoute() const;
+		std::optional<DiagramRouteSnapshot> renderedMdmRoute() const;
 		bool isMdmRouted() const { return mdm_route_active; }
 		bool mdmRoleLabelAt(const QPointF &scene_position) const;
 		bool hasFoldedDiagramEnd() const;

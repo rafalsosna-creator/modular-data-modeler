@@ -33,8 +33,10 @@ this is treated in the BaseObjectView class on libobjrenderer library
 
 #include <QObject>
 #include <QPointF>
+#include <QRectF>
 #include <QSizeF>
 #include <array>
+#include <optional>
 #include <vector>
 #include "baseobject.h"
 
@@ -55,16 +57,23 @@ struct DiagramAnchor
 	bool operator==(const DiagramAnchor &other) const { return side == other.side && offset == other.offset; }
 };
 
+struct DiagramRouteSnapshot
+{
+	std::array<QRectF, 2> bounds;
+	std::vector<QPointF> points;
+};
+
 struct DiagramLayout
 {
 	QSizeF table_size;
 	std::array<DiagramAnchor, 2> anchors;
 	std::vector<QPointF> route;
 	bool catalog_folded = false;
+	std::optional<DiagramRouteSnapshot> route_snapshot;
 
 	bool isEmpty() const
 	{
-		return !table_size.isValid() && route.empty() && !catalog_folded &&
+		return !table_size.isValid() && route.empty() && !catalog_folded && !route_snapshot &&
 				anchors[0].side == DiagramSide::Automatic && anchors[1].side == DiagramSide::Automatic;
 	}
 };

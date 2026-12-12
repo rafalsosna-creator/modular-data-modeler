@@ -639,9 +639,9 @@ class __libgui ModelWidget: public QWidget {
 		 * scene rect that no operation is done. */
 		void adjustSceneRect(bool use_model_rect, bool expand_only = false);
 
-		/*! \brief When use_model_rect is true (the default), applies adjustSceneRect(true) to the
-		 * active scene (unchanged legacy behavior, pulling from DatabaseModel's single saved
-		 * scene-rect) and, for every other scene, sets its rect straight from its own items' bounding
+		/*! \brief When use_model_rect is true (the default), restores the single saved scene rect
+		 * on the active scene without snapping its objects. For every other scene it sets the
+		 * rect straight from its own items' bounding
 		 * rect -- never ObjectsScene::adjustSceneRect(), which unconditionally pulls the left/top edge
 		 * back to the origin and would be wrong here, since these scenes aren't being resized
 		 * interactively, just given a correct rect for the first time.
@@ -1008,6 +1008,7 @@ class __libgui ModelWidget: public QWidget {
 		void loadModel(const QString &filename, bool check_alt_seg_mode = false);
 		void saveModel(const QString &filename);
 		void saveModel();
+		void saveModelCopy(const QString &filename);
 
 		/*! \brief Returns the total of pages (considering all scenes) that printModel() generates for the
 		 * specified page layout. The page numbers of the printer's page range refer to this count */

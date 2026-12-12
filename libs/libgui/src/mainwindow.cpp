@@ -1097,7 +1097,7 @@ void MainWindow::saveTemporaryModels()
 				bg_saving_pb->setValue(((i+1)/static_cast<double>(count)) * 100);
 
 				if(model->isModified())
-					model->getDatabaseModel()->saveModel(model->getTempFilename(), SchemaParser::XmlCode);
+					model->saveModelCopy(model->getTempFilename());
 			}
 
 			bg_saving_pb->setValue(100);
@@ -1314,7 +1314,7 @@ void MainWindow::addModel(const QString &filename, int model_idx)
 
 		action_save_model->setEnabled(false);
 
-		if(action_align_grid->isChecked())
+		if(filename.isEmpty() && action_align_grid->isChecked())
 			current_model->alignObjectsToGrid();
 
 		emit s_modelAdded(model_wgt);

@@ -347,6 +347,20 @@ std::vector<QPointF> RelationshipView::getDiagramRoute() const
 	return points;
 }
 
+std::optional<DiagramRouteSnapshot> RelationshipView::renderedMdmRoute() const
+{
+	if(!isVisible() || !mdm_route_active || base_route.size() < 2)
+		return {};
+	auto *source = getDiagramTable(BaseRelationship::SrcTable);
+	auto *target = getDiagramTable(BaseRelationship::DstTable);
+	if(!source || !target)
+		return {};
+	DiagramRouteSnapshot snapshot {{source->sceneBoundingRect(), target->sceneBoundingRect()}, base_route};
+	for(auto &point : snapshot.points)
+		point = mapToScene(point);
+	return snapshot;
+}
+
 BaseTableView *RelationshipView::getDiagramTable(BaseRelationship::TableId table_idx) const
 {
 	auto *table = table_idx == BaseRelationship::DstTable && mdm_display_target ? mdm_display_target.data() : tables[table_idx];
@@ -1207,7 +1221,11 @@ RelationshipView::LineGeometry RelationshipView::computeLineGeometry()
 	if(mdm_route_active || folded)
 	{
 		const auto stubs = mdmRouteClearance(false);
-		const auto route = routeMdmLink(tables[0], tables[1], folded ? DiagramLayout{} : base_rel->getDiagramLayout(), stubs, {}, {}, {}, base_rel);
+		const auto &layout = base_rel->getDiagramLayout();
+		DiagramLayout folded_layout;
+		if(folded)
+			folded_layout.route_snapshot = layout.route_snapshot;
+		const auto route = routeMdmLink(tables[0], tables[1], folded ? folded_layout : layout, stubs, {}, {}, {}, base_rel);
 		geom.points = route.points;
 		for(auto &point : geom.points)
 			point = mapFromScene(point);
@@ -2975,6 +2993,20 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 														 const BaseGraphicObject *routed_object)
 {
 	const std::array<QRectF, 2> boxes {source->sceneBoundingRect(), target->sceneBoundingRect()};
+	if(layout.route_snapshot && !through && !translated_ends)
+	{
+		const auto &snapshot = *layout.route_snapshot;
+		const auto same_box = [](const QRectF &first, const QRectF &second) {
+			return QLineF(first.topLeft(), second.topLeft()).length() < 0.01 &&
+				   QLineF(first.bottomRight(), second.bottomRight()).length() < 0.01;
+		};
+		if(snapshot.points.size() >= 2 && same_box(boxes[0], snapshot.bounds[0]) && same_box(boxes[1], snapshot.bounds[1]))
+		{
+			const auto from = anchorAt(boxes[0], snapshot.points.front());
+			const auto to = anchorAt(boxes[1], snapshot.points.back());
+			return {snapshot.points, {anchorGeometry(boxes[0], from).second, anchorGeometry(boxes[1], to).second}};
+		}
+	}
 	const bool self = source == target;
 	const auto vertical_edge = [](DiagramSide side) { return side == DiagramSide::Left || side == DiagramSide::Right; };
 	const auto anchors = [&](unsigned idx) {

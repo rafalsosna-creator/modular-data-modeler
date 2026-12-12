@@ -620,7 +620,8 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 		void setInvalidated(bool value);
 
 		//! \brief Saves the specified code definition for the model on the specified filename
-		void saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file = false);
+		void saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file = false,
+					   const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes = {});
 
 		/*! \brief Saves the model's SQL code definition by creating separated files for each object
 		 * The provided path must be a directory. If it does not exists then the method will create

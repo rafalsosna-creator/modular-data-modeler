@@ -6039,6 +6039,18 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	const auto moved_file = moved_model.filePath("translated.dbm");
 	widget.saveModel(moved_file);
 	verifyUpstreamMdmExport(moved_file, true);
+	{
+		ModelWidget reopened;
+		auto *loaded = reopened.getDatabaseModel();
+		loaded->createSystemObjects(false);
+		reopened.loadModel(moved_file);
+		auto *restored = loaded->getRelationship(relationship->getName());
+		QVERIFY(restored && restored->getDiagramLayout().route_snapshot);
+		QVERIFY(restored->getDiagramLayout().route == translated_route);
+		auto *restored_view = dynamic_cast<RelationshipView *>(restored->getOverlyingObject());
+		QVERIFY(restored_view);
+		QCOMPARE(restored_view->getDiagramRoute(), rendered_route);
+	}
 
 	const auto reset_at_marker = viewport->mapFromScene(*relationship_view->getMdmOptionalityPoint());
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, reset_at_marker);
@@ -6478,6 +6490,8 @@ void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
 	QCOMPARE(restored->getDiagramLayout().table_size, child->getDiagramLayout().table_size);
 	QVERIFY(restored->getDiagramLayout().anchors == child->getDiagramLayout().anchors);
 	QVERIFY(restored->getDiagramLayout().route == child->getDiagramLayout().route);
+	QVERIFY(restored->getDiagramLayout().route_snapshot);
+	QCOMPARE(restored->getDiagramLayout().route_snapshot->points, scene->moduleMembershipRoute(child_view));
 	verifyUpstreamMdmExport(file, false);
 
 	QTest::mouseDClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier, route_end);
@@ -6591,7 +6605,7 @@ void ModelWidgetTest::mdmRoutingMovesAcrossTableSidesWithFewestBends()
 	QCOMPARE(RelationshipView::routeMdmLink(left, right, after_changing_edge, stubs).points.size(), size_t(2));
 }
 
-void ModelWidgetTest::mdmRoutingUsesFreeLanesAndAvoidsTables()
+void ModelWidgetTest::mdmRoutingUsesFreeLanesAndAvoidsTables() try
 {
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
@@ -6662,7 +6676,7 @@ void ModelWidgetTest::mdmRoutingUsesFreeLanesAndAvoidsTables()
 	for(size_t i = 0; i < views.size(); ++i)
 		QCOMPARE(views[i]->getDiagramRoute(), original_routes[i]);
 
-	source_view->setLayoutPosition({650, -600});
+	source_view->setLayoutPosition({652.123456789, -603.312345678});
 	for(auto *view : views)
 		view->invalidateRoute();
 	for(size_t i = 0; i < views.size(); ++i)
@@ -6685,6 +6699,54 @@ void ModelWidgetTest::mdmRoutingUsesFreeLanesAndAvoidsTables()
 	QCOMPARE(routed.conflicts, size_t(0));
 	QVERIFY(routed.points.front() != occupied.front());
 	QVERIFY(routed.points.back() != occupied.back());
+
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("parallelRoutes.dbm");
+	std::vector<std::vector<QPointF>> moved_routes;
+	for(auto *view : views)
+		moved_routes.push_back(view->getDiagramRoute());
+	// Parallel FK records can be loaded in a different order from their constraints.
+	struct XmlRelationshipOrder : BaseRelationship
+	{
+		using BaseObject::swapObjectsIds;
+	};
+	XmlRelationshipOrder::swapObjectsIds(views.front()->getUnderlyingObject(), views.back()->getUnderlyingObject(), false);
+	widget.saveModel(filename);
+	MainWindow window;
+	window.initMainWindow();
+	auto *align_grid = window.findChild<QAction *>("action_align_grid");
+	QVERIFY(align_grid);
+	align_grid->setChecked(true);
+	ObjectsScene::setAlignObjectsToGrid(true);
+	QVERIFY(source->getPosition() != ObjectsScene::alignPointToGrid(source->getPosition()));
+	window.addModel(filename);
+	QVERIFY(window.getCurrentModel());
+	auto *loaded = window.getCurrentModel()->getDatabaseModel();
+	auto *loaded_source = loaded->getTable(source->getSignature());
+	auto *loaded_target = loaded->getTable(target->getSignature());
+	QVERIFY(loaded_source && loaded_target);
+	QCOMPARE(loaded_source->getPosition(), source->getPosition());
+	QCOMPARE(loaded_target->getPosition(), target->getPosition());
+	for(size_t i = 0; i < views.size(); ++i)
+	{
+		auto *original = views[i]->getUnderlyingObject();
+		auto *fk = loaded_source->getConstraint(original->getReferenceForeignKey()->getName());
+		QVERIFY(fk);
+		auto *restored = loaded->getRelationship(loaded_source, loaded_target, fk);
+		QVERIFY(restored && restored->getDiagramLayout().route_snapshot);
+		QCOMPARE(restored->getName(), original->getName());
+		QVERIFY(restored->getDiagramLayout().route.empty());
+		auto *view = dynamic_cast<RelationshipView *>(restored->getOverlyingObject());
+		QVERIFY(view);
+		QCOMPARE(view->getDiagramRoute(), moved_routes[i]);
+		view->invalidateRoute();
+		QCOMPARE(view->getDiagramRoute(), moved_routes[i]);
+	}
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
 }
 
 void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()

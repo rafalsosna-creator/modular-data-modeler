@@ -95,19 +95,20 @@ bool isFoldedCatalogLink(BaseRelationship *relationship)
 			catalog->catalogParent()->getUnderlyingObject() == relationship->getTable(BaseRelationship::SrcTable);
 }
 
-bool hasManualDiagramRoute(BaseGraphicObject *object)
+bool hasSavedDiagramRoute(BaseGraphicObject *object)
 {
 	const auto &layout = object->getDiagramLayout();
 	auto *relationship = dynamic_cast<BaseRelationship *>(object);
-	return layout.anchors != decltype(layout.anchors){} || !layout.route.empty() ||
+	return layout.anchors != decltype(layout.anchors){} || !layout.route.empty() || layout.route_snapshot ||
 			(relationship && (!relationship->getPoints().empty() || !relationship->getSegmentShifts().empty()));
 }
 
-void clearManualDiagramRoute(BaseGraphicObject *object)
+void clearDiagramRoute(BaseGraphicObject *object)
 {
 	auto layout = object->getDiagramLayout();
 	layout.anchors = {};
 	layout.route.clear();
+	layout.route_snapshot.reset();
 	object->setDiagramLayout(layout);
 	if(auto *relationship = dynamic_cast<BaseRelationship *>(object))
 	{
@@ -1301,10 +1302,10 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 					relation->getTable(BaseRelationship::DstTable) != table)
 				continue;
 			const auto link = Mdm::describeLink(relation);
-			if(link && link->kind == Mdm::Kind::Descriptive && hasManualDiagramRoute(relation))
+			if(link && link->kind == Mdm::Kind::Descriptive && hasSavedDiagramRoute(relation))
 			{
 				op_list->registerObject(relation, Operation::ObjModified);
-				clearManualDiagramRoute(relation);
+				clearDiagramRoute(relation);
 			}
 		}
 		const auto bounds = parent->sceneBoundingRect();
@@ -1495,10 +1496,10 @@ bool ModelWidget::resetDiagramRoute(const QPointF &position, RelationshipView *k
 		link = diagramLinkEndAt(position, tolerance, false).first;
 	if(!link.object || link.object->isProtected())
 		return false;
-	if(hasManualDiagramRoute(link.object))
+	if(hasSavedDiagramRoute(link.object))
 	{
 		handleObjectModification(link.object);
-		clearManualDiagramRoute(link.object);
+		clearDiagramRoute(link.object);
 	}
 	if(link.relationship)
 		link.relationship->invalidateRoute();
@@ -1565,6 +1566,7 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 			const auto old_layout = layout;
 			layout.anchors = {};
 			layout.route.clear();
+			layout.route_snapshot.reset();
 			std::optional<QPointF> through;
 			std::optional<std::array<QPointF, 2>> translated_ends;
 			if(diagram_drag_table)
@@ -2559,7 +2561,7 @@ void ModelWidget::prepareMdmTableRouting(ObjectsScene *source, const QSet<BaseTa
 		if(!first_changed || !second_changed)
 			table_route_edits.push_back({object, {first, second}, anchors});
 		auto *relationship = dynamic_cast<BaseRelationship *>(object);
-		if(first_changed && second_changed && anchors == layout.anchors && layout.route.empty() &&
+		if(first_changed && second_changed && anchors == layout.anchors && layout.route.empty() && !layout.route_snapshot &&
 				(!relationship || relationship->getSegmentShifts().empty()))
 			return;
 		// Membership layout belongs to the child table, whose position/size operation
@@ -2568,6 +2570,7 @@ void ModelWidget::prepareMdmTableRouting(ObjectsScene *source, const QSet<BaseTa
 			op_list->registerObject(object, Operation::ObjModified);
 		layout.anchors = anchors;
 		layout.route.clear();
+		layout.route_snapshot.reset();
 		object->setDiagramLayout(layout);
 		if(relationship)
 			relationship->resetSegmentShifts();
@@ -3796,7 +3799,15 @@ void ModelWidget::adjustSceneRect(bool use_model_rect, bool expand_only)
 void ModelWidget::adjustAllScenesRects(bool use_model_rect)
 {
 	if(use_model_rect)
-		adjustSceneRect(true);
+	{
+		// Loading restores object positions from the file regardless of grid snapping.
+		const auto rect = db_model->getSceneRect();
+		if(rect.isValid())
+			scene->setSceneRect(rect);
+		else
+			scene->adjustSceneRect(false);
+		emit s_sceneInteracted(scene->sceneRect().size());
+	}
 
 	QMap<int, QRectF> persisted_rects = db_model->getSceneRects();
 
@@ -4026,6 +4037,25 @@ void ModelWidget::saveModel()
 	saveModel(this->filename);
 }
 
+void ModelWidget::saveModelCopy(const QString &filename)
+{
+	QHash<const BaseGraphicObject *, DiagramRouteSnapshot> routes;
+	for(auto *diagram : scenes)
+	{
+		for(const auto &[parent, child] : diagram->moduleMemberships())
+		{
+			auto points = diagram->moduleMembershipRoute(child);
+			if(points.size() >= 2)
+				routes.insert(static_cast<BaseGraphicObject *>(child->getUnderlyingObject()),
+							  {{parent->sceneBoundingRect(), child->sceneBoundingRect()}, std::move(points)});
+		}
+		for(auto *view : diagram->getRelationshipViews())
+			if(auto snapshot = view->renderedMdmRoute())
+				routes.insert(view->getUnderlyingObject(), std::move(*snapshot));
+	}
+	db_model->saveModel(filename, SchemaParser::XmlCode, false, routes);
+}
+
 void ModelWidget::saveModel(const QString &filename)
 {
 	TaskProgressWidget task_prog_wgt(this);
@@ -4060,7 +4090,7 @@ void ModelWidget::saveModel(const QString &filename)
 
 		saveLastCanvasPosition();
 		updateModelSceneRectInfo();
-		db_model->saveModel(filename, SchemaParser::XmlCode);
+		saveModelCopy(filename);
 		this->filename=filename;
 
 		task_prog_wgt.close();
