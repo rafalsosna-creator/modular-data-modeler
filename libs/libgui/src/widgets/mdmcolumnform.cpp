@@ -209,7 +209,7 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	QComboBox type;
 	type.setObjectName(QStringLiteral("mdm_column_type"));
 	type.addItems(StandardColumnTypes);
-	type.setCurrentText(QStringLiteral("text"));
+	type.setCurrentText(QStringLiteral("varchar"));
 	QSpinBox length, precision, scale;
 	length.setObjectName(QStringLiteral("mdm_column_length"));
 	length.setRange(0, 10 * 1024 * 1024);

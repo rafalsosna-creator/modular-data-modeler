@@ -5520,7 +5520,8 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 			auto *precision = form->findChild<QSpinBox *>("mdm_column_precision");
 			auto *scale = form->findChild<QSpinBox *>("mdm_column_scale");
 			QVERIFY(type && length && precision && scale);
-			QVERIFY(!length->isVisible() && !precision->isVisible() && !scale->isVisible());
+			QCOMPARE(type->currentText(), QString("varchar"));
+			QVERIFY(length->isVisible() && !precision->isVisible() && !scale->isVisible());
 			form->findChild<QLineEdit *>("mdm_column_name")->setText(name);
 			type->setCurrentText(type_name);
 			QCOMPARE(length->isVisible(), type_name == "varchar");
