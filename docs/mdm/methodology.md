@@ -91,7 +91,9 @@ Choose the relationship kind and release the drag over an existing module to con
 
 Click the optional circle to make the FK mandatory. Click the same spot next to the FK glyph when the circle is absent to make the FK optional.
 
-Adding or reconnecting a structural relationship moves the child into the new parent's path. Recompute the table names and key identifiers of its descendants and update the MDM foreign keys that depend on the moved modules. Record the change as one undoable edit. A displaced Ownership or Descriptive relationship keeps its FK semantics and gains the outside-path stroke. Move an existing membership by reconnecting its edge.
+Adding or reconnecting a structural relationship moves the child into the new parent's path. Recompute the table names and key identifiers of its descendants and update the MDM foreign keys that depend on the moved modules. Record the change as one undoable edit. A displaced Ownership relationship keeps its FK semantics and gains the outside-path stroke. Move an existing membership by reconnecting its edge.
+
+If a catalog already has a Descriptive link from a different parent, the editor asks you to remove that relationship before adding the new one.
 
 A self-link of kind Ownership or Descriptive always uses its detached variant. Dropping an FK relationship end on empty canvas with **Alt**, or deleting the relationship, removes the FK constraint and its dedicated index. When the editor removes the FK column, it drops that column from each editable `UNIQUE` constraint. It removes any `UNIQUE` constraint left with zero columns. It retains a shared column where another model object still needs it.
 

@@ -527,6 +527,8 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 		require(start->getSchema() == end->getSchema(), tr("A structural parent must be in the same schema."));
 		if(!ending->path.isEmpty() && ending->path != starting->fullMnemonic())
 		{
+			require(!descriptive || !hasStructuralLink(model, end, Kind::Descriptive, previous),
+					tr("The catalog already has a Descriptive relationship to another parent. Remove that relationship manually before adding a new one."));
 			auto *former_parent = findModule(model, end->getSchema(), ending->path);
 			const bool replacing_membership = original_membership && original_membership->child == end;
 			const bool inferred_membership = former_parent && !isDefaultRoot(former_parent) && (isNamespace(former_parent) || isNamespace(end)) &&

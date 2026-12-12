@@ -15585,6 +15585,13 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     </message>
 </context>
 <context>
+    <name>MdmRelationshipForm</name>
+    <message>
+        <source>The catalog already has a Descriptive relationship to another parent. Remove that relationship manually before adding a new one.</source>
+        <translation>Ten słownik lub enum ma już relację Descriptive z innym modułem nadrzędnym. Usuń tę relację ręcznie, zanim dodasz nową.</translation>
+    </message>
+</context>
+<context>
     <name>std</name>
     <message>
         <source>%1 properties</source>
