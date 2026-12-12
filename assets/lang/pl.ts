@@ -15585,6 +15585,33 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     </message>
 </context>
 <context>
+    <name>MdmColumnForm</name>
+    <message>
+        <source>Length</source>
+        <translation>Długość</translation>
+    </message>
+    <message>
+        <source>Unlimited</source>
+        <translation>Bez limitu</translation>
+    </message>
+    <message>
+        <source>Precision</source>
+        <translation>Precyzja</translation>
+    </message>
+    <message>
+        <source>Unspecified</source>
+        <translation>Nieokreślona</translation>
+    </message>
+    <message>
+        <source>Scale</source>
+        <translation>Skala</translation>
+    </message>
+    <message>
+        <source>Scale cannot exceed precision.</source>
+        <translation>Skala nie może przekraczać precyzji.</translation>
+    </message>
+</context>
+<context>
     <name>MdmRelationshipForm</name>
     <message>
         <source>The catalog already has a Descriptive relationship to another parent. Remove that relationship manually before adding a new one.</source>

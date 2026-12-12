@@ -36,6 +36,7 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QScopeGuard>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QToolBar>
 #include <QToolButton>
@@ -127,6 +128,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void selectAllObjectsOfTypeSpansMultipleScenes();
 		void cancelingRelationshipCreationClearsLogicalSelectionToo();
 		void createsRootAndNestedModulesFromToolbar();
+		void createsMdmColumnsWithTypeParameters();
 		void createsAndPersistsDefaultRoot();
 		void connectsAndRewiresExistingMdmModules();
 		void drawsMembershipEndpointDuringTableDrag();
@@ -5482,6 +5484,114 @@ static void verifyUpstreamMdmExport(const QString &file, bool expected_fk)
 	QVERIFY2(exporter.waitForFinished(10000), qPrintable(exporter.errorString()));
 	QVERIFY2(exporter.exitCode() == 0, exporter.readAllStandardOutput().constData());
 	QCOMPARE(UtilsNs::loadFile(sql_file).contains("FOREIGN KEY"), expected_fk);
+}
+
+void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	auto *table = new Table;
+	table->setName("invoice");
+	table->setSchema(model->getObject("public", ObjectType::Schema));
+	auto *id = new Column;
+	id->setName("inv_");
+	id->setType(PgSqlType("bigint"));
+	table->addColumn(id);
+	auto *pk = new Constraint;
+	pk->setName(id->getName());
+	pk->setConstraintType(ConstraintType::PrimaryKey);
+	pk->addColumn(id, Constraint::SourceCols);
+	table->addConstraint(pk);
+	model->addTable(table);
+
+	const auto add_column = [&](const QString &name, const QString &type_name, int size, int decimals) {
+		bool configured = false, rejected_invalid_scale = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form || form->objectName() != "mdm_column_form")
+				return;
+			const auto close_on_failure = qScopeGuard([&]() {
+				if(form->result() != QDialog::Accepted)
+					form->reject();
+			});
+			auto *type = form->findChild<QComboBox *>("mdm_column_type");
+			auto *length = form->findChild<QSpinBox *>("mdm_column_length");
+			auto *precision = form->findChild<QSpinBox *>("mdm_column_precision");
+			auto *scale = form->findChild<QSpinBox *>("mdm_column_scale");
+			QVERIFY(type && length && precision && scale);
+			QVERIFY(!length->isVisible() && !precision->isVisible() && !scale->isVisible());
+			form->findChild<QLineEdit *>("mdm_column_name")->setText(name);
+			type->setCurrentText(type_name);
+			QCOMPARE(length->isVisible(), type_name == "varchar");
+			QCOMPARE(precision->isVisible(), type_name == "numeric");
+			QCOMPARE(scale->isVisible(), type_name == "numeric");
+			auto *accept = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+			if(type_name == "varchar")
+				length->setValue(size);
+			else if(type_name == "numeric")
+			{
+				QVERIFY(!scale->isEnabled());
+				precision->setValue(size);
+				if(size > 0)
+				{
+					QVERIFY(scale->isEnabled());
+					scale->setValue(size + 1);
+					accept->click();
+					rejected_invalid_scale = form->isVisible() && !table->getColumn(name);
+					scale->setValue(decimals);
+				}
+			}
+			configured = true;
+			accept->click();
+		});
+		widget.showObjectForm(ObjectType::Column, nullptr, table);
+		QVERIFY(configured);
+		QCOMPARE(rejected_invalid_scale, type_name == "numeric" && size > 0);
+		QVERIFY(table->getColumn(name));
+	};
+	add_column("itemCode", "varchar", 42, 0);
+	add_column("notes", "varchar", 0, 0);
+	add_column("exchangeRate", "numeric", 12, 4);
+	add_column("wholeAmount", "numeric", 8, 0);
+	add_column("unrestricted", "numeric", 0, 0);
+	add_column("createdTime", "time", 0, 0);
+	add_column("paidDati", "timestamptz", 0, 0);
+	widget.getOperationList()->undoOperation();
+	QVERIFY(!table->getColumn("paidDati"));
+	widget.getOperationList()->redoOperation();
+	const auto check_types = [](Table *invoice) {
+		QVERIFY(invoice);
+		const std::pair<QString, PgSqlType> expected[] {
+			{"itemCode", PgSqlType::parseString("varchar(42)")},
+			{"notes", PgSqlType("varchar")},
+			{"exchangeRate", PgSqlType::parseString("numeric(12,4)")},
+			{"wholeAmount", PgSqlType::parseString("numeric(8,0)")},
+			{"unrestricted", PgSqlType("numeric")},
+			{"createdTime", PgSqlType("time")},
+			{"paidDati", PgSqlType("timestamptz")}
+		};
+		for(const auto &[name, type] : expected)
+		{
+			auto *column = invoice->getColumn(name);
+			QVERIFY(column);
+			QVERIFY2(column->getType().isExactTo(type), qPrintable(name));
+		}
+	};
+	check_types(table);
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto file = directory.filePath("columnParameters.dbm");
+	widget.saveModel(file);
+	verifyUpstreamMdmExport(file, false);
+	ModelWidget restored;
+	restored.getDatabaseModel()->createSystemObjects(false);
+	restored.loadModel(file);
+	check_types(restored.getDatabaseModel()->getTable("public.invoice"));
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
 }
 
 void ModelWidgetTest::createsAndPersistsDefaultRoot() try

@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <algorithm>
 #include <memory>
 
@@ -209,13 +210,37 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	type.setObjectName(QStringLiteral("mdm_column_type"));
 	type.addItems(StandardColumnTypes);
 	type.setCurrentText(QStringLiteral("text"));
+	QSpinBox length, precision, scale;
+	length.setObjectName(QStringLiteral("mdm_column_length"));
+	length.setRange(0, 10 * 1024 * 1024);
+	length.setSpecialValueText(tr("Unlimited"));
+	precision.setObjectName(QStringLiteral("mdm_column_precision"));
+	precision.setRange(0, 1000);
+	precision.setSpecialValueText(tr("Unspecified"));
+	scale.setObjectName(QStringLiteral("mdm_column_scale"));
+	scale.setRange(0, precision.maximum());
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
 	error.setWordWrap(true);
 	layout.addRow(tr("Name"), &name);
 	layout.addRow(tr("Data type"), &type);
+	layout.addRow(tr("Length"), &length);
+	layout.addRow(tr("Precision"), &precision);
+	layout.addRow(tr("Scale"), &scale);
 	layout.addRow(&optional);
 	layout.addRow(&error);
+	const auto show_type_parameters = [&]() {
+		const bool numeric = type.currentText() == "numeric";
+		layout.setRowVisible(&length, type.currentText() == "varchar");
+		layout.setRowVisible(&precision, numeric);
+		layout.setRowVisible(&scale, numeric);
+	};
+	QObject::connect(&type, &QComboBox::currentTextChanged, &form, show_type_parameters);
+	QObject::connect(&precision, &QSpinBox::valueChanged, &scale, [&](int value) {
+		scale.setEnabled(value > 0);
+	});
+	show_type_parameters();
+	scale.setEnabled(false);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	auto *advanced = buttons.addButton(tr("Advanced"), QDialogButtonBox::ActionRole);
 	layout.addRow(&buttons);
@@ -242,11 +267,25 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 			error.setText(tr("A column with this name already exists."));
 			return;
 		}
+		const auto type_name = type.currentText();
+		if(type_name == "numeric" && precision.value() > 0 && scale.value() > precision.value())
+		{
+			error.setText(tr("Scale cannot exceed precision."));
+			return;
+		}
 		auto column = std::make_unique<Column>();
 		try
 		{
 			column->setName(column_name);
-			column->setType(PgSqlType::parseString(type.currentText()));
+			auto column_type = PgSqlType::parseString(type_name);
+			if(type_name == "varchar")
+				column_type.setLength(length.value());
+			else if(type_name == "numeric" && precision.value() > 0)
+			{
+				column_type.setLength(precision.value());
+				column_type.setPrecision(scale.value());
+			}
+			column->setType(column_type);
 			column->setNotNull(!optional.isChecked());
 			table->addColumn(column.get());
 			operations->registerObject(column.get(), Operation::ObjCreated, -1, table);

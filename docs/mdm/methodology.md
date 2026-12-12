@@ -120,7 +120,7 @@ For **Translation**, select the main table. The form derives the `_l` table name
 
 ### Add a column
 
-Use **New → Column** from a data-bearing module's context menu or the add button on the **Columns** tab. Enter a camelCase name, choose a standard PostgreSQL type and set **Optional**. Use **Advanced** when the column needs settings such as custom length, precision or a default expression.
+Use **New → Column** from a data-bearing module's context menu. Enter a camelCase name, choose a standard PostgreSQL type and set **Optional**. For `varchar` you can set a maximum length in characters, and for `numeric` you can set precision and scale. Leave these parameters unspecified for an unrestricted type. `time` and `timestamptz` use the standard's default precision. Use **Advanced** for settings such as a default expression. You can also add columns from the table editor's **Columns** tab.
 
 ## Diagram notation
 Hide PK, FK and audit columns, constraint rows and constraint badges on the module diagram. Keep their physical definitions available in the table editor. A module header shows the table name without its schema qualifier, then the lowercase local mnemonic in square brackets, for example `crm_customer [cus]`. Namespace-only modules display only the header and diagram controls. Independent key filters and optional filtering of other technical columns and data types remain part of the planned configurable display. Display only the optional FK suffix as the relationship label. Use orthogonal routing, manual route adjustment and persisted positions and routes.
