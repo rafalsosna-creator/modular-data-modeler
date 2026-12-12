@@ -118,6 +118,8 @@ Audit pairs are selected together. Creation user and timestamp are required, and
 
 For **Translation**, select the main table. The form derives the `_l` table name from the main table's name and uses its mnemonic for the `_l_` PK. The required owner FK matches the main PK type, cascades on delete and is indexed. The form makes `languageCode` a required `varchar(35)` and creates a unique constraint over the owner FK and `languageCode`. Configure supported non-main language values in the installation's migration. The checkbox list starts clear and offers text fields from the main table. Each selected column preserves its original type, length, collation and nullability.
 
+Hold **Ctrl** and click the table title to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
+
 ### Add a column
 
 Use **New → Column** from a data-bearing module's context menu. Enter a camelCase name, choose a standard PostgreSQL type and set **Optional**. The default type is `varchar`, with an optional maximum length in characters. For `numeric` you can set precision and scale. Type directly in the empty parameter fields. Leave the length or precision blank for an unrestricted type. `time` and `timestamptz` use the standard's default precision. Use **Advanced** for settings such as a default expression. You can also add columns from the table editor's **Columns** tab.

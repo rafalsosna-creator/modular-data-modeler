@@ -56,6 +56,7 @@ class __libcanvas TableTitleView: public BaseObjectView {
 		void configureObject(BaseGraphicObject *object, bool foldable_catalog = false);
 		bool catalogFoldControlAt(const QPointF &scene_position) const;
 		bool translationControlAt(const QPointF &scene_position) const;
+		bool nameAt(const QPointF &scene_position) const;
 		void resizeTitle(double width, double height);
 		void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;
 };

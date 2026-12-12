@@ -15614,6 +15614,18 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 <context>
     <name>MdmRelationshipForm</name>
     <message>
+        <source>Edit module name and mnemonic</source>
+        <translation>Edytuj nazwę i mnemonik modułu</translation>
+    </message>
+    <message>
+        <source>Module name</source>
+        <translation>Nazwa modułu</translation>
+    </message>
+    <message>
+        <source>Mnemonic</source>
+        <translation>Mnemonik</translation>
+    </message>
+    <message>
         <source>The catalog already has a Descriptive relationship to another parent. Remove that relationship manually before adding a new one.</source>
         <translation>Ten słownik lub enum ma już relację Descriptive z innym modułem nadrzędnym. Usuń tę relację ręcznie, zanim dodasz nową.</translation>
     </message>

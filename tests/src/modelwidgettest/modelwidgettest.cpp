@@ -6255,6 +6255,53 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QCOMPARE(status->getName(), QStringLiteral("per_status_d"));
 	const auto restored = describe_fk(original_description);
 	QVERIFY(restored && restored->kind == Mdm::Kind::Descriptive && restored->in_path);
+
+	auto *person_view = dynamic_cast<TableView *>(person->getOverlyingObject());
+	QVERIFY(person_view);
+	const auto header = person_view->sceneBoundingRect().topLeft();
+	QPoint name_pos;
+	for(int y = 0; y < 28 && name_pos.isNull(); ++y)
+		if(person_view->moduleNameAt(header + QPointF(14, y)))
+			name_pos = viewport->mapFromScene(header + QPointF(14, y));
+	QVERIFY(!name_pos.isNull() && viewport->viewport()->rect().contains(name_pos));
+	bool renamed = false, rejected_duplicate = false;
+	QTimer::singleShot(0, &widget, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form || form->objectName() != "mdm_module_identity_form")
+			return;
+		const auto close_on_failure = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
+		auto *name = form->findChild<QLineEdit *>("mdm_identity_name");
+		auto *mnemonic = form->findChild<QLineEdit *>("mdm_identity_mnemonic");
+		QVERIFY(name && mnemonic);
+		QCOMPARE(name->text(), QString("person"));
+		QCOMPARE(mnemonic->text(), QString("per"));
+		auto *accept = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+		name->setText("contactPerson");
+		mnemonic->setText("ven");
+		accept->click();
+		rejected_duplicate = form->isVisible() && person->getName() == "person";
+		mnemonic->setText("PSN");
+		accept->click();
+		renamed = form->result() == QDialog::Accepted;
+	});
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, name_pos);
+	QVERIFY(renamed && rejected_duplicate);
+	QCOMPARE(model->getTable("public.contactPerson"), person);
+	QCOMPARE(person->getPrimaryKey()->getName(), QString("psn_"));
+	QCOMPARE(model->getTable("public.psn_status_d"), status);
+	QVERIFY(person->getConstraint("psn0sts_") && person->getIndex("psn0sts_"));
+	const auto renamed_link = describe_fk(original_description);
+	QVERIFY(renamed_link && renamed_link->kind == Mdm::Kind::Descriptive && renamed_link->in_path);
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(model->getTable("public.person"), person);
+	QCOMPARE(model->getTable("public.per_status_d"), status);
+	QVERIFY(person->getConstraint("per0sts_") && person->getIndex("per0sts_"));
+	widget.getOperationList()->redoOperation();
+	QCOMPARE(model->getTable("public.contactPerson"), person);
+	QCOMPARE(model->getTable("public.psn_status_d"), status);
+	const auto renamed_file = moved_model.filePath("renamed.dbm");
+	widget.saveModel(renamed_file);
+	verifyUpstreamMdmExport(renamed_file, true);
 }
 
 void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()

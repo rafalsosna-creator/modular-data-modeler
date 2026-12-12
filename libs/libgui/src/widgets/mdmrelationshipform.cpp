@@ -40,8 +40,10 @@ struct ModuleMove
 	Table *table;
 	Mdm::Module original;
 	QString path;
+	QString mnemonic;
+	QString local_name;
 
-	QString fullMnemonic() const { return path + original.mnemonic; }
+	QString fullMnemonic() const { return path + mnemonic; }
 };
 
 using ModuleMoves = QHash<Table *, ModuleMove>;
@@ -90,11 +92,13 @@ Table *physicalTargetAfterMove(DatabaseModel *model, Table *table, const ModuleM
 	return table;
 }
 
-void planModulePath(DatabaseModel *model, Table *child, const QString &path, ModuleMoves &moves)
+void planModulePath(DatabaseModel *model, Table *child, const QString &path, ModuleMoves &moves,
+					const QString &new_mnemonic = {}, const QString &new_local_name = {})
 {
 	const auto module = Mdm::describe(child);
 	const auto prefix = fullMnemonic(child, moves);
-	if(path == modulePath(child, moves))
+	const auto mnemonic = new_mnemonic.isEmpty() ? module->mnemonic : new_mnemonic;
+	if(path == modulePath(child, moves) && path + mnemonic == prefix && new_local_name.isEmpty())
 		return;
 
 	require(!path.startsWith(prefix), tr("This change would make the module its own ancestor."));
@@ -113,8 +117,9 @@ void planModulePath(DatabaseModel *model, Table *child, const QString &path, Mod
 			continue;
 
 		require(!table->isProtected() && !schema->isProtected(), tr("An affected module is protected."));
-		const auto child_path = table == child ? path : path + module->mnemonic + old_path.mid(prefix.size());
-		subtree.insert(table, {table, *other, child_path});
+		const auto child_path = table == child ? path : path + mnemonic + old_path.mid(prefix.size());
+		subtree.insert(table, {table, *other, child_path, table == child ? mnemonic : other->mnemonic,
+							   table == child ? new_local_name : QString()});
 	}
 	for(auto it = subtree.cbegin(); it != subtree.cend(); ++it)
 		moves.insert(it.key(), it.value());
@@ -136,8 +141,10 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 		const auto old_full = move.original.fullMnemonic();
 		const auto full = move.fullMnemonic();
 		const auto key_name = full + '_';
-		const auto local_name = move.original.path.isEmpty() ? move.table->getName() :
-								move.table->getName().mid(move.original.path.size() + 1);
+		auto local_name = move.local_name;
+		if(local_name.isEmpty())
+			local_name = move.original.path.isEmpty() ? move.table->getName() :
+						 move.table->getName().mid(move.original.path.size() + 1);
 		names.insert(move.table, move.path.isEmpty() ? local_name : move.path + '_' + local_name);
 		names.insert(move.original.key, key_name);
 		names.insert(move.table->getPrimaryKey(), key_name);
@@ -1163,6 +1170,100 @@ void rollBackRemoval(OperationList *operations, int initial_operation)
 	}
 }
 
+}
+
+bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto module = describe(table);
+	if(!module || model->isProtected() || table->isProtected() || table->getSchema()->isProtected() ||
+			isDefaultRoot(table) || isLanguageExtension(table))
+		return false;
+
+	const auto local = module->path.isEmpty() ? table->getName() : table->getName().mid(module->path.size() + 1);
+	static const QRegularExpression purpose_suffix(QStringLiteral("_[derm]$"));
+	const auto suffix = purpose_suffix.match(local).captured();
+	const auto original_name = local.chopped(suffix.size());
+	QDialog form(parent);
+	form.setObjectName(QStringLiteral("mdm_module_identity_form"));
+	form.setWindowTitle(tr("Edit module name and mnemonic"));
+	QFormLayout layout(&form);
+	QLineEdit name(original_name), mnemonic(module->mnemonic);
+	name.setObjectName(QStringLiteral("mdm_identity_name"));
+	mnemonic.setObjectName(QStringLiteral("mdm_identity_mnemonic"));
+	name.setMaxLength(BaseObject::ObjectNameMaxLength);
+	mnemonic.setMaxLength(3);
+	layout.addRow(tr("Module name"), &name);
+	layout.addRow(tr("Mnemonic"), &mnemonic);
+	QLabel error;
+	error.setTextFormat(Qt::PlainText);
+	error.setWordWrap(true);
+	layout.addRow(&error);
+	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	layout.addRow(&buttons);
+	name.selectAll();
+	name.setFocus();
+	bool changed = false;
+	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
+	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
+		const auto new_name = name.text().trimmed();
+		const auto input_mnemonic = mnemonic.text().trimmed();
+		const auto new_mnemonic = input_mnemonic == module->mnemonic ? input_mnemonic : input_mnemonic.toLower();
+		try
+		{
+			if(new_name == original_name && new_mnemonic == module->mnemonic)
+			{
+				form.accept();
+				return;
+			}
+			static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[a-z][a-z0-9]{2}$"));
+			require(new_name == original_name || name_pattern.match(new_name).hasMatch(),
+					tr("Use camelCase without underscores for the module name."));
+			require(new_mnemonic == module->mnemonic || mnemonic_pattern.match(new_mnemonic).hasMatch(),
+					tr("Enter a three-character mnemonic beginning with a letter."));
+			const auto new_local = new_name + suffix;
+			ModuleMoves moves;
+			Renames names;
+			LinkIntents intents;
+			QHash<Constraint *, Table *> retargeted;
+			if(new_mnemonic != module->mnemonic)
+			{
+				planModulePath(model, table, module->path, moves, new_mnemonic, new_local);
+				planNames(model, moves, nullptr, names, intents, retargeted);
+			}
+			else
+			{
+				const auto physical_name = module->path.isEmpty() ? new_local : module->path + '_' + new_local;
+				names.insert(table, physical_name);
+				if(auto *extension = languageExtensionOf(table))
+					names.insert(extension, translationTableName(physical_name));
+			}
+			validateNames(model, moves, names, intents, {}, {});
+			const int initial_operation = operations->getCurrentIndex();
+			operations->startOperationChain();
+			try
+			{
+				applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
+				operations->finishOperationChain();
+			}
+			catch(...)
+			{
+				rollBackRemoval(operations, initial_operation);
+				throw;
+			}
+			changed = true;
+			form.accept();
+		}
+		catch(const std::runtime_error &failure)
+		{
+			error.setText(QString::fromUtf8(failure.what()));
+		}
+		catch(Exception &failure)
+		{
+			error.setText(failure.getErrorMessage());
+		}
+	});
+	return form.exec() == QDialog::Accepted && changed;
 }
 
 QString Mdm::removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table)

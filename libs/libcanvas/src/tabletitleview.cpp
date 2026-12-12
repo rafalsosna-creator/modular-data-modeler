@@ -192,6 +192,13 @@ bool TableTitleView::catalogFoldControlAt(const QPointF &scene_position) const
 			module_symbol.adjusted(-2, -2, 2, 2).contains(mapFromScene(scene_position));
 }
 
+bool TableTitleView::nameAt(const QPointF &scene_position) const
+{
+	// The text items are painted here using pos() as the baseline, without adding them to the scene.
+	return QFontMetricsF(obj_name->font()).boundingRect(obj_name->text()).translated(obj_name->pos())
+			.contains(mapFromScene(scene_position));
+}
+
 bool TableTitleView::translationControlAt(const QPointF &scene_position) const
 {
 	return !translation_control.isEmpty() && translation_control.contains(mapFromScene(scene_position));

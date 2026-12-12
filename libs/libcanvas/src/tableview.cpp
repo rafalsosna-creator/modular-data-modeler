@@ -100,6 +100,11 @@ bool TableView::translationControlAt(const QPointF &scene_position) const
 	return title->translationControlAt(scene_position);
 }
 
+bool TableView::moduleNameAt(const QPointF &scene_position) const
+{
+	return title->nameAt(scene_position);
+}
+
 Qt::Edges TableView::resizeEdgesAt(const QPointF &scene_position, double tolerance)
 {
 	const auto bounds = sceneBoundingRect();

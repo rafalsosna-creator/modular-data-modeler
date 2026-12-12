@@ -293,6 +293,7 @@ class __libgui ModelWidget: public QWidget {
 		{
 			QPointer<BaseObjectView> view;
 			Mdm::ColumnField field;
+			bool module_name = false;
 		};
 		DiagramField diagram_field_press {};
 		QPoint diagram_field_press_screen;

@@ -70,6 +70,7 @@ class __libcanvas TableView: public BaseTableView {
 		Qt::Edges resizeEdgesAt(const QPointF &scene_position, double tolerance);
 		CatalogControl catalogControlAt(const QPointF &scene_position);
 		bool translationControlAt(const QPointF &scene_position) const;
+		bool moduleNameAt(const QPointF &scene_position) const;
 		bool isCatalogFoldable() const { return catalog_foldable; }
 		TableView *catalogParent() const { return catalog_parent; }
 		void setCatalogPresentation(bool foldable, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas);

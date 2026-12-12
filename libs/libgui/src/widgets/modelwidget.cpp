@@ -1240,6 +1240,9 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 				return {catalog, translation ? ColumnField::Type : ColumnField::Name};
 			if(relation && !relation->isProtected())
 				return {dynamic_cast<RelationshipView *>(relation->getOverlyingObject()), ColumnField::Optionality};
+			auto *module = dynamic_cast<Table *>(table->getUnderlyingObject());
+			if(table->moduleNameAt(position) && module && !module->isProtected() && Mdm::describe(module))
+				return {table, ColumnField::Name, true};
 		}
 		if(auto *row = dynamic_cast<TableObjectView *>(item))
 		{
@@ -1375,11 +1378,20 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 				(event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance())
 			return true;
 		const auto released = diagramFieldAt(event->scenePos());
-		if(released.view != pressed.view || released.field != pressed.field)
+		if(released.view != pressed.view || released.field != pressed.field || released.module_name != pressed.module_name)
 			return true;
 		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
 		{
-			if(pressed.field == ColumnField::Type)
+			if(pressed.module_name)
+			{
+				if(Mdm::editModuleIdentity(this, db_model, op_list, static_cast<Table *>(table->getUnderlyingObject())))
+				{
+					scene->refreshModuleMemberships();
+					setModified(true);
+					emit s_objectModified();
+				}
+			}
+			else if(pressed.field == ColumnField::Type)
 				editDiagramTranslation(dynamic_cast<Table *>(table->getUnderlyingObject()));
 			else
 				toggleDiagramCatalog(table);

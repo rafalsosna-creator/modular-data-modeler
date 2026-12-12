@@ -21,6 +21,7 @@ bool connectModules(QWidget *parent, DatabaseModel *model, OperationList *operat
 					std::optional<MembershipEnds> original_membership = {}, bool outside_path_selected = false);
 
 bool disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
+bool editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table);
 QString removeFoldedCatalogLinks(DatabaseModel *model, OperationList *operations,
 								 const std::vector<BaseRelationship *> &relationships, const std::vector<Column *> &columns);
 QString removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table);
