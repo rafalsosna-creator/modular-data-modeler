@@ -66,6 +66,8 @@
 #include "relmarkeritem.h"
 #include "objectsscene.h"
 #include "operationlist.h"
+#include "permission.h"
+#include "sequence.h"
 #include "basegraphicobject.h"
 #include "taskprogresswidget.h"
 #include "pgmodelerunittest.h"
@@ -6565,12 +6567,23 @@ void ModelWidgetTest::mdmRoutingUsesFreeLanesAndAvoidsTables()
 }
 
 void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
+try
 {
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
 	auto *operations = widget.getOperationList();
 	model->createSystemObjects(true);
 	auto *schema = model->getObject("public", ObjectType::Schema);
+	auto *audit_function = new Function;
+	audit_function->setName("catalogAudit");
+	audit_function->setSchema(schema);
+	audit_function->setLanguage(model->getObject(DefaultLanguages::PlPgsql, ObjectType::Language));
+	audit_function->setReturnType(PgSqlType("trigger"));
+	audit_function->setFunctionSource("BEGIN RETURN NEW; END;");
+	model->addFunction(audit_function);
+	auto owner_sequence_template = std::make_unique<Sequence>();
+	auto catalog_sequence_template = std::make_unique<Sequence>();
+	auto catalog_extension_sequence_template = std::make_unique<Sequence>();
 	const auto add_module = [&](const QString &name, const QString &id, const QString &key_type, const QPointF &position) {
 		auto *table = new Table;
 		table->setName(name);
@@ -6597,10 +6610,10 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 		table->setModified(true);
 		return column;
 	};
-	const auto add_link = [&](Table *owner, Table *target, const QString &label, bool mandatory) {
+	const auto add_link = [&](Table *owner, Table *target, const QString &label, bool mandatory, Mdm::Kind kind = Mdm::Kind::Descriptive) {
 		const auto target_module = Mdm::describe(target);
 		auto *column = new Column;
-		column->setName(Mdm::foreignKeyColumn(target_module->key->getName(), Mdm::Kind::Descriptive, label));
+		column->setName(Mdm::foreignKeyColumn(target_module->key->getName(), kind, label));
 		column->setType(target_module->key->getType());
 		column->setNotNull(mandatory);
 		owner->addColumn(column);
@@ -6610,15 +6623,24 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 		fk->setReferencedTable(target);
 		fk->addColumn(column, Constraint::SourceCols);
 		fk->addColumn(target_module->key, Constraint::ReferencedCols);
+		if(kind == Mdm::Kind::Ownership)
+			fk->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
 		owner->addConstraint(fk);
+		auto *index = new Index;
+		index->setName(fk->getName());
+		index->setIndexingType(IndexingType(IndexingType::Btree));
+		index->addIndexElement(column, nullptr, nullptr, false, true, false);
+		owner->addIndex(index);
 		model->updateTableFKRelationships(owner);
 		owner->setModified(true);
 		return model->getRelationship(owner, target, fk);
 	};
-	auto *owner = add_module("document", "doc", "bigint", {60, 120});
-	auto *dictionary = add_module("doc_status_d", "docsts", "integer", {480, 120});
-	auto *enumeration = add_module("doc_format_e", "docfmt", "smallint", {490, 310});
+	auto *project = add_module("project", "prj", "bigint", {60, 15});
+	auto *owner = add_module("prj_document", "prjdoc", "bigint", {60, 120});
+	auto *dictionary = add_module("prjdoc_status_d", "prjdocsts", "integer", {480, 120});
+	auto *enumeration = add_module("prjdoc_format_e", "prjdocfmt", "smallint", {490, 310});
 	auto *consumer = add_module("report", "rep", "bigint", {65, 390});
+	auto *actor = add_module("std_user", "stdusr", "bigint", {950, 690});
 	add_column(dictionary, "name", "varchar(120)", true);
 	add_column(dictionary, "description", "varchar(2000)");
 	add_column(dictionary, "ordinal", "integer", true);
@@ -6627,10 +6649,12 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	add_column(enumeration, "label", "varchar(60)", true);
 	add_column(owner, "title", "varchar(60)", true);
 	add_column(owner, "summary", "text");
+	auto *ownership = add_link(owner, project, {}, true, Mdm::Kind::Ownership);
 	auto *descriptive = add_link(owner, dictionary, "current", true);
 	auto *enum_link = add_link(owner, enumeration, {}, false);
 	auto *reference = add_link(consumer, dictionary, "external", false);
-	QVERIFY(descriptive && enum_link && reference);
+	auto *audit = add_link(dictionary, actor, "created", true, Mdm::Kind::Reference);
+	QVERIFY(ownership && descriptive && enum_link && reference && audit);
 	auto *descriptive_view = static_cast<RelationshipView *>(descriptive->getOverlyingObject());
 	auto *reference_view = static_cast<RelationshipView *>(reference->getOverlyingObject());
 	auto *owner_view = static_cast<TableView *>(owner->getOverlyingObject());
@@ -6678,6 +6702,25 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	};
 	const auto click_translation = [&]() {
 		return click_control(owner_view, [owner_view](const QPointF &point) { return owner_view->translationControlAt(point); });
+	};
+	QString deletion_error;
+	const auto delete_selection = [&]() {
+		int dialogs = 0;
+		deletion_error.clear();
+		QTimer timer;
+		QObject::connect(&timer, &QTimer::timeout, [&]() {
+			if(auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+			{
+				++dialogs;
+				if(dialogs > 1)
+					if(auto *label = dialog->findChild<QLabel *>("msg_lbl"))
+						deletion_error = label->text();
+				dialog->accept();
+			}
+		});
+		timer.start(20);
+		QMetaObject::invokeMethod(&widget, "removeObjects", Qt::DirectConnection, Q_ARG(bool, false));
+		return dialogs;
 	};
 	const auto choose_translations = [&](const auto &click, const QStringList &before, const QStringList &after, bool remove = false) {
 		bool applied = false;
@@ -6783,6 +6826,67 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	operations->redoOperation();
 	QVERIFY(extension->getColumn("summary") && !extension->getColumn("title"));
 
+	auto *catalog_extension = Mdm::languageExtensionOf(dictionary);
+	QVERIFY(catalog_extension);
+	const auto add_owned_sequence = [&](Table *table, std::unique_ptr<Sequence> sequence) {
+		auto *key = table->getPrimaryKey()->getColumn(0, Constraint::SourceCols);
+		sequence->setName(key->getName() + "s");
+		sequence->setSchema(schema);
+		auto *object = sequence.get();
+		model->addSequence(object);
+		sequence.release();
+		key->setSequence(object);
+		key->updateDependencies();
+		return object;
+	};
+	auto *owner_sequence = add_owned_sequence(extension, std::move(owner_sequence_template));
+	auto *catalog_sequence = add_owned_sequence(dictionary, std::move(catalog_sequence_template));
+	auto *catalog_extension_sequence = add_owned_sequence(catalog_extension, std::move(catalog_extension_sequence_template));
+	auto *audit_trigger = new Trigger;
+	audit_trigger->setName("prjdocsts_l_audit_t");
+	audit_trigger->setFunction(audit_function);
+	audit_trigger->setEvent(EventType::OnInsert, true);
+	audit_trigger->setExecutePerRow(true);
+	catalog_extension->addTrigger(audit_trigger);
+	QVERIFY(QMetaObject::invokeMethod(&widget, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, ownership)));
+	const auto unlink_dialogs = delete_selection();
+	QVERIFY2(unlink_dialogs == 1, qPrintable(deletion_error));
+	scene->refreshModuleMemberships();
+	QCOMPARE(model->getTable("public.document"), owner);
+	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
+	QCOMPARE(model->getTable("public.doc_status_l"), catalog_extension);
+	QCOMPARE(model->getTable("public.document_l"), extension);
+	QVERIFY(!dictionary_view->isVisible());
+	QCOMPARE(dictionary->getPrimaryKey()->getName(), QStringLiteral("docsts_"));
+	QVERIFY(dictionary->getIndex(audit->getReferenceForeignKey()->getName()));
+	QCOMPARE(catalog_sequence->getName(), QStringLiteral("docsts_s"));
+	QCOMPARE(owner_sequence->getName(), QStringLiteral("doc_l_s"));
+	QCOMPARE(catalog_extension_sequence->getName(), QStringLiteral("docsts_l_s"));
+	QCOMPARE(audit_trigger->getName(), QStringLiteral("docsts_l_audit_t"));
+	const auto check_extension_keys = [&](Table *table, const QString &mnemonic) {
+		const auto primary = mnemonic + "_l_";
+		QCOMPARE(table->getColumn(0)->getName(), primary);
+		QCOMPARE(table->getPrimaryKey()->getName(), primary);
+		QVERIFY(table->getConstraint(mnemonic + "_l_language_u"));
+		for(const auto &column : {mnemonic + "__", QStringLiteral("stdusr_created"), QStringLiteral("stdusr_changed")})
+		{
+			const auto name = Mdm::translationForeignKeyName(mnemonic, column);
+			auto *fk = table->getConstraint(name);
+			QVERIFY(fk && Mdm::foreignKeyIndex(table, fk));
+			QVERIFY(model->getRelationship(table, fk->getReferencedTable(), fk));
+		}
+		QCOMPARE(table->getObjectList(ObjectType::Index)->size(), size_t(3));
+	};
+	check_extension_keys(extension, "doc");
+	check_extension_keys(catalog_extension, "docsts");
+	operations->undoOperation();
+	QCOMPARE(model->getTable("public.prjdoc_status_l"), catalog_extension);
+	QCOMPARE(audit_trigger->getName(), QStringLiteral("prjdocsts_l_audit_t"));
+	check_extension_keys(catalog_extension, "prjdocsts");
+	operations->redoOperation();
+	QCOMPARE(model->getTable("public.doc_status_l"), catalog_extension);
+	check_extension_keys(catalog_extension, "docsts");
+
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
 	const auto file = directory.filePath("catalogs.dbm");
@@ -6798,11 +6902,40 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	QVERIFY(!static_cast<TableView *>(saved_catalog->getOverlyingObject())->isVisible());
 	QVERIFY(!static_cast<TableView *>(saved_extension->getOverlyingObject())->isVisible());
 	QVERIFY(saved_catalog->getDiagramLayout().catalog_folded);
+	owner_sequence->setOwnerColumn(extension->getPrimaryKey()->getColumn(0, Constraint::SourceCols));
+	auto *permission = new Permission(extension->getColumn("summary"));
+	permission->setPrivilege(Permission::PrivSelect, true, false);
+	model->addPermission(permission);
+	auto *catalog_permission = new Permission(dictionary);
+	catalog_permission->setPrivilege(Permission::PrivSelect, true, false);
+	model->addPermission(catalog_permission);
 
+	const auto check_detached = [&](Table *table) {
+		QVERIFY(!table->getDatabase());
+		for(auto *object : *model->getObjectList(ObjectType::BaseRelationship))
+		{
+			auto *link = static_cast<BaseRelationship *>(object);
+			QVERIFY(link->getTable(BaseRelationship::SrcTable) != table);
+			QVERIFY(link->getTable(BaseRelationship::DstTable) != table);
+		}
+		for(auto *child : table->getObjects())
+			QVERIFY(child->getDependencies().empty());
+		const auto sql = model->getSourceCode(SchemaParser::SqlCode);
+		QVERIFY(!sql.contains(table->getName()));
+	};
+	const auto deletion_start = operations->getCurrentIndex();
 	QVERIFY(choose_translations(click_translation, {"summary"}, {}, true));
 	QVERIFY(!Mdm::languageExtensionOf(owner));
+	check_detached(extension);
+	QVERIFY(model->getObjectIndex(owner_sequence) < 0);
+	QVERIFY(model->getObjectIndex(permission) < 0);
+	QVERIFY(!model->getTable("public.document_l"));
 	operations->undoOperation();
+	QCOMPARE(operations->getCurrentIndex(), deletion_start);
 	QVERIFY(Mdm::languageExtensionOf(owner));
+	check_extension_keys(extension, "doc");
+	QVERIFY(model->getObjectIndex(owner_sequence) >= 0);
+	QVERIFY(model->getObjectIndex(permission) >= 0);
 	DiagramLayout manual_route;
 	manual_route.anchors = {DiagramAnchor{DiagramSide::Top, 0.3}, DiagramAnchor{DiagramSide::Bottom, 0.6}};
 	descriptive->setDiagramLayout(manual_route);
@@ -6822,6 +6955,120 @@ void ModelWidgetTest::foldsMdmCatalogsAndTogglesLanguageExtensions()
 	QTRY_VERIFY(!dictionary_view->isVisible());
 	QVERIFY(dictionary->getDiagramLayout().catalog_folded);
 	QVERIFY(descriptive->getDiagramLayout().anchors == manual_route.anchors);
+	QCOMPARE(operations->getCurrentIndex(), deletion_start);
+
+	QVERIFY(click_control(owner_view, [=](const QPointF &point) {
+		const auto hit = owner_view->catalogControlAt(point);
+		return hit.catalog == dictionary_view && !hit.translation;
+	}));
+	auto *descriptive_action = widget.findChild<QAction *>("mdm_descriptive");
+	QVERIFY(descriptive_action && dictionary_view->isVisible());
+	descriptive_action->trigger();
+	auto *consumer_view = static_cast<TableView *>(consumer->getOverlyingObject());
+	const auto from = viewport->mapFromScene(consumer_view->sceneBoundingRect().center());
+	const auto to = viewport->mapFromScene(dictionary_view->sceneBoundingRect().center());
+	QString conflict;
+	QTimer connect_dialog;
+	connect_dialog.setSingleShot(true);
+	QObject::connect(&connect_dialog, &QTimer::timeout, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		if(auto *buttons = form->findChild<QDialogButtonBox *>())
+			buttons->button(QDialogButtonBox::Ok)->click();
+		if(form->result() != QDialog::Accepted)
+		{
+			for(auto *label : form->findChildren<QLabel *>())
+				if(label->text().contains("Remove that relationship manually"))
+					conflict = label->text();
+			form->reject();
+		}
+	});
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, from);
+	QTest::mouseMove(viewport->viewport(), to);
+	connect_dialog.start(0);
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, to);
+	QVERIFY(!conflict.isEmpty());
+	QVERIFY(Mdm::describeLink(descriptive));
+	QCOMPARE(Mdm::describeLink(descriptive)->kind, Mdm::Kind::Descriptive);
+	QCOMPARE(Mdm::describeLink(reference)->kind, Mdm::Kind::Reference);
+	QCOMPARE(model->getTable("public.doc_status_l"), catalog_extension);
+	operations->undoOperation();
+	scene->refreshModuleMemberships();
+	QVERIFY(!dictionary_view->isVisible());
+
+	const auto select_row = [&](const QString &name) {
+		auto *row = find_row(owner_view, name);
+		if(!row)
+			return false;
+		auto *label = row->getChildObject(TableObjectView::NameLabel);
+		const auto position = viewport->mapFromScene(row->mapToScene(label->boundingRect().translated(label->pos()).center()));
+		QTest::mouseMove(viewport->viewport(), position);
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier, position);
+		return scene->selectedItems().contains(row);
+	};
+	QVERIFY(add_link(owner, dictionary, "backup", false));
+	const auto current_fk_name = descriptive->getReferenceForeignKey()->getName();
+	auto *current_unique = new Constraint;
+	current_unique->setName("doc_current_u");
+	current_unique->setConstraintType(ConstraintType::Unique);
+	current_unique->addColumn(owner->getColumn("docsts_current"), Constraint::SourceCols);
+	owner->addConstraint(current_unique);
+	scene->refreshModuleMemberships();
+	scene->clearSelection();
+	QVERIFY(select_row("status.current"));
+	QCOMPARE(delete_selection(), 1);
+	QVERIFY(!owner->getColumn("docsts_current"));
+	QVERIFY(!owner->getConstraint(current_fk_name) && !owner->getIndex(current_fk_name));
+	QVERIFY(!owner->getConstraint("doc_current_u"));
+	QVERIFY(owner->getColumn("docsts_backup"));
+	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
+	QVERIFY(!dictionary_view->isVisible());
+
+	QVERIFY(select_row("status.backup"));
+	QCOMPARE(delete_selection(), 2);
+	QVERIFY(deletion_error.contains("dependency"));
+	QVERIFY(owner->getColumn("docsts_backup"));
+	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
+	scene->clearSelection();
+	QVERIFY(QMetaObject::invokeMethod(&widget, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, reference)));
+	QCOMPARE(delete_selection(), 1);
+	scene->clearSelection();
+	QVERIFY(select_row("status.backup"));
+	QVERIFY(select_row("title"));
+	const auto delete_dialogs = delete_selection();
+	QVERIFY2(delete_dialogs == 1, qPrintable(deletion_error));
+	QVERIFY(!owner->getColumn("docsts_backup") && !owner->getColumn("title"));
+	QVERIFY(!model->getTable("public.doc_status_d") && !model->getTable("public.doc_status_l"));
+	check_detached(dictionary);
+	check_detached(catalog_extension);
+	QVERIFY(model->getObjectIndex(catalog_sequence) < 0 && model->getObjectIndex(catalog_extension_sequence) < 0);
+	QVERIFY(model->getObjectIndex(catalog_permission) < 0);
+
+	operations->undoOperation();
+	scene->refreshModuleMemberships();
+	QVERIFY(owner->getColumn("docsts_backup") && owner->getColumn("title"));
+	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
+	QVERIFY(Mdm::languageExtensionOf(dictionary)->getColumn("description"));
+	check_extension_keys(catalog_extension, "docsts");
+	QVERIFY(model->getObjectIndex(catalog_sequence) >= 0 && model->getObjectIndex(catalog_extension_sequence) >= 0);
+	QVERIFY(model->getObjectIndex(catalog_permission) >= 0);
+	QVERIFY(find_row(owner_view, "status.backup"));
+	operations->redoOperation();
+	QVERIFY(!model->getTable("public.doc_status_d") && !model->getTable("public.doc_status_l"));
+
+	QVERIFY(click_control(owner_view, [=](const QPointF &point) {
+		const auto hit = owner_view->catalogControlAt(point);
+		return hit.catalog == enum_view && !hit.translation;
+	}));
+	QVERIFY(enum_view->isVisible());
+	QVERIFY(QMetaObject::invokeMethod(&widget, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, enum_link)));
+	QCOMPARE(delete_selection(), 1);
+	QVERIFY(enumeration->getDatabase() == model);
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
 }
 
 void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()

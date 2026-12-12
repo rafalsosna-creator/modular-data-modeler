@@ -165,7 +165,8 @@ void TableView::configureObject()
 		atribs.append({ Attributes::ForeignTableBody, Attributes::ForeignTableExtBody });
 
 	// Clear the selected children objects vector since we'll (re)configure the whole table
-	sel_child_objs.clear();
+	sel_child_obj_view = nullptr;
+	clearChildrenSelection();
 	conn_points.clear();
 
 	//Configures the table title
@@ -280,7 +281,7 @@ void TableView::configureObject()
 			//Configures the item and set its position
 			const auto *catalog = inline_columns.value(tab_obj);
 			col_item->setInlineCatalogLabel(catalog ? catalog->label : QString(), catalog && catalog->enumeration,
-										  catalog && catalog->translated);
+										  catalog && catalog->translated, catalog ? catalog->relationship.data() : nullptr);
 			col_item->configureObject();
 			col_item->moveBy(HorizSpacing, (i * col_item->boundingRect().height()) + VertSpacing);
 

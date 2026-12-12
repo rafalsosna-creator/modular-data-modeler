@@ -487,7 +487,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		void moveObjectScene();
 
 		//! \brief Handles and redirects the signal emitted by the selected child object
-		void handlePopupMenuRequested(TableObject *child_obj);
+		void handlePopupMenuRequested(BaseObject *child_obj);
 
 		//! \brief Handles and redirects the signal emitted by the selected object
 		void handleObjectSelection(BaseGraphicObject *object, bool selected);

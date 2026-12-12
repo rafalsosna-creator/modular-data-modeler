@@ -264,7 +264,7 @@ class __libcanvas BaseTableView: public BaseObjectView {
 		void s_relUpdateRequest();
 
 		//! \brief Signal emitted when the user right-click a focused table child object requesting a popup menu
-		void s_popupMenuRequested(TableObject *);
+		void s_popupMenuRequested(BaseObject *);
 
 		//! \brief Signal emitted when the user clicks a focused table child object and holding Control+Shift
 		void s_childrenSelectionChanged();

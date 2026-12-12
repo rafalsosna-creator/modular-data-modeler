@@ -397,6 +397,9 @@ int OperationList::registerObject(BaseObject *object, Operation::OperType op_typ
 			while(i >= current_index)
 			{
 				removeFromPool(i);
+				// Earlier operations may share the same pool object as a discarded redo.
+				delete operations.back();
+				operations.pop_back();
 				i--;
 			}
 

@@ -33,6 +33,9 @@
 #include "simplecolumn.h"
 #include "pgsqltypes/constrainttype.h"
 #include "pgsqltypes/pgsqltype.h"
+#include <QPointer>
+
+class BaseRelationship;
 
 class __libcanvas TableObjectView: public BaseObjectView {
 	Q_OBJECT
@@ -49,6 +52,7 @@ class __libcanvas TableObjectView: public BaseObjectView {
 		bool inline_catalog_translated = false;
 		QRectF inline_catalog_icon;
 		QRectF inline_translation_icon;
+		QPointer<BaseRelationship> inline_relationship;
 
 		//! \brief Labels used to show objects informatoni (name, type, constraints/aliases)
 		QGraphicsSimpleTextItem *lables[3];
@@ -98,7 +102,8 @@ class __libcanvas TableObjectView: public BaseObjectView {
 
 		//! \brief Configures the object as a table object
 		void configureObject() override;
-		void setInlineCatalogLabel(const QString &label, bool enumeration, bool translated);
+		void setInlineCatalogLabel(const QString &label, bool enumeration, bool translated, BaseRelationship *relationship);
+		BaseObject *selectableObject();
 		void alignInlineCatalogIcons(double right);
 		bool isInlineCatalogRow() const { return !inline_catalog_label.isEmpty(); }
 		bool inlineCatalogContentAt(const QPointF &scene_position) const;

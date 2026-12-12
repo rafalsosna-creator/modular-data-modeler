@@ -1,5 +1,6 @@
 /* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
 #include "mdmmoduleform.h"
+#include "mdmrelationshipform.h"
 #include "mdmstandardcolumns.h"
 #include "databasemodel.h"
 #include "index.h"
@@ -348,12 +349,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		QObject::connect(remove, &QPushButton::clicked, &form, [&]() {
 			try
 			{
-				require(!model->isProtected() && extension && !extension->isProtected() &&
-							!extension->getSchema()->isProtected(), tr("The language extension is unavailable or protected."));
-				const int index = model->getObjectIndex(extension);
-				require(index >= 0, tr("The language extension is no longer available."));
-				model->removeTable(extension, index);
-				operations->registerObject(extension, Operation::ObjRemoved, index);
+				const auto result = removeLanguageExtension(model, operations, extension);
+				require(result.isEmpty(), result);
 				changed = true;
 				form.accept();
 			}

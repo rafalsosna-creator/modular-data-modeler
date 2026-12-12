@@ -192,7 +192,7 @@ void BaseTableView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 	if(!this->isSelected() && event->buttons()==Qt::RightButton && sel_child_obj_view)
 	{
 		// Avoiding clear selection when the focused child item is amongst the other selected children
-		if(sel_child_obj_view->getUnderlyingObject() && !sel_child_objs.contains(sel_child_obj_view))
+		if(auto *child = sel_child_obj_view->selectableObject(); child && !sel_child_objs.contains(sel_child_obj_view))
 		{
 			// Forcing the selection clearing when we right click an child object that is not selected yet
 			emit s_sceneClearRequested();
@@ -201,7 +201,7 @@ void BaseTableView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 			/* Deactivate the table in order not to hide the child object selection.
 				 The table object is reativated when the context menu is hidden */
 			this->setEnabled(false);
-			emit s_popupMenuRequested(dynamic_cast<TableObject *>(sel_child_obj_view->getUnderlyingObject()));
+			emit s_popupMenuRequested(child);
 		}
 	}
 	else
@@ -215,7 +215,7 @@ void BaseTableView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 
 		/* We select children object only if the have a source object (column, constraint, trigger, etc). View references
 		 * items should not be selected here because they do not have a source object */
-		if(sel_child_obj_view && sel_child_obj_view->getUnderlyingObject() &&
+		if(sel_child_obj_view && sel_child_obj_view->selectableObject() &&
 			 event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier))
 		{
 			this->setFlag(QGraphicsItem::ItemIsSelectable, false);
@@ -312,13 +312,6 @@ void BaseTableView::hoverMoveEvent(QGraphicsSceneHoverEvent *event)
 		else if(!items.isEmpty())
 		{
 			TableObjectView *item=dynamic_cast<TableObjectView *>(items[static_cast<int>(item_idx)]);
-			if(item->isInlineCatalogRow())
-			{
-				hoverLeaveEvent(nullptr);
-				setToolTip(item->toolTip());
-				return;
-			}
-
 			//Configures the selection with the item's dimension
 			if(obj_selection->boundingRect().height() != item->boundingRect().height())
 			{

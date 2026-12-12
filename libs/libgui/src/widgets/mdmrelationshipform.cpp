@@ -6,7 +6,9 @@
 #include "databasemodel.h"
 #include "index.h"
 #include "operationlist.h"
+#include "permission.h"
 #include "relationshipview.h"
+#include "sequence.h"
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialog>
@@ -175,6 +177,8 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 			names.insert(column, full + "_l_");
 			if(auto *sequence = column->getSequence(); sequence && sequence->getName() == original + "_l_s")
 				names.insert(sequence, full + "_l_s");
+			if(auto *trigger = extension->getObject(original + "_l_audit_t", ObjectType::Trigger))
+				names.insert(trigger, full + "_l_audit_t");
 			for(auto type : {ObjectType::Constraint, ObjectType::Index})
 			{
 				for(auto *child : *extension->getObjectList(type))
@@ -259,6 +263,8 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 
 bool usesRelationName(BaseObject *object)
 {
+	if(object->getObjectType() == ObjectType::Trigger)
+		return false;
 	if(object->getObjectType() != ObjectType::Constraint)
 		return true;
 	const auto type = static_cast<Constraint *>(object)->getConstraintType().getTypeId();
@@ -1076,6 +1082,232 @@ QString Mdm::configureDefaultRoot(DatabaseModel *model, OperationList *operation
 				operations->undoOperation();
 				operations->removeLastOperation();
 			}
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
+namespace
+{
+
+void removeCatalogArtifact(DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto belongs_to_table = [table](BaseObject *object) {
+		auto *child = dynamic_cast<TableObject *>(object);
+		return object == table || (child && child->getParentTable() == table);
+	};
+	auto *key = table->getPrimaryKey()->getColumn(0, Constraint::SourceCols);
+	std::vector<Sequence *> sequences;
+	for(auto *object : *model->getObjectList(ObjectType::Sequence))
+	{
+		auto *sequence = static_cast<Sequence *>(object);
+		const bool owned = sequence->getOwnerColumn() && belongs_to_table(sequence->getOwnerColumn());
+		const bool dedicated = !sequence->getOwnerColumn() && key->getSequence() == sequence &&
+							   sequence->getName() == key->getName() + 's';
+		if(!owned && !dedicated)
+			continue;
+		const auto references = sequence->getReferences();
+		const auto external = std::find_if(references.begin(), references.end(), [&](BaseObject *reference) {
+			return !belongs_to_table(reference) && !dynamic_cast<Permission *>(reference);
+		});
+		if(external != references.end())
+		{
+			require(!owned, tr("Sequence %1 is used by %2. Remove that dependency first.").arg(sequence->getName(), (*external)->getName()));
+			continue;
+		}
+		require(!sequence->isProtected() && !sequence->isSystemObject(),
+				tr("The owned sequence %1 is protected.").arg(sequence->getName()));
+		sequences.push_back(sequence);
+	}
+
+	std::vector<Permission *> permissions;
+	for(auto *object : *model->getObjectList(ObjectType::Permission))
+	{
+		auto *permission = static_cast<Permission *>(object);
+		auto *sequence = dynamic_cast<Sequence *>(permission->getObject());
+		if(belongs_to_table(permission->getObject()) || (sequence && std::find(sequences.begin(), sequences.end(), sequence) != sequences.end()))
+		{
+			require(!permission->isProtected(), tr("An associated permission is protected."));
+			permissions.push_back(permission);
+		}
+	}
+	const auto remove = [&](BaseObject *object) {
+		const auto index = model->getObjectIndex(object);
+		model->removeObject(object, index);
+		operations->registerObject(object, Operation::ObjRemoved, index);
+	};
+	for(auto *permission : permissions)
+		remove(permission);
+	remove(table);
+	for(auto *sequence : sequences)
+		remove(sequence);
+}
+
+void rollBackRemoval(OperationList *operations, int initial_operation)
+{
+	operations->finishOperationChain();
+	if(operations->getCurrentIndex() > initial_operation)
+	{
+		operations->undoOperation();
+		operations->removeLastOperation();
+		operations->finishOperationChain();
+	}
+}
+
+}
+
+QString Mdm::removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto initial_operation = operations->getCurrentIndex();
+	try
+	{
+		require(!model->isProtected() && table && table->getDatabase() == model && translationOwner(table) &&
+				!table->isProtected() && !table->getSchema()->isProtected(), tr("The language extension is unavailable or protected."));
+		operations->startOperationChain();
+		try
+		{
+			removeCatalogArtifact(model, operations, table);
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			rollBackRemoval(operations, initial_operation);
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
+QString Mdm::removeFoldedCatalogLinks(DatabaseModel *model, OperationList *operations,
+									 const std::vector<BaseRelationship *> &relationships, const std::vector<Column *> &columns)
+{
+	const auto editable = [](BaseObject *object) { return !object->isProtected() && !object->isSystemObject(); };
+	try
+	{
+		require(!model->isProtected(), tr("The model is protected."));
+		QSet<BaseObject *> selected_links;
+		QSet<Table *> orphaned_catalogs;
+		for(auto *relationship : relationships)
+		{
+			const auto link = describeLink(relationship);
+			require(link && link->kind == Kind::Descriptive && relationship->getDatabase() == model,
+					tr("The selected Descriptive relationship is no longer available."));
+			auto *fk = relationship->getReferenceForeignKey();
+			auto *owner = static_cast<Table *>(fk->getParentTable());
+			auto *catalog = static_cast<Table *>(fk->getReferencedTable());
+			require(catalog->getDiagramLayout().catalog_folded && editable(relationship) && editable(owner) &&
+					!owner->getSchema()->isProtected() && editable(fk) && !fk->isAddedByRelationship(),
+					tr("The folded Descriptive relationship is unavailable or protected."));
+			selected_links.insert(relationship);
+			selected_links.insert(fk);
+			orphaned_catalogs.insert(catalog);
+		}
+		for(auto *object : *model->getObjectList(ObjectType::BaseRelationship))
+		{
+			auto *relationship = static_cast<BaseRelationship *>(object);
+			auto *catalog = dynamic_cast<Table *>(relationship->getTable(BaseRelationship::DstTable));
+			if(!orphaned_catalogs.contains(catalog) || selected_links.contains(relationship))
+				continue;
+			const auto link = describeLink(relationship);
+			if(link && link->kind == Kind::Descriptive)
+				orphaned_catalogs.remove(catalog);
+		}
+
+		const auto check_table = [&](Table *table, Table *extension) {
+			require(editable(table) && !table->getSchema()->isProtected(),
+					tr("Module %1 is protected.").arg(table->getName()));
+			for(auto *object : table->getReferences())
+			{
+				if(selected_links.contains(object))
+					continue;
+				if(auto *permission = dynamic_cast<Permission *>(object); permission && permission->getObject() == table)
+					continue;
+				if(auto *link = dynamic_cast<BaseRelationship *>(object);
+						link && link->getRelationshipType() == BaseRelationship::RelationshipFk &&
+						(link->getTable(BaseRelationship::SrcTable) == table ||
+						 (extension && link->getTable(BaseRelationship::SrcTable) == extension)))
+					continue;
+				if(auto *child = dynamic_cast<TableObject *>(object);
+						child && extension && child->getParentTable() == extension)
+					continue;
+				require(false, tr("Module %1 is used by %2. Remove that dependency first.").arg(table->getName(), object->getName()));
+			}
+		};
+		for(auto *catalog : orphaned_catalogs)
+		{
+			auto *extension = languageExtensionOf(catalog);
+			check_table(catalog, extension);
+			if(extension)
+				check_table(extension, nullptr);
+			const auto mnemonic = describe(catalog)->fullMnemonic();
+			for(auto *object : *model->getObjectList(ObjectType::Table))
+			{
+				auto *table = static_cast<Table *>(object);
+				if(table->getSchema() == catalog->getSchema())
+				{
+					const auto child = describe(table);
+					require(!child || child->path != mnemonic,
+							tr("Module %1 contains %2. Move or delete that module first.").arg(catalog->getName(), table->getName()));
+				}
+			}
+		}
+		for(auto *column : columns)
+		{
+			auto *owner = dynamic_cast<Table *>(column->getParentTable());
+			require(owner && editable(owner) && editable(column) && !column->isAddedByRelationship() &&
+					!owner->isPartitionKeyRefColumn(column) && column->getReferences().empty(),
+					tr("Column %1 is protected or still used by another object.").arg(column->getName()));
+		}
+
+		const auto initial_operation = operations->getCurrentIndex();
+		operations->startOperationChain();
+		try
+		{
+			QSet<Table *> changed;
+			for(auto *relationship : relationships)
+			{
+				auto *fk = relationship->getReferenceForeignKey();
+				auto *owner = static_cast<Table *>(fk->getParentTable());
+				removeForeignKey(operations, owner, fk, planForeignKeyRemoval(owner, fk));
+				changed.insert(owner);
+			}
+			for(auto *column : columns)
+			{
+				auto *owner = static_cast<Table *>(column->getParentTable());
+				operations->registerObject(column, Operation::ObjRemoved, -1, owner);
+				owner->removeObject(column);
+				model->removePermissions(column);
+				changed.insert(owner);
+			}
+			applyPlannedNames(model, operations, {}, {}, {}, {}, changed);
+			for(auto *catalog : orphaned_catalogs)
+			{
+				if(auto *extension = languageExtensionOf(catalog))
+					removeCatalogArtifact(model, operations, extension);
+				removeCatalogArtifact(model, operations, catalog);
+			}
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			rollBackRemoval(operations, initial_operation);
 			throw;
 		}
 		return {};

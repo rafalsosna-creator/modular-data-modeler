@@ -85,6 +85,16 @@
 
 namespace
 {
+bool isFoldedCatalogLink(BaseRelationship *relationship)
+{
+	const auto link = Mdm::describeLink(relationship);
+	if(!link || link->kind != Mdm::Kind::Descriptive)
+		return false;
+	auto *catalog = dynamic_cast<TableView *>(link->graphical_target->getOverlyingObject());
+	return catalog && catalog->catalogParent() &&
+			catalog->catalogParent()->getUnderlyingObject() == relationship->getTable(BaseRelationship::SrcTable);
+}
+
 bool hasManualDiagramRoute(BaseGraphicObject *object)
 {
 	const auto &layout = object->getDiagramLayout();
@@ -2855,7 +2865,9 @@ void ModelWidget::configureObjectSelection()
 	while(itr!=objs_map.end())
 	{
 		item=dynamic_cast<BaseObjectView *>(itr->second);
-		selected_objects.push_back(item->getUnderlyingObject());
+		auto *row = dynamic_cast<TableObjectView *>(item);
+		if(auto *object = row ? row->selectableObject() : item->getUnderlyingObject())
+			selected_objects.push_back(object);
 		itr++;
 	}
 
@@ -6042,6 +6054,36 @@ void ModelWidget::removeObjects(bool cascade)
 		//If the user confirmed the removal or its a cut operation
 		if(msg_box.isAccepted() || ModelWidget::cut_operation)
 		{
+			std::vector<BaseRelationship *> folded_links;
+			std::vector<Column *> columns;
+			for(auto *selected : sel_objs)
+			{
+				auto *relationship = dynamic_cast<BaseRelationship *>(selected);
+				if(isFoldedCatalogLink(relationship))
+					folded_links.push_back(relationship);
+				else if(auto *column = dynamic_cast<Column *>(selected))
+					columns.push_back(column);
+			}
+			if(!folded_links.empty())
+			{
+				if(folded_links.size() + columns.size() != sel_objs.size())
+				{
+					Messagebox::alert(tr("Select folded catalog rows and columns to delete them together."));
+					return;
+				}
+				const auto error = Mdm::removeFoldedCatalogLinks(db_model, op_list, folded_links, columns);
+				if(!error.isEmpty())
+					Messagebox::alert(error);
+				else
+				{
+					scene->clearSelection();
+					scene->refreshModuleMemberships();
+					configurePopupMenu();
+					setModified(true);
+					emit s_objectRemoved();
+				}
+				return;
+			}
 			if(!cascade && !ModelWidget::cut_operation && sel_objs.size() == 1)
 			{
 				auto *relationship = dynamic_cast<BaseRelationship *>(sel_objs.front());
@@ -6347,6 +6389,8 @@ void ModelWidget::showObjectMenu()
 		if(tab_obj && tab_obj->getParentTable())
 			//Get the graphical representation for table
 			tab=dynamic_cast<BaseTableView *>(tab_obj->getParentTable()->getOverlyingObject());
+		else if(auto *rel = dynamic_cast<BaseRelationship *>(selected_objects.front()))
+			tab = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::SrcTable)->getOverlyingObject());
 	}
 
 	showMagnifierArea(false);
@@ -7468,7 +7512,10 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 			objects.size() > 1)
 	{
 		popup_menu.addAction(action_remove);
-		popup_menu.addAction(action_cascade_del);
+		if(std::none_of(objects.begin(), objects.end(), [](BaseObject *object) {
+			return isFoldedCatalogLink(dynamic_cast<BaseRelationship *>(object));
+		}))
+			popup_menu.addAction(action_cascade_del);
 	}
 
 	//If the table object is a column creates a special menu to acess the constraints that is applied to the column

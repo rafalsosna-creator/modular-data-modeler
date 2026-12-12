@@ -40,6 +40,11 @@ namespace
 const QString diagram_layout_prefix = QStringLiteral("\n<!-- pgmodeler-mdm-layout: ");
 const auto diagram_layout_types = {ObjectType::Table, ObjectType::ForeignTable, ObjectType::BaseRelationship, ObjectType::Relationship};
 
+bool isMdmCatalogArtifact(Table *table)
+{
+	return Mdm::translationOwner(table) || (Mdm::isDictionary(table) && Mdm::describe(table));
+}
+
 QByteArray saveDiagramLayout(DatabaseModel *model)
 {
 	QJsonArray entries;
@@ -1130,6 +1135,9 @@ void DatabaseModel::addTable(Table *table, int obj_idx)
 		//PgSqlType::addUserType(table->getName(true), table, this, UserTypeConfig::TableType);
 		PgSqlType::addUserType(table->getName(true), table, UserTypeConfig::TableType);
 
+		if(isMdmCatalogArtifact(table))
+			for(auto *child : table->getObjects())
+				child->updateDependencies();
 		updateTableFKRelationships(table);
 
 		dynamic_cast<Schema *>(table->getSchema())->setModified(true);
@@ -1152,12 +1160,13 @@ Table *DatabaseModel::getTable(const QString &name)
 
 void DatabaseModel::removeTable(Table *table, int obj_idx)
 {
-	bool detached_translation_link = false;
+	bool detached_foreign_key = false;
+	const bool mdm_catalog = isMdmCatalogArtifact(table);
 	try
 	{
-		if(Mdm::translationOwner(table))
+		if(mdm_catalog)
 		{
-			// A language extension owns its outgoing FK links. Its physical constraints
+			// MDM tables own their outgoing FK links. Their physical constraints
 			// are kept on the removed table so undo can rebuild the derived links.
 			for(auto *reference : table->getReferences())
 			{
@@ -1167,16 +1176,22 @@ void DatabaseModel::removeTable(Table *table, int obj_idx)
 					continue;
 				removeRelationship(link);
 				invalid_special_objs.push_back(link);
-				detached_translation_link = true;
+				detached_foreign_key = true;
 			}
 		}
 		__removeObject(table, obj_idx);
+		if(mdm_catalog)
+		{
+			// Undo keeps the child objects. Detach their references from the active model.
+			for(auto *child : table->getObjects())
+				child->clearDependencies();
+		}
 		PgSqlType::invalidateUserType(table->getName(true), table);
 		updateTableFKRelationships(table);
 	}
 	catch(Exception &e)
 	{
-		if(detached_translation_link && table->getDatabase() == this)
+		if(detached_foreign_key && table->getDatabase() == this)
 			updateTableFKRelationships(table);
 		throw Exception(e.getErrorMessage(), e.getErrorCode(),PGM_FUNC,PGM_FILE,PGM_LINE, &e);
 	}
@@ -3523,6 +3538,7 @@ void DatabaseModel::addPermission(Permission *perm)
 		permissions.push_back(perm);
 		perm->setDatabase(this);
 		perm->updateDependencies();
+		removed_objs.remove(perm);
 	}
 	catch(Exception &e)
 	{
@@ -3542,7 +3558,7 @@ void DatabaseModel::removePermission(Permission *perm)
 {
 	try
 	{
-		__removeObject(perm);
+		__removeObject(perm, getObjectIndex(perm));
 	}
 	catch(Exception &e)
 	{

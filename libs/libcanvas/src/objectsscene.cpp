@@ -1345,7 +1345,7 @@ QPageLayout ObjectsScene::getPageLayout()
 	return page_layout;
 }
 
-void ObjectsScene::handlePopupMenuRequested(TableObject *child_obj)
+void ObjectsScene::handlePopupMenuRequested(BaseObject *child_obj)
 {
 	emit s_popupMenuRequested(child_obj);
 }

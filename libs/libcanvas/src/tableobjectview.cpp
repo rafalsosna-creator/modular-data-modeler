@@ -28,6 +28,7 @@
 #include "policy.h"
 #include "physicaltable.h"
 #include "mdmdiagramglyphs.h"
+#include "baserelationship.h"
 #include "utilsns.h"
 
 bool TableObjectView::hide_sch_name_usr_type {false};
@@ -525,11 +526,17 @@ void TableObjectView::setChildObjectXPos(ChildObjectId obj_id, double px)
 	calculateBoundingRect();
 }
 
-void TableObjectView::setInlineCatalogLabel(const QString &label, bool enumeration, bool translated)
+void TableObjectView::setInlineCatalogLabel(const QString &label, bool enumeration, bool translated, BaseRelationship *relationship)
 {
 	inline_catalog_label = label;
 	inline_catalog_enum = enumeration;
 	inline_catalog_translated = translated;
+	inline_relationship = relationship;
+}
+
+BaseObject *TableObjectView::selectableObject()
+{
+	return isInlineCatalogRow() ? static_cast<BaseObject *>(inline_relationship.data()) : getUnderlyingObject();
 }
 
 void TableObjectView::alignInlineCatalogIcons(double right)
