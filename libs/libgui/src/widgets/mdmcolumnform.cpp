@@ -11,12 +11,12 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFormLayout>
+#include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
-#include <QSpinBox>
 #include <algorithm>
 #include <memory>
 
@@ -210,23 +210,24 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	type.setObjectName(QStringLiteral("mdm_column_type"));
 	type.addItems(StandardColumnTypes);
 	type.setCurrentText(QStringLiteral("varchar"));
-	QSpinBox length, precision, scale;
+	QLineEdit length, precision, scale;
 	length.setObjectName(QStringLiteral("mdm_column_length"));
-	length.setRange(0, 10 * 1024 * 1024);
-	length.setSpecialValueText(tr("Unlimited"));
+	length.setValidator(new QIntValidator(1, 10 * 1024 * 1024, &length));
 	precision.setObjectName(QStringLiteral("mdm_column_precision"));
-	precision.setRange(0, 1000);
-	precision.setSpecialValueText(tr("Unspecified"));
+	precision.setValidator(new QIntValidator(1, 1000, &precision));
 	scale.setObjectName(QStringLiteral("mdm_column_scale"));
-	scale.setRange(0, precision.maximum());
+	scale.setValidator(new QIntValidator(0, 1000, &scale));
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
 	error.setWordWrap(true);
+	const auto length_label = tr("Length");
+	const auto precision_label = tr("Precision");
+	const auto scale_label = tr("Scale");
 	layout.addRow(tr("Name"), &name);
 	layout.addRow(tr("Data type"), &type);
-	layout.addRow(tr("Length"), &length);
-	layout.addRow(tr("Precision"), &precision);
-	layout.addRow(tr("Scale"), &scale);
+	layout.addRow(length_label, &length);
+	layout.addRow(precision_label, &precision);
+	layout.addRow(scale_label, &scale);
 	layout.addRow(&optional);
 	layout.addRow(&error);
 	const auto show_type_parameters = [&]() {
@@ -236,11 +237,7 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		layout.setRowVisible(&scale, numeric);
 	};
 	QObject::connect(&type, &QComboBox::currentTextChanged, &form, show_type_parameters);
-	QObject::connect(&precision, &QSpinBox::valueChanged, &scale, [&](int value) {
-		scale.setEnabled(value > 0);
-	});
 	show_type_parameters();
-	scale.setEnabled(false);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	auto *advanced = buttons.addButton(tr("Advanced"), QDialogButtonBox::ActionRole);
 	layout.addRow(&buttons);
@@ -250,6 +247,14 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		result = ColumnDialogResult::Advanced;
 		form.accept();
 	});
+	const auto valid_parameter = [&](QLineEdit &field, const QString &label) {
+		if(field.text().isEmpty() || field.hasAcceptableInput())
+			return true;
+		auto *validator = static_cast<const QIntValidator *>(field.validator());
+		error.setText(tr("%1 must be an integer from %2 to %3.").arg(label).arg(validator->bottom()).arg(validator->top()));
+		field.setFocus();
+		return false;
+	};
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
 		const auto column_name = name.text().trimmed();
 		if(!canAddColumn(table) || model->isProtected())
@@ -268,10 +273,26 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 			return;
 		}
 		const auto type_name = type.currentText();
-		if(type_name == "numeric" && precision.value() > 0 && scale.value() > precision.value())
-		{
-			error.setText(tr("Scale cannot exceed precision."));
+		if(type_name == "varchar" && !valid_parameter(length, length_label))
 			return;
+		const int precision_value = precision.validator()->locale().toInt(precision.text());
+		const int scale_value = scale.validator()->locale().toInt(scale.text());
+		if(type_name == "numeric")
+		{
+			if(!valid_parameter(precision, precision_label) || !valid_parameter(scale, scale_label))
+				return;
+			if(precision.text().isEmpty() && !scale.text().isEmpty())
+			{
+				error.setText(tr("Enter a precision to set the scale."));
+				precision.setFocus();
+				return;
+			}
+			if(scale_value > precision_value)
+			{
+				error.setText(tr("Scale cannot exceed precision."));
+				scale.setFocus();
+				return;
+			}
 		}
 		auto column = std::make_unique<Column>();
 		try
@@ -279,11 +300,11 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 			column->setName(column_name);
 			auto column_type = PgSqlType::parseString(type_name);
 			if(type_name == "varchar")
-				column_type.setLength(length.value());
-			else if(type_name == "numeric" && precision.value() > 0)
+				column_type.setLength(length.validator()->locale().toInt(length.text()));
+			else if(type_name == "numeric" && precision_value > 0)
 			{
-				column_type.setLength(precision.value());
-				column_type.setPrecision(scale.value());
+				column_type.setLength(precision_value);
+				column_type.setPrecision(scale_value);
 			}
 			column->setType(column_type);
 			column->setNotNull(!optional.isChecked());

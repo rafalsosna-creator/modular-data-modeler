@@ -15591,16 +15591,8 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
         <translation>Długość</translation>
     </message>
     <message>
-        <source>Unlimited</source>
-        <translation>Bez limitu</translation>
-    </message>
-    <message>
         <source>Precision</source>
         <translation>Precyzja</translation>
-    </message>
-    <message>
-        <source>Unspecified</source>
-        <translation>Nieokreślona</translation>
     </message>
     <message>
         <source>Scale</source>
@@ -15609,6 +15601,14 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     <message>
         <source>Scale cannot exceed precision.</source>
         <translation>Skala nie może przekraczać precyzji.</translation>
+    </message>
+    <message>
+        <source>%1 must be an integer from %2 to %3.</source>
+        <translation>%1 musi być liczbą całkowitą od %2 do %3.</translation>
+    </message>
+    <message>
+        <source>Enter a precision to set the scale.</source>
+        <translation>Podaj precyzję, aby ustawić skalę.</translation>
     </message>
 </context>
 <context>

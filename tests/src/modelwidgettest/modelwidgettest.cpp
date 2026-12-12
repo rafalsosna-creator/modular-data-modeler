@@ -36,7 +36,6 @@
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QScopeGuard>
-#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QToolBar>
 #include <QToolButton>
@@ -5516,12 +5515,13 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 					form->reject();
 			});
 			auto *type = form->findChild<QComboBox *>("mdm_column_type");
-			auto *length = form->findChild<QSpinBox *>("mdm_column_length");
-			auto *precision = form->findChild<QSpinBox *>("mdm_column_precision");
-			auto *scale = form->findChild<QSpinBox *>("mdm_column_scale");
+			auto *length = form->findChild<QLineEdit *>("mdm_column_length");
+			auto *precision = form->findChild<QLineEdit *>("mdm_column_precision");
+			auto *scale = form->findChild<QLineEdit *>("mdm_column_scale");
 			QVERIFY(type && length && precision && scale);
 			QCOMPARE(type->currentText(), QString("varchar"));
 			QVERIFY(length->isVisible() && !precision->isVisible() && !scale->isVisible());
+			QVERIFY(length->text().isEmpty() && precision->text().isEmpty() && scale->text().isEmpty());
 			form->findChild<QLineEdit *>("mdm_column_name")->setText(name);
 			type->setCurrentText(type_name);
 			QCOMPARE(length->isVisible(), type_name == "varchar");
@@ -5529,19 +5529,29 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 			QCOMPARE(scale->isVisible(), type_name == "numeric");
 			auto *accept = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
 			if(type_name == "varchar")
-				length->setValue(size);
+			{
+				length->setFocus();
+				QTest::keyClicks(length, QString::number(size > 0 ? size : 9));
+				if(size == 0)
+					QTest::keyClick(length, Qt::Key_Backspace);
+				QCOMPARE(length->text(), size > 0 ? QString::number(size) : QString());
+			}
 			else if(type_name == "numeric")
 			{
-				QVERIFY(!scale->isEnabled());
-				precision->setValue(size);
+				scale->setFocus();
+				QTest::keyClicks(scale, QString::number(size + 1));
+				accept->click();
+				QVERIFY(form->isVisible() && !table->getColumn(name));
 				if(size > 0)
 				{
-					QVERIFY(scale->isEnabled());
-					scale->setValue(size + 1);
+					QTest::keyClicks(precision, QString::number(size));
 					accept->click();
 					rejected_invalid_scale = form->isVisible() && !table->getColumn(name);
-					scale->setValue(decimals);
 				}
+				scale->selectAll();
+				QTest::keyClick(scale, Qt::Key_Backspace);
+				if(decimals > 0)
+					QTest::keyClicks(scale, QString::number(decimals));
 			}
 			configured = true;
 			accept->click();
