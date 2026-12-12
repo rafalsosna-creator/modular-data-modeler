@@ -397,6 +397,9 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 		 * alias and the faded out and protected states) that were recreated at the end of the loading process. The
 		 * name is not restored */
 		void restoreFKRelationshipsCustomization();
+		bool synchronizeMdmFkName(BaseRelationship *relationship);
+		void synchronizeMdmFkNames();
+		bool defer_mdm_fk_names = false;
 
 		/*! \brief This method returns the value of the flag loading_model
 		 *  which is set by loadModel to indicate that objects are being

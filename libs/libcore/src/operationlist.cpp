@@ -622,6 +622,7 @@ void OperationList::undoOperation()
 
 		if(error.getErrorCode()!=ErrorCode::Custom)
 			throw Exception(ErrorCode::UndoRedoOperationInvalidObject,PGM_FUNC,PGM_FILE,PGM_LINE, &error);
+		model->synchronizeMdmFkNames();
 	}
 }
 
@@ -671,6 +672,7 @@ void OperationList::redoOperation()
 
 		if(error.getErrorCode()!=ErrorCode::Custom)
 			throw Exception(ErrorCode::UndoRedoOperationInvalidObject,PGM_FUNC,PGM_FILE,PGM_LINE, &error);
+		model->synchronizeMdmFkNames();
 	}
 }
 

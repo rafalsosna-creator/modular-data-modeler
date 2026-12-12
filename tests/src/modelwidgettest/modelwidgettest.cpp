@@ -5941,6 +5941,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(employee->getIndex("comemp1__"));
 	auto *relationship = model->getRelationship(employee, company, fk);
 	QVERIFY(relationship);
+	QCOMPARE(relationship->getName(), fk->getName());
 	auto *relationship_view = dynamic_cast<RelationshipView *>(relationship->getOverlyingObject());
 	QVERIFY(relationship_view);
 	const auto saved_line_style = RelationshipView::getLineStyle();
@@ -6037,7 +6038,9 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QTemporaryDir moved_model;
 	QVERIFY(moved_model.isValid());
 	const auto moved_file = moved_model.filePath("translated.dbm");
+	relationship->setName("rel_legacy_employee_company");
 	widget.saveModel(moved_file);
+	relationship->setName(fk->getName());
 	verifyUpstreamMdmExport(moved_file, true);
 	{
 		ModelWidget reopened;
@@ -6290,15 +6293,20 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QCOMPARE(person->getPrimaryKey()->getName(), QString("psn_"));
 	QCOMPARE(model->getTable("public.psn_status_d"), status);
 	QVERIFY(person->getConstraint("psn0sts_") && person->getIndex("psn0sts_"));
+	QVERIFY(model->getRelationship("psn0sts_"));
+	QVERIFY(!model->getRelationship("per0sts_"));
 	const auto renamed_link = describe_fk(original_description);
 	QVERIFY(renamed_link && renamed_link->kind == Mdm::Kind::Descriptive && renamed_link->in_path);
 	widget.getOperationList()->undoOperation();
 	QCOMPARE(model->getTable("public.person"), person);
 	QCOMPARE(model->getTable("public.per_status_d"), status);
 	QVERIFY(person->getConstraint("per0sts_") && person->getIndex("per0sts_"));
+	QVERIFY(model->getRelationship("per0sts_"));
+	QVERIFY(!model->getRelationship("psn0sts_"));
 	widget.getOperationList()->redoOperation();
 	QCOMPARE(model->getTable("public.contactPerson"), person);
 	QCOMPARE(model->getTable("public.psn_status_d"), status);
+	QVERIFY(model->getRelationship("psn0sts_"));
 	const auto renamed_file = moved_model.filePath("renamed.dbm");
 	widget.saveModel(renamed_file);
 	verifyUpstreamMdmExport(renamed_file, true);

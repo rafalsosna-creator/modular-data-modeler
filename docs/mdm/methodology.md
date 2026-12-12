@@ -99,6 +99,8 @@ A self-link of kind Ownership or Descriptive always uses its detached variant. D
 
 Hold **Ctrl** and click the label to edit it on the diagram. You can also add or edit it in relationship properties. The optional label supplies the FK column suffix. The editor updates the FK column, constraint and dedicated index names. The label uses white, upright text and follows the line beside the FK symbol.
 
+An MDM relationship uses the name of its FK constraint. If several schemas reuse that name, the model disambiguates the relationship names with a numeric suffix. The editor synchronizes the name after FK edits, undo, redo and model load.
+
 ### Create a standalone module
 
 Choose **New module** on the diagram toolbar. The radio buttons are ordered Business, Dictionary, Enum, Register, Translation and Namespace. The standalone form selects Business by default. When creating through a relationship, the form enables the compatible types. Enter the name and local mnemonic and choose a parent for a new independent module. The form derives the PK type and previews the table and key names.

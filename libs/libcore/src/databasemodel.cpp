@@ -29,6 +29,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QScopedValueRollback>
 #include <cmath>
 #include <random>
 #include "utilsns.h"
@@ -1889,6 +1890,45 @@ void DatabaseModel::removeView(View *view, int obj_idx)
 	}
 }
 
+bool DatabaseModel::synchronizeMdmFkName(BaseRelationship *relationship)
+{
+	auto *key = relationship->getReferenceForeignKey();
+	if(defer_mdm_fk_names || !key || relationship->getRelationshipType() != BaseRelationship::RelationshipFk)
+		return false;
+
+	const auto fk_name = key->getName();
+	if(relationship->getDatabase() == this && relationship->getName() == fk_name)
+		return true;
+	if(!Mdm::describeLink(relationship) && !Mdm::translationOwner(dynamic_cast<Table *>(key->getParentTable())))
+		return false;
+
+	const auto occupied = [&](const QString &candidate) {
+		const auto *base = getObject(candidate, ObjectType::BaseRelationship);
+		return (base && base != relationship) || getObject(candidate, ObjectType::Relationship);
+	};
+	auto name = fk_name;
+	// Physical constraint names can repeat across schemas. DBM relationship names are model-wide.
+	for(unsigned i = 1; occupied(name); ++i)
+	{
+		const auto suffix = QString::number(i);
+		name = fk_name.left(BaseObject::ObjectNameMaxLength - suffix.size()) + suffix;
+	}
+	if(relationship->getName() != name)
+		relationship->setName(name);
+	return true;
+}
+
+void DatabaseModel::synchronizeMdmFkNames()
+{
+	for(auto *object : base_relationships)
+	{
+		auto *relationship = static_cast<BaseRelationship *>(object);
+		const auto old_name = relationship->getName();
+		if(synchronizeMdmFkName(relationship) && old_name != relationship->getName())
+			relationship->setModified(true);
+	}
+}
+
 void DatabaseModel::updateTableFKRelationships(Table *table)
 {
 	if(!table)
@@ -1938,6 +1978,7 @@ void DatabaseModel::updateTableFKRelationships(Table *table)
 			}
 			else
 			{
+				synchronizeMdmFkName(rel);
 				rel->setModified(!loading_model);
 				itr++; idx++;
 			}
@@ -1986,7 +2027,7 @@ void DatabaseModel::updateTableFKRelationships(Table *table)
 			/* Workaround: In some cases the combination of the two tablenames can generate a duplicated relationship
 				 name so it`s necessary to check if a relationship with the same name already exists. If exists changes
 				 the name of the new one */
-			if(getObjectIndex(rel->getName(), ObjectType::BaseRelationship) >= 0)
+			if(!synchronizeMdmFkName(rel) && getObjectIndex(rel->getName(), ObjectType::BaseRelationship) >= 0)
 				rel->setName(CoreUtilsNs::generateUniqueName(rel, base_relationships));
 
 			addRelationship(rel);
@@ -3816,6 +3857,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 
 	BaseGraphicObject::setUpdatesEnabled(false);
 	this->discard_scene_idx = discard_scene_idx;
+	QScopedValueRollback<bool> defer_names(defer_mdm_fk_names, true);
 
 	QString dtd_file, str_aux, elem_name;
 	ObjectType obj_type;
@@ -4122,6 +4164,9 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 		updateTablesFKRelationships();
 		restoreFKRelationshipsCustomization();
 		applyDiagramLayout(this, diagram_layout);
+		// Older layout comments can still identify a line by its saved relationship name.
+		defer_mdm_fk_names = false;
+		synchronizeMdmFkNames();
 
 		BaseGraphicObject::setUpdatesEnabled(true);
 		setObjectsModified();
