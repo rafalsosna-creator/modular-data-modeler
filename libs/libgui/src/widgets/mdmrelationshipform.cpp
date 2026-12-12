@@ -9,6 +9,7 @@
 #include "permission.h"
 #include "relationshipview.h"
 #include "sequence.h"
+#include "tableview.h"
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QDialog>
@@ -134,7 +135,7 @@ void planModuleMove(DatabaseModel *model, Table *child, Table *parent, ModuleMov
 }
 
 void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewired, Renames &names, LinkIntents &intents,
-			   QHash<Constraint *, Table *> &retargeted)
+			   QHash<Constraint *, Table *> &retargeted, const QSet<Constraint *> &excluded = {})
 {
 	for(const auto &move : moves)
 	{
@@ -200,6 +201,8 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 		extension->getForeignKeys(keys);
 		for(auto *key : keys)
 		{
+			if(excluded.contains(key))
+				continue;
 			auto *target = dynamic_cast<Table *>(key->getReferencedTable());
 			if((!moves.contains(main_table) && !moves.contains(target)) || key->getColumnCount(Constraint::SourceCols) != 1)
 				continue;
@@ -223,7 +226,7 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 	{
 		auto *relationship = static_cast<BaseRelationship *>(object);
 		auto *fk = relationship->getReferenceForeignKey();
-		if(!fk || fk == rewired)
+		if(!fk || fk == rewired || excluded.contains(fk))
 			continue;
 		const auto link = Mdm::describeLink(relationship);
 		if(!link)
@@ -1106,7 +1109,7 @@ QString Mdm::configureDefaultRoot(DatabaseModel *model, OperationList *operation
 namespace
 {
 
-void removeCatalogArtifact(DatabaseModel *model, OperationList *operations, Table *table)
+void removeModuleArtifact(DatabaseModel *model, OperationList *operations, Table *table)
 {
 	const auto belongs_to_table = [table](BaseObject *object) {
 		auto *child = dynamic_cast<TableObject *>(object);
@@ -1266,6 +1269,166 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	return form.exec() == QDialog::Accepted && changed;
 }
 
+QString Mdm::removeModule(DatabaseModel *model, OperationList *operations, Table *table)
+{
+	try
+	{
+		const auto module = describe(table);
+		const auto editable = [](BaseObject *object) { return !object->isProtected() && !object->isSystemObject(); };
+		require(!model->isProtected() && module && table->getDatabase() == model && editable(table) &&
+				!table->getSchema()->isProtected() && !isDefaultRoot(table), tr("The module is unavailable or protected."));
+
+		const auto &links = *model->getObjectList(ObjectType::BaseRelationship);
+		std::vector<Table *> modules {table};
+		QSet<BaseTable *> tables_to_remove {table};
+		QSet<QString> removed_paths;
+		for(size_t i = 0; i < modules.size(); ++i)
+		{
+			auto *parent = modules[i];
+			removed_paths.insert(describe(parent)->fullMnemonic());
+			for(auto *object : links)
+			{
+				auto *relationship = static_cast<BaseRelationship *>(object);
+				if(relationship->getTable(BaseRelationship::SrcTable) != parent)
+					continue;
+				const auto link = describeLink(relationship);
+				if(!link || link->kind != Kind::Descriptive || tables_to_remove.contains(link->graphical_target))
+					continue;
+				auto *catalog = link->graphical_target;
+				auto *view = dynamic_cast<TableView *>(catalog->getOverlyingObject());
+				if(!view || !view->catalogParent() || view->catalogParent()->getUnderlyingObject() != parent)
+					continue;
+				require(editable(catalog), tr("A folded catalog is protected."));
+				tables_to_remove.insert(catalog);
+				modules.push_back(catalog);
+			}
+		}
+		std::vector<Table *> artifacts;
+		for(auto *module_table : modules)
+		{
+			if(auto *extension = languageExtensionOf(module_table))
+			{
+				require(editable(extension), tr("The language extension is unavailable or protected."));
+				tables_to_remove.insert(extension);
+				artifacts.push_back(extension);
+			}
+			artifacts.push_back(module_table);
+		}
+		const auto removed_table = [&](BaseTable *candidate) { return tables_to_remove.contains(candidate); };
+		const auto attached = [&](BaseRelationship *relationship) {
+			return removed_table(relationship->getTable(BaseRelationship::SrcTable)) ||
+				   removed_table(relationship->getTable(BaseRelationship::DstTable));
+		};
+		QSet<BaseObject *> removed;
+		for(auto *artifact : artifacts)
+		{
+			removed.insert(artifact);
+			for(auto *object : artifact->getObjects())
+				removed.insert(object);
+		}
+		std::vector<Relationship *> native_relationships;
+		for(auto *object : *model->getObjectList(ObjectType::Relationship))
+		{
+			auto *relationship = static_cast<Relationship *>(object);
+			if(attached(relationship))
+			{
+				require(editable(relationship), tr("An attached relationship is protected."));
+				native_relationships.push_back(relationship);
+				removed.insert(relationship);
+			}
+		}
+		QSet<Constraint *> removed_keys;
+		std::vector<std::pair<Constraint *, bool>> detached_keys;
+		for(auto *object : links)
+		{
+			auto *relationship = static_cast<BaseRelationship *>(object);
+			auto *fk = relationship->getReferenceForeignKey();
+			if(!fk || removed_keys.contains(fk))
+				continue;
+			const auto link = describeLink(relationship);
+			if(!attached(relationship) && (!link || !removed_table(link->graphical_target)))
+				continue;
+			require(editable(relationship), tr("An attached relationship is protected."));
+			removed_keys.insert(fk);
+			if(removed.contains(fk->getParentRelationship()))
+				continue;
+			auto *owner = static_cast<Table *>(fk->getParentTable());
+			const bool owner_removed = removed_table(owner);
+			// Outgoing keys disappear with their table. Drop links between two deleted
+			// tables first so the tables can be removed and restored in either order.
+			if(owner_removed && (!removed_table(fk->getReferencedTable()) || fk->getReferencedTable() == owner))
+				continue;
+			require(editable(owner) && !owner->getSchema()->isProtected() && editable(fk) &&
+					!fk->isAddedByRelationship(), tr("An attached foreign key is protected."));
+			const bool remove_generated_objects = !owner_removed && bool(link);
+			detached_keys.emplace_back(fk, remove_generated_objects);
+			if(remove_generated_objects)
+				removed.unite(planForeignKeyRemoval(owner, fk).removedObjects(fk));
+			else
+				removed.insert(fk);
+		}
+
+		ModuleMoves moves;
+		for(auto *object : *model->getObjectList(ObjectType::Table))
+		{
+			auto *child = static_cast<Table *>(object);
+			if(removed_table(child) || child->getSchema() != table->getSchema())
+				continue;
+			const auto description = describe(child);
+			if(description && removed_paths.contains(description->path))
+				planModuleMove(model, child, nullptr, moves);
+		}
+		Renames names;
+		LinkIntents intents;
+		QHash<Constraint *, Table *> retargeted;
+		planNames(model, moves, nullptr, names, intents, retargeted, removed_keys);
+		validateNames(model, moves, names, intents, removed, {});
+
+		const int initial_operation = operations->getCurrentIndex();
+		operations->startOperationChain();
+		try
+		{
+			QSet<Table *> changed;
+			for(const auto &[fk, managed] : detached_keys)
+			{
+				auto *owner = static_cast<Table *>(fk->getParentTable());
+				const auto plan = managed ? planForeignKeyRemoval(owner, fk) : ForeignKeyRemoval {nullptr, nullptr, {}, false};
+				removeForeignKey(operations, owner, fk, plan);
+				changed.insert(owner);
+			}
+			for(auto *owner : changed)
+				model->updateTableFKRelationships(owner);
+			for(auto *relationship : native_relationships)
+			{
+				const auto index = model->getObjectIndex(relationship);
+				model->removeRelationship(relationship, index);
+				operations->registerObject(relationship, Operation::ObjRemoved, index);
+			}
+			for(auto *artifact : artifacts)
+			{
+				removeModuleArtifact(model, operations, artifact);
+				changed.remove(artifact);
+			}
+			applyPlannedNames(model, operations, names, intents, retargeted, removed, changed);
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			rollBackRemoval(operations, initial_operation);
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
 QString Mdm::removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table)
 {
 	const auto initial_operation = operations->getCurrentIndex();
@@ -1276,7 +1439,7 @@ QString Mdm::removeLanguageExtension(DatabaseModel *model, OperationList *operat
 		operations->startOperationChain();
 		try
 		{
-			removeCatalogArtifact(model, operations, table);
+			removeModuleArtifact(model, operations, table);
 			operations->finishOperationChain();
 		}
 		catch(...)
@@ -1401,8 +1564,8 @@ QString Mdm::removeFoldedCatalogLinks(DatabaseModel *model, OperationList *opera
 			for(auto *catalog : orphaned_catalogs)
 			{
 				if(auto *extension = languageExtensionOf(catalog))
-					removeCatalogArtifact(model, operations, extension);
-				removeCatalogArtifact(model, operations, catalog);
+					removeModuleArtifact(model, operations, extension);
+				removeModuleArtifact(model, operations, catalog);
 			}
 			operations->finishOperationChain();
 		}

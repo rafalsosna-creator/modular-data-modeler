@@ -6155,6 +6155,23 @@ void ModelWidget::removeObjects(bool cascade)
 			}
 			if(!cascade && !ModelWidget::cut_operation && sel_objs.size() == 1)
 			{
+				auto *module = dynamic_cast<Table *>(sel_objs.front());
+				if(Mdm::describe(module))
+				{
+					const auto error = Mdm::removeModule(db_model, op_list, module);
+					if(!error.isEmpty())
+						Messagebox::alert(error);
+					else
+					{
+						scene->clearSelection();
+						scene->refreshModuleMemberships();
+						configurePopupMenu();
+						copied_objects.clear();
+						setModified(true);
+						emit s_objectRemoved();
+					}
+					return;
+				}
 				auto *relationship = dynamic_cast<BaseRelationship *>(sel_objs.front());
 				if(Mdm::describeLink(relationship))
 				{

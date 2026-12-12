@@ -6310,6 +6310,42 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	const auto renamed_file = moved_model.filePath("renamed.dbm");
 	widget.saveModel(renamed_file);
 	verifyUpstreamMdmExport(renamed_file, true);
+
+	auto *incoming = create_fk(vendor, person, "ven_psn_contact", "psn_contact", false);
+	QVERIFY(model->getRelationship("ven_psn_contact"));
+	widget.getScene()->clearSelection();
+	QVERIFY(QMetaObject::invokeMethod(&widget, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, person)));
+	int dialogs = 0;
+	QString deletion_error;
+	QTimer confirm_deletion;
+	QObject::connect(&confirm_deletion, &QTimer::timeout, [&]() {
+		if(auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+		{
+			++dialogs;
+			if(dialogs > 1)
+				if(auto *label = dialog->findChild<QLabel *>("msg_lbl"))
+					deletion_error = label->text();
+			dialog->accept();
+		}
+	});
+	confirm_deletion.start(20);
+	QVERIFY(QMetaObject::invokeMethod(&widget, "removeObjects", Qt::DirectConnection, Q_ARG(bool, false)));
+	confirm_deletion.stop();
+	QVERIFY2(dialogs == 1, qPrintable(deletion_error));
+	QVERIFY(!model->getTable("public.contactPerson"));
+	QVERIFY(!model->getRelationship("psn0sts_") && !model->getRelationship("ven_psn_contact"));
+	QVERIFY(!vendor->getConstraint("ven_psn_contact") && !vendor->getIndex("ven_psn_contact") && !vendor->getColumn("psn_contact"));
+	QCOMPARE(model->getTable("public.status_d"), status);
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(model->getTable("public.contactPerson"), person);
+	QCOMPARE(model->getTable("public.psn_status_d"), status);
+	QVERIFY(model->getRelationship("psn0sts_") && model->getRelationship("ven_psn_contact"));
+	QCOMPARE(vendor->getConstraint("ven_psn_contact"), incoming);
+	QVERIFY(vendor->getIndex("ven_psn_contact") && vendor->getColumn("psn_contact"));
+	widget.getOperationList()->redoOperation();
+	QVERIFY(!model->getTable("public.contactPerson"));
+	QVERIFY(!model->getRelationship("psn0sts_") && !model->getRelationship("ven_psn_contact"));
+	QCOMPARE(model->getTable("public.status_d"), status);
 }
 
 void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
@@ -7188,6 +7224,41 @@ try
 		const auto sql = model->getSourceCode(SchemaParser::SqlCode);
 		QVERIFY(!sql.contains(table->getName()));
 	};
+	QCOMPARE(enum_view->catalogParent(), owner_view);
+	QVERIFY(!enum_view->isVisible());
+	const auto enum_translation = [&]() {
+		return click_control(owner_view, [&](const QPointF &point) {
+			const auto hit = owner_view->catalogControlAt(point);
+			return hit.catalog == enum_view && hit.translation;
+		});
+	};
+	QVERIFY(choose_translations(enum_translation, {}, {"label"}));
+	auto *enum_extension = Mdm::languageExtensionOf(enumeration);
+	QVERIFY(enum_extension && enum_extension->getColumn("label"));
+	QVERIFY(QMetaObject::invokeMethod(&widget, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, owner)));
+	const auto delete_module_dialogs = delete_selection();
+	QVERIFY2(delete_module_dialogs == 1, qPrintable(deletion_error));
+	for(auto *deleted : {owner, dictionary, enumeration, extension, catalog_extension, enum_extension})
+		check_detached(deleted);
+	QVERIFY(!consumer->getConstraint("rep_docsts_external") && !consumer->getColumn("docsts_external"));
+	operations->undoOperation();
+	scene->refreshModuleMemberships();
+	QCOMPARE(model->getTable("public.document"), owner);
+	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
+	QCOMPARE(model->getTable("public.doc_format_e"), enumeration);
+	QCOMPARE(Mdm::languageExtensionOf(dictionary), catalog_extension);
+	QCOMPARE(Mdm::languageExtensionOf(enumeration), enum_extension);
+	QVERIFY(enum_extension->getColumn("label"));
+	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
+	QVERIFY(model->getRelationship(consumer, dictionary, reference->getReferenceForeignKey()));
+	owner_view = dynamic_cast<TableView *>(owner->getOverlyingObject());
+	dictionary_view = dynamic_cast<TableView *>(dictionary->getOverlyingObject());
+	enum_view = dynamic_cast<TableView *>(enumeration->getOverlyingObject());
+	descriptive_view = dynamic_cast<RelationshipView *>(descriptive->getOverlyingObject());
+	QVERIFY(owner_view && dictionary_view && enum_view && descriptive_view);
+	QCOMPARE(dictionary_view->catalogParent(), owner_view);
+	QCOMPARE(enum_view->catalogParent(), owner_view);
+	QVERIFY(!dictionary_view->isVisible() && !enum_view->isVisible());
 	const auto deletion_start = operations->getCurrentIndex();
 	QVERIFY(choose_translations(click_translation, {"summary"}, {}, true));
 	QVERIFY(!Mdm::languageExtensionOf(owner));

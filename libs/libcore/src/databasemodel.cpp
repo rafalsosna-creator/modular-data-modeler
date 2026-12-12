@@ -41,9 +41,14 @@ namespace
 const QString diagram_layout_prefix = QStringLiteral("\n<!-- pgmodeler-mdm-layout: ");
 const auto diagram_layout_types = {ObjectType::Table, ObjectType::ForeignTable, ObjectType::BaseRelationship, ObjectType::Relationship};
 
-bool isMdmCatalogArtifact(Table *table)
+bool isMdmTable(Table *table)
 {
-	return Mdm::translationOwner(table) || (Mdm::isDictionary(table) && Mdm::describe(table));
+	if(Mdm::describe(table))
+		return true;
+	// A language extension may temporarily lack its owner FK during deletion or undo.
+	auto *primary = Mdm::isLanguageExtension(table) ? table->getPrimaryKey() : nullptr;
+	return primary && primary->getColumnCount(Constraint::SourceCols) == 1 &&
+			primary->getColumn(0, Constraint::SourceCols)->getName().endsWith("_l_");
 }
 
 QJsonArray diagramRouteToJson(const std::vector<QPointF> &points)
@@ -1191,7 +1196,7 @@ void DatabaseModel::addTable(Table *table, int obj_idx)
 		//PgSqlType::addUserType(table->getName(true), table, this, UserTypeConfig::TableType);
 		PgSqlType::addUserType(table->getName(true), table, UserTypeConfig::TableType);
 
-		if(isMdmCatalogArtifact(table))
+		if(isMdmTable(table))
 			for(auto *child : table->getObjects())
 				child->updateDependencies();
 		updateTableFKRelationships(table);
@@ -1217,10 +1222,10 @@ Table *DatabaseModel::getTable(const QString &name)
 void DatabaseModel::removeTable(Table *table, int obj_idx)
 {
 	bool detached_foreign_key = false;
-	const bool mdm_catalog = isMdmCatalogArtifact(table);
+	const bool mdm_table = isMdmTable(table);
 	try
 	{
-		if(mdm_catalog)
+		if(mdm_table)
 		{
 			// MDM tables own their outgoing FK links. Their physical constraints
 			// are kept on the removed table so undo can rebuild the derived links.
@@ -1236,7 +1241,7 @@ void DatabaseModel::removeTable(Table *table, int obj_idx)
 			}
 		}
 		__removeObject(table, obj_idx);
-		if(mdm_catalog)
+		if(mdm_table)
 		{
 			// Undo keeps the child objects. Detach their references from the active model.
 			for(auto *child : table->getObjects())

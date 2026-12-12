@@ -97,6 +97,8 @@ If a catalog already has a Descriptive link from a different parent, the editor 
 
 A self-link of kind Ownership or Descriptive always uses its detached variant. Dropping an FK relationship end on empty canvas with **Alt**, or deleting the relationship, removes the FK constraint and its dedicated index. When the editor removes the FK column, it drops that column from each editable `UNIQUE` constraint. It removes any `UNIQUE` constraint left with zero columns. It retains a shared column where another model object still needs it.
 
+Deleting an individual module also removes its relationships, folded dictionaries (`_d`), folded enums (`_e`) and the language extensions of all removed modules in one undoable edit. Expanded dictionaries and enums stay in the model. Surviving direct descendants of removed modules move to the default root, where applicable, or become top-level modules.
+
 Hold **Ctrl** and click the label to edit it on the diagram. You can also add or edit it in relationship properties. The optional label supplies the FK column suffix. The editor updates the FK column, constraint and dedicated index names. The label uses white, upright text and follows the line beside the FK symbol.
 
 An MDM relationship uses the name of its FK constraint. If several schemas reuse that name, the model disambiguates the relationship names with a numeric suffix. The editor synchronizes the name after FK edits, undo, redo and model load.
