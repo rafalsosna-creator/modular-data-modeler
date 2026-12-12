@@ -3008,6 +3008,7 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 		}
 	}
 	const bool self = source == target;
+	const bool snap = ObjectsScene::isAlignObjectsToGrid();
 	const auto vertical_edge = [](DiagramSide side) { return side == DiagramSide::Left || side == DiagramSide::Right; };
 	const auto anchors = [&](unsigned idx) {
 		if(layout.anchors[idx].side != DiagramSide::Automatic)
@@ -3166,7 +3167,11 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 												layout.anchors[1].side == DiagramSide::Automatic))
 				continue;
 			const auto first_detour = detours.size();
-			const auto route_ports = [&](const std::array<DiagramAnchor, 2> &ports) {
+			const auto route_ports = [&](std::array<DiagramAnchor, 2> ports) {
+				if(snap)
+					for(unsigned i = 0; i < ports.size(); ++i)
+						if(layout.anchors[i].side == DiagramSide::Automatic)
+							ports[i] = anchorOnSide(boxes[i], ports[i].side, anchorGeometry(boxes[i], ports[i]).first, true);
 				const auto [p0, d0] = anchorGeometry(boxes[0], ports[0]);
 				const auto [p1, d1] = anchorGeometry(boxes[1], ports[1]);
 				const std::array<QPointF, 2> ends {p0, p1};
@@ -3223,9 +3228,18 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 				const double overlap_start = std::max(low[0], low[1]), overlap_end = std::min(high[0], high[1]);
 				const double preference = through ? (vertical ? through->y() : through->x()) :
 															(start[0] + start[1] + (size[0] + size[1]) / 2) / 2;
-				const double shared = overlap_start <= overlap_end ?
+				double shared = overlap_start <= overlap_end ?
 					std::clamp(preference, overlap_start, overlap_end) :
 					(overlap_start + overlap_end) / 2;
+				if(snap && layout.anchors[0].side == DiagramSide::Automatic &&
+						layout.anchors[1].side == DiagramSide::Automatic)
+				{
+					const double grid = ObjectsScene::getGridSize();
+					const double first = std::ceil(overlap_start / grid) * grid;
+					const double last = std::floor(overlap_end / grid) * grid;
+					if(first <= last)
+						shared = std::clamp(std::round(shared / grid) * grid, first, last);
+				}
 				for(unsigned i = 0; i < 2; ++i)
 					if(layout.anchors[i].side == DiagramSide::Automatic)
 						ports[i].offset = (std::clamp(shared, low[i], high[i]) - start[i]) / size[i];
@@ -3304,26 +3318,53 @@ RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source,
 
 std::array<DiagramAnchor, 2> RelationshipView::anchorsAfterMdmTableChange(BaseTableView *source, BaseTableView *target,
 																		  const std::array<DiagramAnchor, 2> &stationary, bool membership,
-																		  const BaseGraphicObject *routed_object)
+														  const BaseGraphicObject *routed_object,
+														  std::optional<std::array<DiagramAnchor, 2>> bent_anchors)
 {
 	DiagramLayout fixed;
-	fixed.anchors = stationary;
+	fixed.anchors = bent_anchors.value_or(stationary);
 	const auto stubs = mdmRouteClearance(membership);
 	const auto retained = routeMdmLink(source, target, fixed, stubs, {}, {}, {}, routed_object);
 	if(retained.unobstructed && !retained.conflicts && retained.points.size() == 2)
-		return stationary;
+		return fixed.anchors;
 
-	// Prefer the existing sides among routes with the same number of bends.
-	const auto mobile = routeMdmLink(source, target, {}, stubs, {}, stationary, {}, routed_object);
+	const auto mobile = routeMdmLink(source, target, {}, stubs, {}, fixed.anchors, {}, routed_object);
+	const auto route_anchors = [&](const MdmRoute &route) -> std::array<DiagramAnchor, 2> {
+		return {anchorAt(source->sceneBoundingRect(), route.points.front()),
+				anchorAt(target->sceneBoundingRect(), route.points.back())};
+	};
+	if(bent_anchors)
+	{
+		if(mobile.unobstructed && !mobile.conflicts && mobile.points.size() == 2)
+			return route_anchors(mobile);
+		const auto usable = [&](const MdmRoute &route) {
+			return route.unobstructed && (!mobile.unobstructed || route.conflicts <= mobile.conflicts);
+		};
+		if(usable(retained))
+			return fixed.anchors;
+
+		// If both points cannot be kept, try the stationary end first.
+		const unsigned first = stationary[1].side == DiagramSide::Automatic ? 0 : 1;
+		for(unsigned i : {first, 1 - first})
+		{
+			DiagramLayout partial;
+			partial.anchors[i] = fixed.anchors[i];
+			const auto route = routeMdmLink(source, target, partial, stubs, {}, fixed.anchors, {}, routed_object);
+			if(usable(route))
+				return route_anchors(route);
+		}
+		return mobile.unobstructed ? route_anchors(mobile) : stationary;
+	}
+
 	if(!mobile.unobstructed || (retained.unobstructed &&
 			std::pair{retained.conflicts, retained.points.size()} <= std::pair{mobile.conflicts, mobile.points.size()}))
 		return stationary;
 
 	auto anchors = stationary;
-	if(anchors[0].side != DiagramSide::Automatic)
-		anchors[0] = anchorAt(source->sceneBoundingRect(), mobile.points.front());
-	if(anchors[1].side != DiagramSide::Automatic)
-		anchors[1] = anchorAt(target->sceneBoundingRect(), mobile.points.back());
+	const auto best_anchors = route_anchors(mobile);
+	for(unsigned i = 0; i < anchors.size(); ++i)
+		if(anchors[i].side != DiagramSide::Automatic)
+			anchors[i] = best_anchors[i];
 	return anchors;
 }
 

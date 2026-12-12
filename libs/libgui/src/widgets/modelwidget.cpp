@@ -2565,15 +2565,17 @@ void ModelWidget::prepareMdmTableRouting(ObjectsScene *source, const QSet<BaseTa
 		if(!first || !second || (!first_changed && !second_changed) || points.size() < 2)
 			return;
 		auto layout = object->getDiagramLayout();
+		const bool was_bent = points.size() > 2;
+		const std::array<QRectF, 2> bounds {first->sceneBoundingRect(), second->sceneBoundingRect()};
 		std::array<DiagramAnchor, 2> anchors;
 		if(!first_changed)
-			anchors[0] = RelationshipView::anchorAt(first->sceneBoundingRect(), points.front());
+			anchors[0] = RelationshipView::anchorAt(bounds[0], points.front());
 		if(!second_changed)
-			anchors[1] = RelationshipView::anchorAt(second->sceneBoundingRect(), points.back());
-		if(!first_changed || !second_changed)
-			table_route_edits.push_back({object, {first, second}, anchors});
+			anchors[1] = RelationshipView::anchorAt(bounds[1], points.back());
+		if(was_bent || !first_changed || !second_changed)
+			table_route_edits.push_back({object, {first, second}, anchors, bounds, {points.front(), points.back()}, was_bent});
 		auto *relationship = dynamic_cast<BaseRelationship *>(object);
-		if(first_changed && second_changed && anchors == layout.anchors && layout.route.empty() && !layout.route_snapshot &&
+		if(!was_bent && first_changed && second_changed && anchors == layout.anchors && layout.route.empty() && !layout.route_snapshot &&
 				(!relationship || relationship->getSegmentShifts().empty()))
 			return;
 		// Membership layout belongs to the child table, whose position/size operation
@@ -2611,8 +2613,33 @@ void ModelWidget::updateMdmTableRouting(ObjectsScene *source)
 			continue;
 		auto *relationship = dynamic_cast<RelationshipView *>(edit.object->getOverlyingObject());
 		auto layout = edit.object->getDiagramLayout();
+		std::optional<std::array<DiagramAnchor, 2>> bent_anchors;
+		if(edit.was_bent)
+		{
+			bent_anchors = edit.stationary;
+			for(unsigned i = 0; i < edit.tables.size(); ++i)
+			{
+				auto &anchor = (*bent_anchors)[i];
+				if(anchor.side != DiagramSide::Automatic)
+					continue;
+				const auto &old_bounds = edit.previous_bounds[i];
+				const auto bounds = edit.tables[i]->sceneBoundingRect();
+				const auto side = RelationshipView::anchorAt(old_bounds, edit.previous_ends[i]).side;
+				auto point = edit.previous_ends[i];
+				// A move carries the anchor with the table. A resize keeps its position
+				// along the edge where it still fits between the rounded corners.
+				if(qFuzzyCompare(old_bounds.width(), bounds.width()))
+					point.rx() += bounds.left() - old_bounds.left();
+				if(qFuzzyCompare(old_bounds.height(), bounds.height()))
+					point.ry() += bounds.top() - old_bounds.top();
+				anchor = RelationshipView::anchorOnSide(bounds, side, point);
+				if(ObjectsScene::isAlignObjectsToGrid() &&
+						QLineF(RelationshipView::anchorGeometry(bounds, anchor).first, edit.previous_ends[i]).length() > 0.001)
+					anchor = RelationshipView::anchorOnSide(bounds, side, point, true);
+			}
+		}
 		const auto anchors = RelationshipView::anchorsAfterMdmTableChange(edit.tables[0], edit.tables[1], edit.stationary,
-																		  !relationship, edit.object.data());
+														  !relationship, edit.object.data(), bent_anchors);
 		if(anchors == layout.anchors)
 			continue;
 		layout.anchors = anchors;

@@ -599,7 +599,8 @@ class __libcanvas RelationshipView: public BaseObjectView {
 									 const BaseGraphicObject *routed_object = nullptr);
 		static std::array<DiagramAnchor, 2> anchorsAfterMdmTableChange(BaseTableView *source, BaseTableView *target,
 														const std::array<DiagramAnchor, 2> &stationary, bool membership,
-														const BaseGraphicObject *routed_object = nullptr);
+														const BaseGraphicObject *routed_object = nullptr,
+														std::optional<std::array<DiagramAnchor, 2>> bent_anchors = {});
 		static std::array<double, 2> mdmRouteClearance(bool membership);
 		static QPen mdmLinePen();
 		static double mdmCornerRadius();

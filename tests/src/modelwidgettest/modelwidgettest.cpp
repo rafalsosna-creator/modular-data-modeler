@@ -6410,6 +6410,9 @@ void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
 	const bool saved_grid = ObjectsScene::isAlignObjectsToGrid();
 	const auto restore_grid = qScopeGuard([&]() { ObjectsScene::setAlignObjectsToGrid(saved_grid); });
 	ObjectsScene::setAlignObjectsToGrid(true);
+	const auto before_move_bounds = child_view->sceneBoundingRect();
+	const auto before_move_endpoint = scene->moduleMembershipRoute(child_view).back();
+	const auto before_move_side = RelationshipView::anchorAt(before_move_bounds, before_move_endpoint).side;
 	const auto press = view->mapFromScene(child_view->sceneBoundingRect().center());
 	const auto drop = press + QPoint(100, 54);
 	const auto history_before_move = widget.getOperationList()->getCurrentIndex();
@@ -6425,7 +6428,11 @@ void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
 			.arg(child_view->isSelected()).arg(scene->mouseGrabberItem() != nullptr).arg(widget.getOperationList()->getCurrentIndex())));
 	QVERIFY(QLineF(scene->moduleMembershipRoute(child_view).front(), old_parent_endpoint).length() < 0.01);
 	QVERIFY(child->getDiagramLayout().anchors[0].side != DiagramSide::Automatic);
-	QCOMPARE(child->getDiagramLayout().anchors[1].side, DiagramSide::Automatic);
+	const auto moved_bounds = child_view->sceneBoundingRect();
+	const auto moved_anchor = RelationshipView::anchorOnSide(moved_bounds, before_move_side,
+													before_move_endpoint + moved_bounds.topLeft() - before_move_bounds.topLeft(), true);
+	QVERIFY(child->getDiagramLayout().anchors[1] == moved_anchor);
+	QVERIFY(scene->moduleMembershipRoute(child_view).size() > 2);
 	QVERIFY(widget.getOperationList()->getCurrentIndex() > history_before_move);
 	const auto moved = child_view->pos();
 	widget.getOperationList()->undoOperation();
@@ -6453,6 +6460,7 @@ void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
 
 	child_view->setSelected(true);
 	const auto fixed_endpoint = scene->moduleMembershipRoute(child_view).front();
+	const auto resized_endpoint = scene->moduleMembershipRoute(child_view).back();
 	const auto original_bounds = child_view->sceneBoundingRect();
 	const struct { int x_sign; int y_sign; Qt::CursorShape cursor; } handles[] = {
 		{-1, -1, Qt::SizeFDiagCursor}, {0, -1, Qt::SizeVerCursor}, {1, -1, Qt::SizeBDiagCursor},
@@ -6497,7 +6505,8 @@ void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
 		if(handle.y_sign)
 			QVERIFY(std::abs(grid.y() - moving_edge.y()) < 0.1);
 		QVERIFY(QLineF(scene->moduleMembershipRoute(child_view).front(), fixed_endpoint).length() < 0.01);
-		QCOMPARE(child->getDiagramLayout().anchors[1].side, DiagramSide::Automatic);
+		const auto expected_anchor = RelationshipView::anchorOnSide(resized, DiagramSide::Left, resized_endpoint, true);
+		QVERIFY(child->getDiagramLayout().anchors[1] == expected_anchor);
 		if(&handle != &handles[7])
 		{
 			widget.getOperationList()->undoOperation();
@@ -6650,6 +6659,24 @@ void ModelWidgetTest::mdmRoutingMovesAcrossTableSidesWithFewestBends()
 	DiagramLayout after_changing_edge;
 	after_changing_edge.anchors = changed_edge;
 	QCOMPARE(RelationshipView::routeMdmLink(left, right, after_changing_edge, stubs).points.size(), size_t(2));
+
+	left->setLayoutPosition({0, 500});
+	const std::array<DiagramAnchor, 2> old_bend {{ {DiagramSide::Right, 0.65}, {DiagramSide::Left, 0.3} }};
+	const auto kept = RelationshipView::anchorsAfterMdmTableChange(left, right, stationary, false, nullptr, old_bend);
+	QVERIFY(kept == old_bend);
+	DiagramLayout preserved_bend;
+	preserved_bend.anchors = kept;
+	QVERIFY(RelationshipView::routeMdmLink(left, right, preserved_bend, stubs).points.size() > 2);
+
+	ObjectsScene::setAlignObjectsToGrid(true);
+	left->setLayoutPosition({0, 15});
+	const auto straightened = RelationshipView::anchorsAfterMdmTableChange(left, right, stationary, false, nullptr, old_bend);
+	DiagramLayout straight_layout;
+	straight_layout.anchors = straightened;
+	const auto straightened_route = RelationshipView::routeMdmLink(left, right, straight_layout, stubs);
+	QCOMPARE(straightened_route.points.size(), size_t(2));
+	for(const auto &point : straightened_route.points)
+		QVERIFY(std::abs(point.y() - ObjectsScene::alignPointToGrid(point).y()) < 0.01);
 }
 
 void ModelWidgetTest::mdmRoutingUsesFreeLanesAndAvoidsTables() try

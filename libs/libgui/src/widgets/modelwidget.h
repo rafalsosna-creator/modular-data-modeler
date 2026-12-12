@@ -333,6 +333,9 @@ class __libgui ModelWidget: public QWidget {
 			QPointer<BaseGraphicObject> object;
 			std::array<QPointer<BaseTableView>, 2> tables;
 			std::array<DiagramAnchor, 2> stationary;
+			std::array<QRectF, 2> previous_bounds;
+			std::array<QPointF, 2> previous_ends;
+			bool was_bent;
 		};
 		std::vector<MdmTableRouteEdit> table_route_edits;
 		void prepareMdmTableRouting(ObjectsScene *source, const QSet<BaseTableView *> &changed);
