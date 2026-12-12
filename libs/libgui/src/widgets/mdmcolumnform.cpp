@@ -44,7 +44,7 @@ bool fixedColumnDefinition(Table *table, const QString &name)
 												 name == "ordinal" || name == "activeFlag")) ||
 			(kind == Mdm::TableKind::Enum && (name == "label" || name == "description" || name == "code")) ||
 			(kind == Mdm::TableKind::Translation && name == "languageCode") ||
-			(kind && (name == "stdusr_created" || name == "createdDati" || name == "stdusr_changed" || name == "changedDati"));
+			(kind && !Mdm::hasCustomAuditColumns(table) && Mdm::isAuditColumn(name));
 }
 
 Column *mainColumn(Column *column)
@@ -73,11 +73,14 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 	const bool change_type = !definition.type.isExactTo(column->getType());
 	if(fixedColumnDefinition(table, column->getName()))
 		return tr("The modeling standard defines this column.");
+	const auto kind = Mdm::standardColumnKind(table);
+	if((rename || change_type) && !Mdm::effectivityColumnType(kind, column->getName()).isEmpty())
+		return tr("The modeling standard defines the name and type of this column.");
 	if(rename)
 	{
 		if(!validColumnName(definition.name))
 			return tr("Use camelCase without underscores for the column name.");
-		if(fixedColumnDefinition(table, definition.name))
+		if(fixedColumnDefinition(table, definition.name) || !Mdm::effectivityColumnType(kind, definition.name).isEmpty())
 			return tr("This name is reserved for a standard column.");
 	}
 
@@ -217,6 +220,13 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	precision.setValidator(new QIntValidator(1, 1000, &precision));
 	scale.setObjectName(QStringLiteral("mdm_column_scale"));
 	scale.setValidator(new QIntValidator(0, 1000, &scale));
+	const auto kind = standardColumnKind(table);
+	QObject::connect(&name, &QLineEdit::textChanged, &form, [&](const QString &text) {
+		const auto effectivity_type = effectivityColumnType(kind, text.trimmed());
+		if(!effectivity_type.isEmpty())
+			type.setCurrentText(effectivity_type);
+		type.setEnabled(effectivity_type.isEmpty());
+	});
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
 	error.setWordWrap(true);
@@ -272,7 +282,8 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 			error.setText(tr("A column with this name already exists."));
 			return;
 		}
-		const auto type_name = type.currentText();
+		const auto effectivity_type = effectivityColumnType(kind, column_name);
+		const auto type_name = effectivity_type.isEmpty() ? type.currentText() : effectivity_type;
 		if(type_name == "varchar" && !valid_parameter(length, length_label))
 			return;
 		const int precision_value = precision.validator()->locale().toInt(precision.text());
@@ -368,10 +379,16 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 	QCheckBox optional(tr("Optional"));
 	optional.setObjectName(QStringLiteral("mdm_edit_column_optional"));
 	optional.setChecked(!source->isNotNull());
+	const bool fixed_effectivity = !effectivityColumnType(standardColumnKind(static_cast<Table *>(source->getParentTable())),
+													 source->getName()).isEmpty();
+	name.setReadOnly(fixed_effectivity);
+	type.setEnabled(!fixed_effectivity);
 	layout.addRow(tr("Name"), &name);
 	layout.addRow(&type);
 	layout.addRow(&optional);
-	if(field == ColumnField::Name)
+	if(fixed_effectivity)
+		optional.setFocus();
+	else if(field == ColumnField::Name)
 	{
 		name.setFocus();
 		name.selectAll();

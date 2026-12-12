@@ -81,6 +81,12 @@ bool Mdm::isAuditColumn(const QString &name)
 	return name == "stdusr_created" || name == "stdusr_changed" || name == "createdDati" || name == "changedDati";
 }
 
+const QStringList &Mdm::effectivityColumns()
+{
+	static const QStringList names {"effectiveDate", "expiryDate", "effectiveDati", "expiryDati"};
+	return names;
+}
+
 bool Mdm::hasOnlyCatalogColumns(Table *table)
 {
 	const auto catalog = describe(table);
@@ -91,7 +97,8 @@ bool Mdm::hasOnlyCatalogColumns(Table *table)
 	const auto &columns = *table->getObjectList(ObjectType::Column);
 	return std::all_of(columns.begin(), columns.end(), [&](auto *column) {
 		const auto name = column->getName();
-		return column == catalog->key || standard.contains(name) || (dictionary && isAuditColumn(name));
+		return column == catalog->key || standard.contains(name) ||
+				(dictionary && (isAuditColumn(name) || effectivityColumns().contains(name)));
 	});
 }
 

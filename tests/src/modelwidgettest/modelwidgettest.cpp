@@ -5201,10 +5201,10 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	using Mdm::TableKind;
 	struct Scenario { QString name, mnemonic, path, table, key, key_type; TableKind kind; unsigned columns; };
 	const Scenario scenarios[] = {
-		{"customer", "cus", "", "customer", "cus_", "bigint", TableKind::Business, 5},
+		{"customer", "cus", "", "customer", "cus_", "bigint", TableKind::Business, 7},
 		{"attribute", "atr", "cus", "cus_attribute_m", "cusatr_", "integer", TableKind::Namespace, 1},
 		{"status", "sts", "", "status_d", "sts_", "integer", TableKind::Dictionary, 8},
-		{"rating", "rat", "", "rating_d", "rat_", "integer", TableKind::Dictionary, 9},
+		{"rating", "rat", "", "rating_d", "rat_", "integer", TableKind::Dictionary, 11},
 		{"category", "cat", "", "category_e", "cat_", "smallint", TableKind::Enum, 3},
 		{"history", "his", "", "history_r", "his_", "bigint", TableKind::Register, 3},
 		{"address", "adr", "cusatr", "cusatr_address", "cusatradr_", "bigint", TableKind::Business, 5}
@@ -5212,6 +5212,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	for(const auto &scenario : scenarios)
 	{
 		bool path_found = false, foreign_key_visible = true;
+		bool effectivity_defaults_correct = true;
 		QString preview, error, key_type;
 		int default_kind = -1, kind_count = 0;
 		QTimer::singleShot(0, &window, [&]() {
@@ -5224,6 +5225,21 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			default_kind = purpose->checkedId();
 			kind_count = purpose->buttons().size();
 			purpose->button(static_cast<int>(scenario.kind))->setChecked(true);
+			const bool has_effectivity = scenario.kind == TableKind::Business || scenario.kind == TableKind::Dictionary;
+			for(const QString &column : {QString("effectiveDate"), QString("expiryDate"), QString("effectiveDati"), QString("expiryDati")})
+			{
+				auto *include = form->findChild<QCheckBox *>("mdm_optional_" + column);
+				auto *not_null = form->findChild<QCheckBox *>("mdm_optional_not_null_" + column);
+				effectivity_defaults_correct &= include && not_null && include->isVisible() == has_effectivity &&
+						!include->isChecked() && !not_null->isChecked() && !not_null->isEnabled();
+				if(include && not_null && ((scenario.name == "rating" && column.startsWith("effective")) ||
+									   (scenario.name == "customer" && column.startsWith("expiry"))))
+				{
+					include->setChecked(true);
+					if(column.endsWith("Date"))
+						not_null->setChecked(true);
+				}
+			}
 			if(scenario.name == "status")
 				form->findChild<QCheckBox *>("mdm_optional_active")->setChecked(false);
 			if(scenario.kind == TableKind::Enum)
@@ -5247,6 +5263,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		QVERIFY(path_found);
 		QVERIFY2(error.isEmpty(), qPrintable(error));
 		QVERIFY(!foreign_key_visible);
+		QVERIFY(effectivity_defaults_correct);
 		QCOMPARE(default_kind, static_cast<int>(TableKind::Business));
 		QCOMPARE(kind_count, 6);
 		QCOMPARE(key_type, scenario.key_type);
@@ -5283,6 +5300,13 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(dictionary, "description", "varchar", false);
 	check_column(dictionary, "ordinal", "integer", false);
 	auto *rating = model->getTable("public.rating_d");
+	check_column(rating, "effectiveDate", "date", true);
+	check_column(rating, "effectiveDati", "timestamptz", false);
+	QVERIFY(Mdm::hasOnlyCatalogColumns(rating));
+	auto *customer = model->getTable("public.customer");
+	check_column(customer, "expiryDate", "date", true);
+	check_column(customer, "expiryDati", "timestamptz", false);
+	QVERIFY(!dictionary->getColumn("effectiveDate"));
 	check_column(rating, "description", "varchar", false);
 	check_column(rating, "ordinal", "integer", false);
 	check_column(rating, "activeFlag", "boolean", false);
@@ -5408,6 +5432,16 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		QVERIFY(found);
 		QVERIFY2(error.isEmpty(), qPrintable(error));
 	};
+	edit_standard_columns(dictionary, {{"effectiveDate", true}, {"not_null_effectiveDate", true}});
+	check_column(dictionary, "effectiveDate", "date", true);
+	edit_standard_columns(dictionary, {{"not_null_effectiveDate", false}});
+	check_column(dictionary, "effectiveDate", "date", false);
+	widget->getOperationList()->undoOperation();
+	check_column(dictionary, "effectiveDate", "date", true);
+	widget->getOperationList()->redoOperation();
+	check_column(dictionary, "effectiveDate", "date", false);
+	edit_standard_columns(dictionary, {{"effectiveDate", false}});
+	QVERIFY(!dictionary->getColumn("effectiveDate"));
 	edit_standard_columns(dictionary, {{"ordinal", false}, {"activeFlag", true}});
 	QVERIFY(!dictionary->getColumn("ordinal"));
 	check_column(dictionary, "activeFlag", "boolean", false);
@@ -5426,6 +5460,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	DatabaseModel restored;
 	restored.createSystemObjects(false);
 	restored.loadModel(file);
+	check_column(restored.getTable("public.rating_d"), "effectiveDati", "timestamptz", false);
+	check_column(restored.getTable("public.customer"), "expiryDate", "date", true);
 	auto *restored_extension = restored.getTable("public.status_l");
 	QVERIFY(restored_extension);
 	QVERIFY(!restored_extension->getColumn("name"));

@@ -20,6 +20,8 @@ struct ColumnOptions
 	bool active_flag;
 	bool code;
 	bool changes;
+	QStringList effectivity;
+	QStringList required_effectivity;
 };
 
 struct OptionalColumnGroup
@@ -28,12 +30,22 @@ struct OptionalColumnGroup
 	QString type;
 	bool ColumnOptions::*enabled = nullptr;
 	Column *translated_from = nullptr;
+	bool effectivity = false;
+};
+
+struct OptionalColumnChange
+{
+	OptionalColumnGroup group;
+	bool enabled;
+	std::optional<bool> not_null = {};
 };
 
 std::optional<TableKind> standardColumnKind(Table *table);
+bool hasCustomAuditColumns(Table *table);
+QString effectivityColumnType(std::optional<TableKind> kind, const QString &name);
 std::vector<OptionalColumnGroup> optionalColumnGroups(TableKind kind, Table *translation_owner = nullptr);
 QString updateOptionalColumns(DatabaseModel *model, OperationList *operations, Table *table, TableKind kind,
-							 const std::vector<std::pair<OptionalColumnGroup, bool>> &changes, bool validate_only = false);
+							 const std::vector<OptionalColumnChange> &changes, bool validate_only = false);
 
 QString tableSuffix(TableKind kind);
 QString primaryKeyType(TableKind kind);

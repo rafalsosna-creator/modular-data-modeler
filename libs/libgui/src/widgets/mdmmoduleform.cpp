@@ -245,6 +245,24 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	code.setObjectName(QStringLiteral("mdm_optional_code"));
 	business_changes.setObjectName(QStringLiteral("mdm_business_last_change"));
 	register_changes.setObjectName(QStringLiteral("mdm_register_last_change"));
+	QWidget effectivity_options;
+	QGridLayout effectivity_layout(&effectivity_options);
+	effectivity_layout.setContentsMargins(0, 0, 0, 0);
+	std::vector<std::pair<QCheckBox *, QCheckBox *>> effectivity_checkboxes;
+	for(const auto &column : effectivityColumns())
+	{
+		auto *include = new QCheckBox(column, &effectivity_options);
+		include->setObjectName("mdm_optional_" + column);
+		auto *not_null = new QCheckBox(tr("NOT NULL"), &effectivity_options);
+		not_null->setObjectName("mdm_optional_not_null_" + column);
+		not_null->setAccessibleName(tr("%1 NOT NULL").arg(column));
+		not_null->setEnabled(false);
+		QObject::connect(include, &QCheckBox::toggled, not_null, &QCheckBox::setEnabled);
+		const int index = static_cast<int>(effectivity_checkboxes.size());
+		effectivity_layout.addWidget(include, index / 2, (index % 2) * 2);
+		effectivity_layout.addWidget(not_null, index / 2, (index % 2) * 2 + 1);
+		effectivity_checkboxes.emplace_back(include, not_null);
+	}
 	QListWidget translated_columns;
 	translated_columns.setObjectName(QStringLiteral("mdm_translated_columns"));
 	translated_columns.setMaximumHeight(135);
@@ -338,6 +356,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	layout.addRow(tr("Standard columns"), &standard_columns);
 	for(auto *option : {&description, &enum_description, &ordinal, &active_flag, &code, &business_changes, &register_changes})
 		layout.addRow(option);
+	layout.addRow(tr("Effectivity"), &effectivity_options);
 	layout.addRow(tr("Text columns to translate"), &translated_columns);
 	layout.addRow(&preview);
 	layout.addRow(&error);
@@ -394,6 +413,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		layout.setRowVisible(&code, selected == TableKind::Enum);
 		layout.setRowVisible(&business_changes, selected == TableKind::Business);
 		layout.setRowVisible(&register_changes, selected == TableKind::Register);
+		layout.setRowVisible(&effectivity_options, selected == TableKind::Business || selected == TableKind::Dictionary);
 		QStringList columns;
 		if(selected == TableKind::Dictionary)
 			columns << QStringLiteral("name");
@@ -459,13 +479,13 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			{
 				require(extension == languageExtensionOf(translated_owner) && !extension->isProtected(),
 						tr("The language extension is unavailable or protected."));
-				std::vector<std::pair<OptionalColumnGroup, bool>> changes;
+				std::vector<OptionalColumnChange> changes;
 				for(auto &group : optionalColumnGroups(TableKind::Translation, translated_owner))
 				{
 					const auto &name = group.names.front();
 					const bool selected = selected_columns.contains(name);
 					if(selected != bool(extension->getColumn(name)))
-						changes.emplace_back(std::move(group), selected);
+						changes.push_back({std::move(group), selected});
 				}
 				if(!changes.empty())
 				{
@@ -545,9 +565,16 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			key.release();
 			table->addConstraint(primary.get());
 			primary.release();
-			const ColumnOptions options {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
+			ColumnOptions options {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
 											ordinal.isChecked(), active_flag.isChecked(), code.isChecked(),
 											selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
+			for(const auto &[include, not_null] : effectivity_checkboxes)
+			{
+				if(include->isChecked())
+					options.effectivity << include->text();
+				if(not_null->isChecked())
+					options.required_effectivity << include->text();
+			}
 			addStandardColumns(model, table.get(), selected, full, options, translated_owner, selected_columns);
 
 			std::unique_ptr<Column> column;

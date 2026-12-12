@@ -107,7 +107,8 @@ void addAuditPair(DatabaseModel *model, Table *table, Mdm::TableKind kind, const
 }
 
 void addColumnGroup(DatabaseModel *model, Table *table, Mdm::TableKind kind, const QString &mnemonic,
-					const Mdm::OptionalColumnGroup &group, OperationList *operations = nullptr)
+					const Mdm::OptionalColumnGroup &group, OperationList *operations = nullptr,
+					std::optional<bool> not_null = {})
 {
 	if(group.enabled == &Mdm::ColumnOptions::changes)
 		addAuditPair(model, table, kind, mnemonic, QStringLiteral("changed"), false, operations);
@@ -118,7 +119,8 @@ void addColumnGroup(DatabaseModel *model, Table *table, Mdm::TableKind kind, con
 					table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType() : PgSqlType::parseString(group.type);
 		if(!source && type.isSerialType())
 			type = type.getAliasType();
-		addColumn(table, name, type, source && source->isNotNull(), source ? source->getCollation() : nullptr, operations);
+		const bool mandatory = source ? source->isNotNull() : not_null.value_or(false);
+		addColumn(table, name, type, mandatory, source ? source->getCollation() : nullptr, operations);
 	}
 }
 
@@ -146,8 +148,6 @@ std::optional<Mdm::TableKind> Mdm::standardColumnKind(Table *table)
 	if(!describe(table) || isNamespace(table))
 		return {};
 	const auto name = table->getName();
-	if(name == "stdDevice" || name == "std_device" || name == "stdusrSession" || name == "stdusr_session")
-		return {};
 	if(name.endsWith("_d"))
 		return TableKind::Dictionary;
 	if(name.endsWith("_e"))
@@ -159,23 +159,39 @@ std::optional<Mdm::TableKind> Mdm::standardColumnKind(Table *table)
 	return TableKind::Business;
 }
 
+bool Mdm::hasCustomAuditColumns(Table *table)
+{
+	const auto name = table->getName();
+	return name == "stdDevice" || name == "std_device" || name == "stdusrSession" || name == "stdusr_session";
+}
+
+QString Mdm::effectivityColumnType(std::optional<TableKind> kind, const QString &name)
+{
+	if((kind != TableKind::Dictionary && kind != TableKind::Business) || !effectivityColumns().contains(name))
+		return {};
+	return name.endsWith("Dati") ? QStringLiteral("timestamptz") : QStringLiteral("date");
+}
+
 std::vector<Mdm::OptionalColumnGroup> Mdm::optionalColumnGroups(TableKind kind, Table *translation_owner)
 {
+	std::vector<OptionalColumnGroup> groups;
 	switch(kind)
 	{
 		case TableKind::Dictionary:
-			return {{{"description"}, "varchar", &ColumnOptions::description},
+			groups = {{{"description"}, "varchar", &ColumnOptions::description},
 					{{"ordinal"}, {}, &ColumnOptions::ordinal},
 					{{"activeFlag"}, "boolean", &ColumnOptions::active_flag}};
+			break;
 		case TableKind::Enum:
 			return {{{"code"}, "varchar(30)", &ColumnOptions::code},
 					{{"description"}, "text", &ColumnOptions::description}};
 		case TableKind::Business:
+			groups = {{{"stdusr_changed", "changedDati"}, {}, &ColumnOptions::changes}};
+			break;
 		case TableKind::Register:
 			return {{{"stdusr_changed", "changedDati"}, {}, &ColumnOptions::changes}};
 		case TableKind::Translation:
 		{
-			std::vector<OptionalColumnGroup> groups;
 			if(translation_owner)
 			{
 				for(auto *object : *translation_owner->getObjectList(ObjectType::Column))
@@ -190,11 +206,17 @@ std::vector<Mdm::OptionalColumnGroup> Mdm::optionalColumnGroups(TableKind kind, 
 		case TableKind::Namespace:
 			return {};
 	}
-	return {};
+	for(const auto &name : effectivityColumns())
+	{
+		const auto type = effectivityColumnType(kind, name);
+		if(!type.isEmpty())
+			groups.push_back({{name}, type, nullptr, nullptr, true});
+	}
+	return groups;
 }
 
 QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operations, Table *table, TableKind kind,
-								  const std::vector<std::pair<OptionalColumnGroup, bool>> &changes, bool validate_only)
+								  const std::vector<OptionalColumnChange> &changes, bool validate_only)
 {
 	if(changes.empty())
 		return {};
@@ -208,11 +230,20 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 	const auto mnemonic = module->fullMnemonic();
 	QSet<TableObject *> removed_keys, removed_indexes;
 	std::vector<Column *> removed_columns;
-	for(const auto &[group, enabled] : changes)
+	for(const auto &[group, enabled, not_null] : changes)
 	{
 		const bool audit = group.enabled == &ColumnOptions::changes;
 		if(enabled)
 		{
+			if(group.effectivity && not_null)
+			{
+				auto *column = table->getColumn(group.names.front());
+				if(column && column->isNotNull() != *not_null &&
+						(column->isProtected() || column->isAddedByRelationship() ||
+						 (!*not_null && (column->isIdentity() ||
+											 table->isConstraintRefColumn(column, ConstraintType::PrimaryKey)))))
+					return tr("Column %1 cannot change its nullability.").arg(column->getName());
+			}
 			if(group.translated_from && (!owner || owner->getColumn(group.names.front()) != group.translated_from ||
 										!isTranslatableColumn(owner, group.translated_from)))
 				return tr("The selected column %1 is no longer available for translation.").arg(group.names.front());
@@ -273,9 +304,20 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 			remove(fk);
 		for(auto *column : removed_columns)
 			remove(column);
-		for(const auto &[group, enabled] : changes)
+		for(const auto &[group, enabled, not_null] : changes)
 			if(enabled)
-				addColumnGroup(model, table, kind, mnemonic, group, operations);
+			{
+				const auto &name = group.names.front();
+				auto *column = group.effectivity ? table->getColumn(name) : nullptr;
+				if(column && not_null && column->isNotNull() != *not_null)
+				{
+					operations->registerObject(column, Operation::ObjModified, -1, table);
+					column->setNotNull(*not_null);
+					table->resetHashCode();
+				}
+				else
+					addColumnGroup(model, table, kind, mnemonic, group, operations, not_null);
+			}
 		return {};
 	}
 	catch(...)
@@ -409,7 +451,9 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 	if(kind == TableKind::Business || kind == TableKind::Register)
 		addAuditPair(model, table, kind, mnemonic, QStringLiteral("created"), true);
 	for(const auto &group : optionalColumnGroups(kind))
-		if(options.*group.enabled)
+		if(group.effectivity && options.effectivity.contains(group.names.front()))
+			addColumnGroup(model, table, kind, mnemonic, group, nullptr, options.required_effectivity.contains(group.names.front()));
+		else if(group.enabled && options.*group.enabled)
 			addColumnGroup(model, table, kind, mnemonic, group);
 	if(kind == TableKind::Dictionary || kind == TableKind::Translation)
 	{

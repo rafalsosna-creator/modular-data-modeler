@@ -107,7 +107,9 @@ An MDM relationship uses the name of its FK constraint. If several schemas reuse
 
 Choose **New module** on the diagram toolbar. The radio buttons are ordered Business, Dictionary, Enum, Register, Translation and Namespace. The standalone form selects Business by default. When creating through a relationship, the form enables the compatible types. Enter the name and local mnemonic and choose a parent for a new independent module. The form derives the PK type and previews the table and key names.
 
-New dictionaries preselect all three optional standard fields, `description`, `ordinal` and `activeFlag`. In the table editor, the first three tabs are **Columns**, **Standard columns** and **General**.
+New dictionaries preselect `description`, `ordinal` and `activeFlag`. In the table editor, the first three tabs are **Columns**, **Standard columns** and **General**.
+
+Business and dictionary modules can add `effectiveDate`, `expiryDate`, `effectiveDati` and `expiryDati` independently. All four start unchecked. Set **NOT NULL** beside any included column in the module form or the **Standard columns** tab. See the [effectivity standard](../../../standard-app/platform/docs/data-model/DATA_TYPES.md#effectivity-windows-and-date-fields) for the types and interval rules.
 
 | Type | PK | Included columns besides the PK | Optional choices |
 | --- | --- | --- | --- |

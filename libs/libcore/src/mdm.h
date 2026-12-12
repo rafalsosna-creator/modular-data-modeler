@@ -40,6 +40,7 @@ __libcore bool isDictionary(Table *table);
 __libcore bool isLanguageExtension(Table *table);
 __libcore const QStringList &catalogColumns(Table *table);
 __libcore bool isAuditColumn(const QString &name);
+__libcore const QStringList &effectivityColumns();
 __libcore bool hasOnlyCatalogColumns(Table *table);
 __libcore QString translationTableName(const QString &owner_name);
 __libcore Table *translationOwner(Table *table);

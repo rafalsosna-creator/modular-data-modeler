@@ -303,7 +303,8 @@ void TableWidget::configureStandardColumns(Table *table)
 		required << QStringLiteral("label");
 	if(translated)
 		required << Mdm::describe(translated)->fullMnemonic() + "__" << QStringLiteral("languageCode");
-	if(kind != TableKind::Enum)
+	const bool custom_audit = Mdm::hasCustomAuditColumns(table);
+	if(kind != TableKind::Enum && !custom_audit)
 		required << QStringLiteral("stdusr_created") << QStringLiteral("createdDati");
 	if(kind == TableKind::Dictionary || translated)
 		required << QStringLiteral("stdusr_changed") << QStringLiteral("changedDati");
@@ -336,6 +337,8 @@ void TableWidget::configureStandardColumns(Table *table)
 		auto *options_layout = new QVBoxLayout(options);
 		for(const auto &group : groups)
 		{
+			if(custom_audit && group.enabled == &Mdm::ColumnOptions::changes)
+				continue;
 			const auto state = column_state(group);
 			const auto title = group.enabled == &Mdm::ColumnOptions::changes ?
 								tr("Last-change audit (stdusr_changed and changedDati)") : group.names.front();
@@ -348,8 +351,27 @@ void TableWidget::configureStandardColumns(Table *table)
 					checkbox->setChecked(true);
 				checkbox->setTristate(false);
 			});
-			options_layout->addWidget(checkbox);
-			standard_column_settings.push_back({group, checkbox, state});
+			QCheckBox *not_null = nullptr;
+			bool initially_not_null = false;
+			if(group.effectivity)
+			{
+				const auto &name = group.names.front();
+				auto *column = table->getColumn(name);
+				initially_not_null = column && column->isNotNull();
+				not_null = new QCheckBox(tr("NOT NULL"), options);
+				not_null->setObjectName("mdm_standard_not_null_" + name);
+				not_null->setAccessibleName(tr("%1 NOT NULL").arg(name));
+				not_null->setChecked(initially_not_null);
+				not_null->setEnabled(checkbox->isEnabled() && checkbox->isChecked());
+				connect(checkbox, &QCheckBox::toggled, not_null, &QCheckBox::setEnabled);
+				auto *row = new QHBoxLayout;
+				row->addWidget(checkbox, 1);
+				row->addWidget(not_null);
+				options_layout->addLayout(row);
+			}
+			else
+				options_layout->addWidget(checkbox);
+			standard_column_settings.push_back({group, checkbox, state, not_null, initially_not_null});
 		}
 		layout->addWidget(options);
 	}
@@ -357,7 +379,7 @@ void TableWidget::configureStandardColumns(Table *table)
 	attributes_tbw->insertTab(2, standard_columns_tab, tr("Standard columns"));
 	attributes_tbw->tabBar()->moveTab(attributes_tbw->indexOf(findChild<QWidget *>("general_tab")), 2);
 	attributes_tbw->setCurrentWidget(columns_tab);
-	connect(attributes_tbw, &QTabWidget::currentChanged, this, [this, column_state](int) {
+	connect(attributes_tbw, &QTabWidget::currentChanged, this, [this, table, column_state](int) {
 		if(attributes_tbw->currentWidget() != standard_columns_tab)
 			return;
 		for(auto &setting : standard_column_settings)
@@ -367,6 +389,12 @@ void TableWidget::configureStandardColumns(Table *table)
 			setting.initial_state = column_state(setting.group);
 			setting.checkbox->setCheckState(setting.initial_state);
 			setting.checkbox->setTristate(setting.initial_state == Qt::PartiallyChecked);
+			if(setting.not_null && setting.not_null->isChecked() == setting.initially_not_null)
+			{
+				auto *column = table->getColumn(setting.group.names.front());
+				setting.initially_not_null = column && column->isNotNull();
+				setting.not_null->setChecked(setting.initially_not_null);
+			}
 		}
 	});
 }
@@ -1061,10 +1089,15 @@ void TableWidget::applyConfiguration()
 		std::vector<PartitionKey> part_keys;
 		CustomTableWidget *col_tab = objects_tab_map[ObjectType::Column];
 		PartitioningType part_type;
-		std::vector<std::pair<Mdm::OptionalColumnGroup, bool>> standard_changes;
+		std::vector<Mdm::OptionalColumnChange> standard_changes;
 		for(const auto &setting : standard_column_settings)
-			if(setting.checkbox->checkState() != setting.initial_state)
-				standard_changes.emplace_back(setting.group, setting.checkbox->isChecked());
+		{
+			const bool included = setting.checkbox->isChecked();
+			const auto not_null = included && setting.not_null ? std::optional<bool>(setting.not_null->isChecked()) : std::nullopt;
+			if(setting.checkbox->checkState() != setting.initial_state ||
+					(not_null && *not_null != setting.initially_not_null))
+				standard_changes.push_back({setting.group, included, not_null});
+		}
 		const auto show_standard_error = [&](const QString &error) {
 			standard_columns_error->setText(error);
 			standard_columns_error->show();

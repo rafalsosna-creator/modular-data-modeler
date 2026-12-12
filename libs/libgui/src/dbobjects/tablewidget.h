@@ -52,6 +52,8 @@ class __libgui TableWidget: public BaseObjectWidget, public Ui::TableWidget {
 			Mdm::OptionalColumnGroup group;
 			QCheckBox *checkbox;
 			Qt::CheckState initial_state;
+			QCheckBox *not_null;
+			bool initially_not_null;
 		};
 		std::vector<StandardColumnSetting> standard_column_settings;
 		void configureStandardColumns(Table *table);
