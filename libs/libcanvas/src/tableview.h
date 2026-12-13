@@ -72,6 +72,7 @@ class __libcanvas TableView: public BaseTableView {
 		QList<TableObjectView *> constraint_rows;
 		MdmConstraintMarkers *constraint_markers;
 		std::vector<Mdm::DiagramConstraint> diagram_constraints;
+		QSizeF last_layout_size;
 		QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 	public:

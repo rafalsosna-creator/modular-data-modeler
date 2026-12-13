@@ -499,7 +499,7 @@ void BaseTableView::configureTag()
 	}
 }
 
-void BaseTableView::__configureObject(double width, double section_height, double footer_height)
+bool BaseTableView::__configureObject(double width, double section_height, double footer_height, double retained_height)
 {
 	BaseTable *tab = dynamic_cast<BaseTable *>(getUnderlyingObject());
 	QString togg_btn_color_id, togg_body_color_id;
@@ -563,7 +563,10 @@ void BaseTableView::__configureObject(double width, double section_height, doubl
 		const double content_bottom = last->isVisible() ? last->pos().y() + last->boundingRect().height() : title->boundingRect().height();
 		height = content_bottom + section_height + footer_height;
 	}
-	const double extra = tab->getDiagramLayout().table_size.height() - height;
+	const double requested_height = tab->getDiagramLayout().table_size.height();
+	const bool height_retained = retained_height > std::max(height, requested_height);
+	const double minimum_height = std::max(requested_height, retained_height);
+	const double extra = minimum_height - height;
 	if(extra > 0)
 	{
 		auto *section = ext_attribs_body->isVisible() ? ext_attribs_body : body;
@@ -571,7 +574,7 @@ void BaseTableView::__configureObject(double width, double section_height, doubl
 		rect.setHeight((section->isVisible() ? rect.height() : 1) + extra);
 		section->setRect(rect);
 		section->show();
-		height += extra;
+		height = minimum_height;
 	}
 
 	this->bounding_rect.setHeight(height);
@@ -598,6 +601,7 @@ void BaseTableView::__configureObject(double width, double section_height, doubl
 
 	configureObjectSelection();
 	configureObjectShadow();
+	return height_retained;
 }
 
 double BaseTableView::calculateWidth()

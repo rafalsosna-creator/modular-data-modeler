@@ -138,6 +138,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void showsAndEditsMdmConstraints();
 		void createsMdmConstraintsFromSelection();
 		void opensTableEditorAndContextMenuWithoutSelecting();
+		void retainsMdmTableSizeWhenContentIsRemoved();
 		void connectsAndRewiresExistingMdmModules();
 		void drawsMembershipEndpointDuringTableDrag();
 		void mdmRoutingMovesAcrossTableSidesWithFewestBends();
@@ -6496,6 +6497,93 @@ void ModelWidgetTest::opensTableEditorAndContextMenuWithoutSelecting()
 	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, title);
 	QVERIFY(editor_opened);
 	QVERIFY(scene->selectedItems().isEmpty());
+}
+
+void ModelWidgetTest::retainsMdmTableSizeWhenContentIsRemoved()
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	auto *table = new Table;
+	table->setName("booking");
+	table->setSchema(model->getSchema("public"));
+	table->setPosition({85, 90});
+	const auto add_column = [table](const QString &name, const QString &type) {
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(PgSqlType::parseString(type));
+		table->addColumn(column);
+		table->setModified(true);
+		return column;
+	};
+	auto *key = add_column("bkg_", "integer");
+	auto *primary = new Constraint;
+	primary->setName("bkg_");
+	primary->setConstraintType(ConstraintType::PrimaryKey);
+	primary->addColumn(key, Constraint::SourceCols);
+	table->addConstraint(primary);
+	add_column("code", "text");
+	model->addTable(table);
+
+	widget.resize(1060, 740);
+	widget.show();
+	widget.getScene()->setSceneRect(QRectF(-100, -100, 1150, 780));
+	auto *viewport = widget.getViewport();
+	viewport->centerOn(320, 210);
+	QCoreApplication::processEvents();
+	auto *view = static_cast<TableView *>(table->getOverlyingObject());
+	const auto start = view->boundingRect().size();
+	auto *wide = add_column("detailedReferenceForTheScheduledBooking", "varchar(180)");
+	const auto with_column = view->boundingRect().size();
+	QVERIFY(with_column.width() > start.width() && with_column.height() > start.height());
+
+	auto *check = new Constraint;
+	check->setName("bkg_codePresent_c");
+	check->setConstraintType(ConstraintType::Check);
+	check->setExpression("code IS NOT NULL");
+	table->addConstraint(check);
+	table->setModified(true);
+	const auto expanded = view->boundingRect().size();
+	QVERIFY(expanded.height() > with_column.height());
+	const auto remove = [&](TableObject *object) {
+		widget.getOperationList()->registerObject(object, Operation::ObjRemoved, table->getObjectIndex(object), table);
+		table->removeObject(object);
+		table->setModified(true);
+	};
+	remove(wide);
+	QCOMPARE(view->boundingRect().size(), expanded);
+	remove(check);
+	QCOMPARE(view->boundingRect().size(), expanded);
+	add_column("status", "integer");
+	QCOMPARE(view->boundingRect().size(), expanded);
+
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto file = directory.filePath("retained-size.dbm");
+	widget.saveModel(file);
+	verifyUpstreamMdmExport(file, false);
+	ModelWidget reopened;
+	reopened.getDatabaseModel()->createSystemObjects(false);
+	reopened.loadModel(file);
+	auto *loaded = reopened.getDatabaseModel()->getTable("public.booking");
+	QVERIFY(loaded && loaded->getOverlyingObject());
+	QCOMPARE(static_cast<TableView *>(loaded->getOverlyingObject())->boundingRect().size(), expanded);
+
+	const bool grid = ObjectsScene::isAlignObjectsToGrid();
+	const auto restore_grid = qScopeGuard([&]() { ObjectsScene::setAlignObjectsToGrid(grid); });
+	ObjectsScene::setAlignObjectsToGrid(false);
+	const auto corner = viewport->mapFromScene(view->sceneBoundingRect().bottomRight() - QPointF(3, 3));
+	QVERIFY(viewport->viewport()->rect().contains(corner));
+	const auto smaller = corner - QPoint(40, 20);
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, corner);
+	QTest::mouseMove(viewport->viewport(), smaller);
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, smaller);
+	const auto resized = view->boundingRect().size();
+	QVERIFY(resized.width() < expanded.width() && resized.height() < expanded.height());
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(view->boundingRect().size(), expanded);
+	widget.getOperationList()->redoOperation();
+	QCOMPARE(view->boundingRect().size(), resized);
 }
 
 void ModelWidgetTest::connectsAndRewiresExistingMdmModules()

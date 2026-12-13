@@ -487,7 +487,13 @@ void TableView::configureObject()
 		panel_width = std::max(panel_width, 2 + 10 * badge_gap + badge_size + kind_width +
 										  constraint_metrics.horizontalAdvance(entry.name) +
 										  constraint_metrics.horizontalAdvance(Mdm::constraintPresetLabel(entry.preset)));
-	width = std::max({calculateWidth(), table->getDiagramLayout().table_size.width(), panel_width, badge_min_width, footer_width});
+	const auto requested_size = table->getDiagramLayout().table_size;
+	// An explicit size change (resize, undo or redo) replaces the previous bounds.
+	const bool retain_size = mdm_table && requested_size == last_layout_size;
+	width = std::max({calculateWidth(), requested_size.width(), panel_width, badge_min_width, footer_width});
+	const bool width_retained = retain_size && old_width > width;
+	if(width_retained)
+		width = old_width;
 
 	//Resizes the title using the new width
 	title->resizeTitle(width, title->boundingRect().height());
@@ -566,7 +572,14 @@ void TableView::configureObject()
 	const double panel_height = line_height * diagram_constraints.size();
 	const double footer_height = mdm_table ? std::max({line_height, name_metrics.height() + 2 * VertSpacing,
 															 18.0 * getFontFactor() * getScreenDpiFactor()}) : 0;
-	BaseTableView::__configureObject(width, panel_height, footer_height);
+	const bool height_retained = BaseTableView::__configureObject(width, panel_height, footer_height, retain_size ? old_height : 0);
+	if(width_retained || height_retained)
+	{
+		auto layout = table->getDiagramLayout();
+		layout.table_size = bounding_rect.size();
+		table->setDiagramLayout(layout);
+	}
+	last_layout_size = table->getDiagramLayout().table_size;
 	mdm_footer->setVisible(mdm_table);
 	constraint_panel->setVisible(panel_height > 0);
 	if(mdm_table)
