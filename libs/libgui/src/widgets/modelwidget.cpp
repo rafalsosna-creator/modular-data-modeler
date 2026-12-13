@@ -1475,13 +1475,11 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
 	if(type == QEvent::GraphicsSceneMouseMove)
-		return diagram_constraint_press || diagram_constraint_section_pressed;
+		return diagram_constraint_press;
 	if(event->button() != Qt::LeftButton)
 		return false;
 	if(type == QEvent::GraphicsSceneMouseRelease)
 	{
-		if(std::exchange(diagram_constraint_section_pressed, false))
-			return true;
 		auto *pressed = std::exchange(diagram_constraint_press, nullptr);
 		if(!pressed)
 			return false;
@@ -1500,17 +1498,8 @@ bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsScene
 		return false;
 	diagram_constraint_press = scene->mdmConstraintAt(event->scenePos());
 	if(diagram_constraint_press)
-	{
 		diagram_constraint_press_screen = event->screenPos();
-		return true;
-	}
-	for(auto *item : scene->items(event->scenePos()))
-		if(auto *table = dynamic_cast<TableView *>(item); table && table->toggleConstraintSectionAt(event->scenePos()))
-		{
-			diagram_constraint_section_pressed = true;
-			return true;
-		}
-	return false;
+	return diagram_constraint_press;
 }
 
 Qt::KeyboardModifier ModelWidget::diagramFieldModifier(const DiagramField &field) const
@@ -2822,7 +2811,7 @@ void ModelWidget::handleObjectsMovement(ObjectsScene *src_scene, bool end_movime
 	 * cross-scene) selection belongs in this operation */
 	std::vector<BaseObject *> moved_objs;
 
-	auto items = src_scene->selectedItems();
+	auto items = src_scene->movingItems();
 	if(!end_moviment && src_scene->mouseGrabberItem())
 	{
 		auto *table = dynamic_cast<BaseTableView *>(src_scene->mouseGrabberItem()->topLevelItem());
@@ -4697,7 +4686,6 @@ void ModelWidget::cancelObjectAddition()
 	mdm_drag_kind.reset();
 	diagram_field_press = {};
 	diagram_constraint_press = nullptr;
-	diagram_constraint_section_pressed = false;
 	diagram_optionality_timer.stop();
 	diagram_pending_optionality.clear();
 	if(diagram_drag_registered && diagram_resize_edges)

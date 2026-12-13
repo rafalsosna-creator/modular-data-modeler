@@ -137,13 +137,13 @@ On the diagram, click an editable field's marker to toggle its optionality. Clic
 ## Diagram notation
 The module header shows the table name. The footer shows the local lowercase mnemonic on the left in the same font. Business modules, dictionaries (`_d`), enums (`_e`) and registers (`_r`) show **L** on the right. The icon is outlined before a language extension exists and filled when it exists. Namespace modules (`_m`) have no translation control. The footer replaces column pagination for MDM modules. Catalog symbols remain in the header or in folded catalog rows. Follow the [standard legend](../../../standard-app/platform/docs/data-model/RELATIONSHIP_NOTATION.md) for relationship symbols and role labels.
 
-### CHECK and EXCLUDE constraints
+### CHECK, EXCLUDE and UNIQUE constraints
 
-The editor numbers `CHECK` and `EXCLUDE` together for each module, starting at 1 in constraint-name order. A column's badges appear at the right of its row. If the editor hides an FK column, the badges appear beside the relationship symbol where the table holds the constraint. A folded Descriptive link shows its badges on the inline row. The minimum table width includes the badges.
+The editor numbers `CHECK`, `EXCLUDE` and `UNIQUE` together for each module, starting at 1 in constraint-name order. Column numbers appear at the right of the row. For hidden FK columns, the numbers appear beside the relationship symbol on the side that holds the constraint. A folded Descriptive link shows them on the inline row. Table numbers use the column text color and table background. Numbers next to relationships use the relationship label color and diagram background. Hovering draws an outline in the number's color at each occurrence and keeps the background intact.
 
-Click **Constraints** to collapse or expand the list under the columns. The badges stay visible while the list is collapsed. Hover over a badge or list entry to highlight the constraint everywhere it appears in the module and see its SQL definition. Click a badge or list entry to open the existing editor. **Delete** removes an existing constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo.
+The list sits below the columns and starts with a divider. For standard MDM names, it displays the camelCase component between the module ID and the type suffix. At the right, `C`, `E` or `U` identifies the kind. A recognized preset label appears immediately before that letter. The tooltip shows the full physical name, constraint type and SQL definition. Click a number or list entry to open the existing editor. **Delete** removes a constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo.
 
-Double-click a table header or empty area inside the table to open its editor. A right-click opens the menu for the current selection. With an empty selection, right-click a table to open its menu without selecting it.
+Double-click a table header or empty area inside the table to open its editor. A right-click opens the menu for the current selection. With an empty selection, right-click a table to open its menu without selecting it. Dragging an unselected table moves it without selecting the table or drawing a selection rectangle.
 
 Use **Ctrl**+click to select columns, folded catalog rows and physical FK lines together. A plain click on a module or relationship leaves it unselected. To build a constraint, open the selection's context menu and choose **New → Unique (UK)**, **Check** or **Exclude**. All selected columns and FK source columns must come from the same module. The dialog previews the full name as you type its camelCase label. Drag the selected columns to order them for a unique key.
 
@@ -151,7 +151,7 @@ CHECK presets cover at most one, exactly one, all or none, and at least one non-
 
 EXCLUDE offers **No overlap** for two compatible bounds of the same PostgreSQL type. The editor builds a `[)` range and compares it with `&&` in a GiST constraint. Any remaining eligible selected columns or FK fields partition the constraint by equality. If scalar keys need `btree_gist`, the editor adds the extension to the model in the same undoable operation. **Custom** opens the native editor with the selected columns as exclusion elements. Standard PostgreSQL comparison and range operators are available from the operator selector. Exports omit executable operator DDL for the system operators, and `.dbm` stores the native references needed to open the model in standard pgModeler.
 
-The editor derives column references from the PostgreSQL expression tree, explicit exclusion columns and the exclusion predicate. The standard `.dbm` stores the physical constraints. The editor derives the numbers when it loads the model.
+The editor derives column references from unique keys, the PostgreSQL expression tree, explicit exclusion columns and the exclusion predicate. It recognizes presets from the stored definitions. The standard `.dbm` stores the physical constraints.
 
 See [relationship-notation.md](relationship-notation.md) for the agreed monochrome notation, symbol placement and orientation.
 

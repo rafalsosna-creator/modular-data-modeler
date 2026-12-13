@@ -22,7 +22,8 @@ QFont numberFont()
 
 }
 
-MdmConstraintMarkers::MdmConstraintMarkers(QGraphicsItem *parent) : QGraphicsItem(parent)
+MdmConstraintMarkers::MdmConstraintMarkers(QGraphicsItem *parent, bool on_canvas) :
+	QGraphicsItem(parent), on_canvas(on_canvas)
 {
 	setZValue(5);
 	setAcceptedMouseButtons(Qt::NoButton);
@@ -39,6 +40,12 @@ QFont MdmConstraintMarkers::textFont()
 double MdmConstraintMarkers::spacing()
 {
 	return 3 * std::max(0.5, BaseObjectView::getFontFactor()) * BaseObjectView::getScreenDpiFactor();
+}
+
+double MdmConstraintMarkers::kindWidth()
+{
+	const QFontMetricsF metrics(textFont());
+	return std::max({metrics.horizontalAdvance('C'), metrics.horizontalAdvance('E'), metrics.horizontalAdvance('U')});
 }
 
 double MdmConstraintMarkers::diameter(int largest)
@@ -78,34 +85,33 @@ void MdmConstraintMarkers::paint(QPainter *painter, const QStyleOptionGraphicsIt
 {
 	const auto *diagram = qobject_cast<const ObjectsScene *>(scene());
 	const auto *hovered = diagram ? diagram->mdmHoveredConstraint() : nullptr;
-	const auto ink = BaseObjectView::getFontStyle(Attributes::TableName).foreground().color();
-	const auto highlight = BaseObjectView::getBorderStyle(Attributes::ObjSelection).color();
+	const auto ink = BaseObjectView::getFontStyle(Attributes::Column).foreground().color();
 	const auto background = ObjectsScene::getCanvasColor();
+	const auto gap = spacing();
+	const auto kind_width = kindWidth();
 	painter->save();
 	painter->setRenderHint(QPainter::Antialiasing);
 	for(const auto &marker : markers)
 	{
 		const bool active = marker.constraint == hovered;
+		painter->setPen(marker.ink.isValid() ? marker.ink : ink);
 		if(!marker.row.isEmpty())
 		{
 			painter->setFont(textFont());
-			if(active)
-			{
-				auto wash = highlight;
-				wash.setAlpha(70);
-				painter->fillRect(marker.row, wash);
-			}
-			painter->setPen(ink);
-			const auto type = (~marker.constraint->getConstraintType()).toUpper();
-			const double type_width = painter->fontMetrics().horizontalAdvance(type);
-			const auto text = marker.row.adjusted(marker.badge.right() - marker.row.left() + 2 * spacing(), 0, -2 * spacing(), 0);
-			painter->drawText(text.adjusted(0, 0, -type_width - 2 * spacing(), 0), Qt::AlignVCenter | Qt::AlignLeft, marker.constraint->getName());
-			painter->drawText(text, Qt::AlignVCenter | Qt::AlignRight, type);
+			const auto text = marker.row.adjusted(marker.badge.right() - marker.row.left() + 2 * gap, 0, -2 * gap, 0);
+			const auto details = text.adjusted(0, 0, -kind_width - 2 * gap, 0);
+			const auto preset_width = marker.preset.isEmpty() ? 0 : QFontMetricsF(textFont()).horizontalAdvance(marker.preset) + 2 * gap;
+			painter->drawText(details.adjusted(0, 0, -preset_width, 0), Qt::AlignVCenter | Qt::AlignLeft, marker.name);
+			painter->drawText(details, Qt::AlignVCenter | Qt::AlignRight, marker.preset);
+			painter->drawText(text, Qt::AlignVCenter | Qt::AlignRight, marker.kind);
 		}
-		painter->setPen(active ? highlight : ink);
-		painter->setBrush(active ? highlight : background);
-		painter->drawEllipse(marker.badge);
-		painter->setPen(active ? background : ink);
+		if(on_canvas)
+			painter->fillRect(marker.badge, background);
+		if(active)
+		{
+			painter->setBrush(Qt::NoBrush);
+			painter->drawEllipse(marker.badge);
+		}
 		painter->setFont(numberFont());
 		painter->drawText(marker.badge, Qt::AlignCenter, QString::number(marker.number));
 	}

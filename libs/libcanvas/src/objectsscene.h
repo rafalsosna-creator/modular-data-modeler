@@ -31,6 +31,7 @@
 #include <QGraphicsScene>
 #include <QGraphicsView>
 #include <QPrinter>
+#include <QPointer>
 #include <QKeyEvent>
 #include "layeritem.h"
 #include "baseobjectview.h"
@@ -192,6 +193,8 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 
 		//! \brief Rectangle used to select several objects on the scene
 		QGraphicsPolygonItem *selection_rect;
+		QPointer<BaseTableView> single_drag_table;
+		QPointF single_drag_origin;
 
 		//! \brief Line used as a guide when inserting new relationship
 		QGraphicsLineItem *rel_line;
@@ -446,6 +449,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		void requestBumpsUpdate();
 
 		QList<QGraphicsItem *> selectedItems(void) const;
+		QList<QGraphicsItem *> movingItems() const;
 		bool hasOnlyTableChildrenSelection(void) const;
 
 		static void setGridColor(const QColor &value);

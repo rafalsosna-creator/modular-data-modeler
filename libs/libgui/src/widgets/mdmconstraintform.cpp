@@ -2,6 +2,7 @@
 #include "mdmconstraintform.h"
 #include "databasemodel.h"
 #include "mdm.h"
+#include "mdmconstraints.h"
 #include "mdmstandardcolumns.h"
 #include "mdmsystemoperators.h"
 #include "operationlist.h"
@@ -26,20 +27,7 @@ QString tr(const char *text)
 	return QCoreApplication::translate("MdmConstraintForm", text);
 }
 
-enum class Preset { Custom, OptionalOne, RequiredOne, AllOrNone, AtLeastOne, ValidPeriod, NoOverlap };
-
-QString rangeConstructor(PgSqlType type)
-{
-	if(type.getDimension())
-		return {};
-	if(type == "date") return QStringLiteral("daterange");
-	if(type == "timestamptz" || type == "timestamp with time zone") return QStringLiteral("tstzrange");
-	if(type == "timestamp" || type == "timestamp without time zone") return QStringLiteral("tsrange");
-	if(type == "numeric") return QStringLiteral("numrange");
-	if(type == "integer" || type == "smallint") return QStringLiteral("int4range");
-	if(type == "bigint") return QStringLiteral("int8range");
-	return {};
-}
+using Preset = Mdm::ConstraintPreset;
 
 using Period = std::pair<Column *, Column *>;
 
@@ -149,22 +137,22 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 	}
 	else
 	{
-		const auto add = [&](const char *label, Preset item) { preset.addItem(tr(label), static_cast<int>(item)); };
-		add("Custom", Preset::Custom);
+		const auto add = [&](Preset item) { preset.addItem(constraintPresetLabel(item), static_cast<int>(item)); };
+		preset.addItem(tr("Custom"), static_cast<int>(Preset::Custom));
 		if(type == ConstraintType::Check)
 		{
-			add("One of (optional)", Preset::OptionalOne);
-			add("One of (mandatory)", Preset::RequiredOne);
-			add("All or none", Preset::AllOrNone);
-			add("At least one", Preset::AtLeastOne);
+			add(Preset::OptionalOne);
+			add(Preset::RequiredOne);
+			add(Preset::AllOrNone);
+			add(Preset::AtLeastOne);
 			if(selection.columns.size() == 2)
 			{
 				auto *first = selection.columns[0], *second = selection.columns[1];
-				const auto range = rangeConstructor(first->getType());
-				if((range == "daterange" || range == "tstzrange") && range == rangeConstructor(second->getType()))
+				const auto range = constraintRangeConstructor(first->getType());
+				if((range == "daterange" || range == "tstzrange") && range == constraintRangeConstructor(second->getType()))
 				{
 					periods.push_back(periodInOrder(first, second));
-					add("Valid period", Preset::ValidPeriod);
+					add(Preset::ValidPeriod);
 				}
 			}
 		}
@@ -172,12 +160,12 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 		{
 			for(auto first = selection.columns.begin(); first != selection.columns.end(); ++first)
 			{
-				const auto range = rangeConstructor((*first)->getType());
+				const auto range = constraintRangeConstructor((*first)->getType());
 				if(range.isEmpty())
 					continue;
 				for(auto second = first + 1; second != selection.columns.end(); ++second)
 				{
-					if(!(*first)->getType().isEquivalentTo((*second)->getType()) || range != rangeConstructor((*second)->getType()))
+					if(!(*first)->getType().isEquivalentTo((*second)->getType()) || range != constraintRangeConstructor((*second)->getType()))
 						continue;
 					if(std::all_of(selection.columns.cbegin(), selection.columns.cend(), [&](Column *column) {
 						return column == *first || column == *second || equalityOperator(model, column);
@@ -190,7 +178,7 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 				}
 			}
 			if(!periods.empty() && systemOperator(model, "&&", PgSqlType("anyrange"), PgSqlType("anyrange")))
-				add("No overlap", Preset::NoOverlap);
+				add(Preset::NoOverlap);
 		}
 		layout.addRow(tr("Preset"), &preset);
 		if(type == ConstraintType::Exclude && periods.size() > 1)
@@ -258,7 +246,7 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 		if(draft.gist)
 		{
 			ExcludeElement element;
-			element.setExpression(QStringLiteral("%1(%2, %3, '[)')").arg(rangeConstructor(period.first->getType()),
+			element.setExpression(QStringLiteral("%1(%2, %3, '[)')").arg(constraintRangeConstructor(period.first->getType()),
 															period.first->getName(true), period.second->getName(true)));
 			element.setSortingEnabled(false);
 			element.setOperator(systemOperator(model, "&&", PgSqlType("anyrange"), PgSqlType("anyrange")));

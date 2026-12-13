@@ -1673,7 +1673,9 @@ void ObjectsScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 		if((!invert_rangesel_trigger && event->modifiers()==Qt::ShiftModifier) ||
 				(invert_rangesel_trigger && event->modifiers()==Qt::NoModifier))
 		{
-			if(enable_range_sel && this->selectedItems().isEmpty())
+			const auto *pressed = mouseGrabberItem() ? mouseGrabberItem() : item;
+			if(enable_range_sel && this->selectedItems().isEmpty() &&
+					!(pressed && dynamic_cast<BaseTableView *>(pressed->topLevelItem())))
 			{
 				selection_rect->setVisible(true);
 				emit s_objectSelected(nullptr,false);
@@ -1976,10 +1978,13 @@ void ObjectsScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 					if(!table->flags().testFlag(QGraphicsItem::ItemIsMovable) ||
 							(event->screenPos() - event->buttonDownScreenPos(Qt::LeftButton)).manhattanLength() < qApp->startDragDistance())
 						return;
-					table->setSelected(true);
+					single_drag_table = table;
+					single_drag_origin = table->scenePos();
+					selection_rect->hide();
 				}
 			}
-			int sel_items_count = this->selectedItems().size();
+			const auto moving_items = movingItems();
+			const auto sel_items_count = moving_items.size();
 
 			//Case the user starts a object moviment
 			if(sel_items_count != 0 && !moving_objs)
@@ -1991,10 +1996,9 @@ void ObjectsScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 
 				if(BaseObjectView::isPlaceholderEnabled())
 				{
-					QList<QGraphicsItem *> items=this->selectedItems();
 					BaseObjectView *obj_view=nullptr;
 
-					for(auto &item : items)
+					for(auto *item : moving_items)
 					{
 						obj_view=dynamic_cast<BaseObjectView *>(item);
 
@@ -2009,7 +2013,12 @@ void ObjectsScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 
 			// Segment drags snap the geometry of the segment, which can differ from the pointer.
 			const auto *dragged_rel = mouseGrabberItem() ? dynamic_cast<RelationshipView *>(mouseGrabberItem()->topLevelItem()) : nullptr;
-			if(align_objs_grid && !selection_rect->isVisible() && sel_items_count <= 1 &&
+			if(single_drag_table)
+			{
+				const auto position = single_drag_origin + event->scenePos() - event->buttonDownScenePos(Qt::LeftButton);
+				single_drag_table->setLayoutPosition(align_objs_grid ? alignPointToGrid(position) : position);
+			}
+			else if(align_objs_grid && !selection_rect->isVisible() && sel_items_count <= 1 &&
 					(!dragged_rel || dragged_rel->drag_seg_idx < 0))
 				event->setScenePos(this->alignPointToGrid(event->scenePos()));
 			else	if(selection_rect->isVisible())
@@ -2029,7 +2038,8 @@ void ObjectsScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 	if(rel_line->isVisible())
 		rel_line->setLine(QLineF(rel_line->line().p1(), event->scenePos()));
 
-	QGraphicsScene::mouseMoveEvent(event);
+	if(!single_drag_table)
+		QGraphicsScene::mouseMoveEvent(event);
 	if(moving_objs)
 	{
 		emit s_objectsMoving();
@@ -2052,6 +2062,7 @@ void ObjectsScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 	if(moving_objs && event->button()==Qt::LeftButton)
 	{
 		finishObjectsMove(event->scenePos(), grabbed_table);
+		single_drag_table.clear();
 	}
 	else if(selection_rect->isVisible() && event->button()==Qt::LeftButton)
 	{
@@ -2076,7 +2087,7 @@ void ObjectsScene::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 
 void ObjectsScene::finishObjectsMove(const QPointF &pnt_end, BaseTableView *grabbed_table)
 {
-	QList<QGraphicsItem *> items=this->selectedItems(), rel_list;
+	QList<QGraphicsItem *> items = movingItems(), rel_list;
 	if(grabbed_table && !items.contains(grabbed_table))
 		items.push_back(grabbed_table);
 	double dx, dy;
@@ -2755,6 +2766,11 @@ QList<QGraphicsItem *> ObjectsScene::selectedItems() const
 	}
 
 	return items;
+}
+
+QList<QGraphicsItem *> ObjectsScene::movingItems() const
+{
+	return single_drag_table ? QList<QGraphicsItem *>{single_drag_table.data()} : selectedItems();
 }
 
 bool ObjectsScene::hasOnlyTableChildrenSelection() const

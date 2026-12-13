@@ -1234,16 +1234,17 @@ void RelationshipView::configureConstraintMarkers()
 		auto normal = std::abs(along.x()) >= std::abs(along.y()) ? QPointF(0, 1) : QPointF(1, 0);
 		if(mdm_role_label && mdm_role_label->isVisible() && QPointF::dotProduct(normal, mdm_role_label->pos() - origin) > 0)
 			normal = -normal;
+		const auto ink = mdm_role_label ? mdm_role_label->brush().color() : QColor(Qt::white);
 		double forward = size / 2 + gap;
 		for(const auto &[constraint, number] : numbers)
 		{
 			const auto center = origin + along * forward + normal * (size / 2 + 2 * gap);
-			markers.push_back({constraint, number, QRectF(center - QPointF(size, size) / 2, QSizeF(size, size)), {}});
+			markers.push_back({constraint, number, QRectF(center - QPointF(size, size) / 2, QSizeF(size, size)), {}, ink, {}, {}, {}});
 			forward += size + gap;
 		}
 	}
 	if(!mdm_constraint_markers && !markers.empty())
-		mdm_constraint_markers = new MdmConstraintMarkers(this);
+		mdm_constraint_markers = new MdmConstraintMarkers(this, true);
 	if(mdm_constraint_markers)
 		mdm_constraint_markers->setMarkers(std::move(markers));
 }

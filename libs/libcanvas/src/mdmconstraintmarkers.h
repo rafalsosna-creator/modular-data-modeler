@@ -3,6 +3,7 @@
 #define MDMCONSTRAINTMARKERS_H
 
 #include <QGraphicsItem>
+#include <QColor>
 #include <vector>
 
 class Constraint;
@@ -16,10 +17,13 @@ public:
 		int number;
 		QRectF badge;
 		QRectF row;
+		QColor ink;
+		QString name, kind, preset;
 	};
 
-	explicit MdmConstraintMarkers(QGraphicsItem *parent);
+	explicit MdmConstraintMarkers(QGraphicsItem *parent, bool on_canvas = false);
 	static QFont textFont();
+	static double kindWidth();
 	static double diameter(int largest);
 	static double spacing();
 	void setMarkers(std::vector<Marker> items);
@@ -30,6 +34,7 @@ public:
 private:
 	std::vector<Marker> markers;
 	QRectF bounds;
+	bool on_canvas;
 };
 
 #endif

@@ -301,7 +301,6 @@ class __libgui ModelWidget: public QWidget {
 		bool diagram_field_dragged = false;
 		Constraint *diagram_constraint_press = nullptr;
 		QPoint diagram_constraint_press_screen;
-		bool diagram_constraint_section_pressed = false;
 		QPointer<BaseRelationship> diagram_pending_optionality;
 		QTimer diagram_optionality_timer;
 		QPointer<BaseTableView> diagram_drag_table;

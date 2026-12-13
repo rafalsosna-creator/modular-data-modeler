@@ -6084,20 +6084,15 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 			QToolTip::text().contains("amount::numeric"));
 	QToolTip::hideText();
 
-	QGraphicsSimpleTextItem *heading = nullptr;
 	for(auto *item : scene->items())
-		if(auto *text = dynamic_cast<QGraphicsSimpleTextItem *>(item); text && text->text().endsWith("Constraints"))
-			heading = text;
-	QVERIFY(heading);
-	QVERIFY(find_badge(exclude, QRectF(view->sceneBoundingRect().left(), heading->sceneBoundingRect().bottom(),
-									view->sceneBoundingRect().width(), view->sceneBoundingRect().height() / 4)));
-	const auto height = view->boundingRect().height();
-	const auto heading_pos = viewport->mapFromScene(heading->sceneBoundingRect().center());
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, heading_pos);
-	QVERIFY(view->boundingRect().height() < height);
-	QVERIFY(find_badge(check, badge_region));
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, viewport->mapFromScene(heading->sceneBoundingRect().center()));
-	QCOMPARE(view->boundingRect().height(), height);
+		if(auto *text = dynamic_cast<QGraphicsSimpleTextItem *>(item); text && text->topLevelItem() == view)
+			QVERIFY(!text->text().endsWith("Constraints"));
+	const auto constraint_row = [&](Constraint *constraint) {
+		const auto bounds = view->sceneBoundingRect();
+		const QRectF left_margin(bounds.left() + 2, row.bottom(), 20, bounds.bottom() - row.bottom());
+		return find_badge(constraint, left_margin);
+	};
+	QVERIFY(constraint_row(exclude));
 
 	bool edited = false;
 	QTimer::singleShot(0, &widget, [&]() {
@@ -6123,8 +6118,7 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 	operations->redoOperation();
 	QCOMPARE(view->constraintNumbers({amount}).front().first, exclude);
 
-	const auto exclusion_row = find_badge(exclude, QRectF(view->sceneBoundingRect().left(), heading->sceneBoundingRect().bottom(),
-														view->sceneBoundingRect().width(), view->sceneBoundingRect().height() / 3));
+	const auto exclusion_row = constraint_row(exclude);
 	QVERIFY(exclusion_row);
 	bool deleted = false;
 	QTimer::singleShot(0, &widget, [&]() {
@@ -6351,6 +6345,16 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 	QCOMPARE(elements.size(), size_t(2));
 	QCOMPARE(exclude->getExcludeElement(0).getOperator(), eq);
 	QCOMPARE(exclude->getExcludeElement(1).getOperator(), overlap);
+	const auto describe_constraints = [](Table *table) {
+		QStringList descriptions;
+		for(const auto &entry : Mdm::diagramConstraints(table))
+			descriptions << QStringLiteral("%1 %2 %3").arg(entry.name, entry.kind, Mdm::constraintPresetLabel(entry.preset)).trimmed();
+		return descriptions;
+	};
+	const QStringList expected {"nullable C All or none", "orderedDates C Valid period", "period E No overlap", "roomDates U"};
+	QCOMPARE(describe_constraints(booking), expected);
+	QCOMPARE(table_view->diagramConstraintCount(), 4);
+	QCOMPARE(table_view->constraintNumbers({room_key}).back().first, unique);
 	const auto sql = model->getSourceCode(SchemaParser::SqlCode);
 	QVERIFY(sql.contains("daterange(\"effectiveDate\", \"expiryDate\", '[)') WITH pg_catalog.&&"));
 	QVERIFY(sql.contains("rom_ WITH pg_catalog.="));
@@ -6369,6 +6373,7 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 	loaded.createSystemObjects(false);
 	loaded.loadModel(file);
 	QVERIFY(loaded.getTable("public.booking")->getConstraint("bkg_period_e"));
+	QCOMPARE(describe_constraints(loaded.getTable("public.booking")), expected);
 	QVERIFY(Mdm::systemOperator(&loaded, "=", PgSqlType("integer"), PgSqlType("integer"))->isSystemObject());
 }
 
@@ -7180,11 +7185,28 @@ void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
 	const auto drop = press + QPoint(100, 54);
 	const auto history_before_move = widget.getOperationList()->getCurrentIndex();
 	const QSignalSpy move_events(scene, &ObjectsScene::s_objectsMoved);
+	const QSignalSpy area_selection(scene, &ObjectsScene::s_objectsSelectedInRange);
+	const bool saved_range_trigger = scene->isRangeSelectionTriggerInverted();
+	const auto restore_range_trigger = qScopeGuard([&]() { ObjectsScene::setInvertRangeSelectionTrigger(saved_range_trigger); });
+	ObjectsScene::setInvertRangeSelectionTrigger(true);
+	scene->clearSelection();
+	const auto area_visible = [&]() {
+		const auto items = scene->items();
+		return std::any_of(items.cbegin(), items.cend(), [](const auto *item) {
+			return !item->parentItem() && item->zValue() == 100 && item->isVisible() && dynamic_cast<const QGraphicsPolygonItem *>(item);
+		});
+	};
 	QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, press);
+	QVERIFY(!area_visible());
 	QTest::mouseMove(view->viewport(), drop);
 	QTRY_VERIFY(child_view->pos() != start && edge->path() != original);
+	QVERIFY(!child_view->isSelected());
+	QVERIFY(!area_visible());
 	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
 	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, drop);
+	QVERIFY(scene->selectedItems().isEmpty());
+	QVERIFY(area_selection.isEmpty());
+	ObjectsScene::setInvertRangeSelectionTrigger(saved_range_trigger);
 	QTRY_VERIFY2(visible_endpoint(), qPrintable(diagnostic));
 	QCOMPARE(child_view->pos(), ObjectsScene::alignPointToGrid(child_view->pos()));
 	QVERIFY2(!move_events.isEmpty(), qPrintable(QStringLiteral("selected=%1, grabber=%2, history=%3")
