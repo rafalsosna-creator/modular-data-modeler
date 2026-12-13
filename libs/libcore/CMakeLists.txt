@@ -1,5 +1,6 @@
 set(CMAKE_AUTOUIC OFF)
 set(CMAKE_AUTOMOC ON)
+include(${CMAKE_CURRENT_LIST_DIR}/MdmPgQuery.cmake)
 
 pgm_add_library(core
     src/aggregate.cpp src/aggregate.h
@@ -69,6 +70,7 @@ pgm_add_library(core
     src/pgsqltypes/usertypeconfig.h
     src/physicaltable.cpp src/physicaltable.h
     src/mdm.cpp src/mdm.h
+    src/mdmconstraints.cpp src/mdmconstraints.h
     src/policy.cpp src/policy.h
     src/procedure.cpp src/procedure.h
     src/reference.cpp src/reference.h
@@ -96,6 +98,6 @@ target_include_directories(${PGM_TARGET} PUBLIC
 
 target_link_libraries(${PGM_TARGET} PUBLIC
     parsers
-    utils)
+    utils PRIVATE mdm_pg_query)
 
 pgm_install_library(${PGM_TARGET})

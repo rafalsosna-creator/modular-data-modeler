@@ -45,6 +45,8 @@ GCC zapewnia standardową bibliotekę C++ dla użytego Clanga w UCRT64. `binutil
 
 ## 2. Konfiguracja, kompilacja i instalacja
 
+Modular Data Modeler korzysta z libpg_query 18.1.0 do rozpoznawania kolumn w `CHECK` i `EXCLUDE`. CMake pobiera przypięte źródła, sprawdza ich SHA‑256 i kompiluje parser statycznie. W kompilacji bez sieci rozpakuj wcześniej to samo archiwum źródłowe i dodaj `-DFETCHCONTENT_SOURCE_DIR_MDM_PG_QUERY=C:/sciezka/libpg_query-18.1.0`. Instalacja zawiera licencje parsera i jego zależności w `third-party/libpg_query`. [Źródła libpg_query 18.1.0](https://github.com/pganalyze/libpg_query/releases/tag/18.1.0)
+
 W `BuildConfs.cmake` upstream wpisuje `C:/msys64/mingw64/bin/clang` i `clang++` już po `project(...)`. Podanie `-DCMAKE_C_COMPILER` i `-DCMAKE_CXX_COMPILER` bez obejścia wystarcza do wykrycia kompilatora przez CMake, natomiast komendy generowane dla Ninja nadal czerpią z wpisów MINGW64. Próba `utils` zakończyła się błędem `CreateProcess failed: The system cannot find the file specified.`. W środowisku z obydwoma toolchainami sprawdź efektywną ścieżkę również wtedy, gdy konfiguracja przechodzi.
 
 Skopiuj wyłącznie moduł konfiguracji CMake do katalogu tymczasowego. Usuń z kopii dwie linie przypisujące ścieżki MINGW64. Przekazany katalog ma pierwszeństwo, ponieważ główny `CMakeLists.txt` dopisuje własną ścieżkę do `CMAKE_MODULE_PATH`. Oryginalny plik i aplikacja mogą być wtedy kompilowane z czystego checkoutu. Gdy upstream później usunie przypisania, sprawdź, czy obejście nadal ma zastosowanie.
