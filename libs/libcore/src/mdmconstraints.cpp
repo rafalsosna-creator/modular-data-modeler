@@ -193,8 +193,8 @@ QString Mdm::constraintRangeConstructor(PgSqlType type)
 	if(type.getDimension())
 		return {};
 	if(type == "date") return QStringLiteral("daterange");
-	if(type == "timestamptz" || type == "timestamp with time zone") return QStringLiteral("tstzrange");
-	if(type == "timestamp" || type == "timestamp without time zone") return QStringLiteral("tsrange");
+	if(type == "timestamptz" || (type == "timestamp" && type.isWithTimezone())) return QStringLiteral("tstzrange");
+	if(type == "timestamp") return QStringLiteral("tsrange");
 	if(type == "numeric") return QStringLiteral("numrange");
 	if(type == "integer" || type == "smallint") return QStringLiteral("int4range");
 	if(type == "bigint") return QStringLiteral("int8range");

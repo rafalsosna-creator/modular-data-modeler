@@ -6374,6 +6374,10 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 	};
 	auto *effective = add_column("effectiveDate", "date");
 	auto *expiry = add_column("expiryDate", "date");
+	auto *effective_dati = add_column("effectiveDati", "timestamptz");
+	effective_dati->setType(PgSqlType::parseString("timestamp with time zone"));
+	auto *expiry_dati = add_column("expiryDati", "timestamptz");
+	auto *site_key = add_column("siteId", "bigint");
 	auto *room_key = add_column("rom_", "integer");
 	auto *fk = new Constraint;
 	fk->setName("bkg_rom_");
@@ -6426,14 +6430,17 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 		return false;
 	};
 	const auto create = [&](const QString &action_name, const QString &label, const QString &preset_name,
-							const QString &expected_name, bool native = false, bool include_fk = true) {
+							const QString &expected_name, bool native = false, bool include_fk = true,
+							std::pair<Column *, Column *> period = {}, Column *extra_key = nullptr) {
 		scene->clearSelection();
-		QVERIFY(select(expiry));
-		QVERIFY(select(effective));
+		QVERIFY(select(period.second ? period.second : expiry));
+		QVERIFY(select(period.first ? period.first : effective));
 		if(include_fk)
 			QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, link());
+		if(extra_key)
+			QVERIFY(select(extra_key));
 		QCOMPARE(relationship->isSelected(), include_fk);
-		QCOMPARE(scene->selectedItems().size(), include_fk ? 3 : 2);
+		QCOMPARE(scene->selectedItems().size(), 2 + int(include_fk) + int(extra_key != nullptr));
 		bool handled = false, native_opened = false;
 		QTimer poll;
 		QObject::connect(&poll, &QTimer::timeout, &widget, [&]() {
@@ -6532,6 +6539,34 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 	QVERIFY(!booking->getConstraint("bkg_period_e") && !model->getExtension("btree_gist"));
 	widget.getOperationList()->redoOperation();
 	QVERIFY(booking->getConstraint("bkg_period_e") && model->getExtension("btree_gist"));
+	create("mdm_new_exclude", "instantPeriod", "No overlap", "bkg_instantPeriod_e", false, true,
+		   {effective_dati, expiry_dati});
+	auto *instant = booking->getConstraint("bkg_instantPeriod_e");
+	QVERIFY(instant);
+	const QString instant_range = "tstzrange(\"effectiveDati\", \"expiryDati\", '[)')";
+	QCOMPARE(instant->getExcludeElements().size(), size_t(2));
+	QCOMPARE(instant->getExcludeElement(0).getColumn(), room_key);
+	QCOMPARE(instant->getExcludeElement(1).getExpression(), instant_range);
+	create("mdm_new_exclude", "keylessPeriod", "No overlap", "bkg_keylessPeriod_e", false, false,
+		   {effective_dati, expiry_dati});
+	auto *keyless = booking->getConstraint("bkg_keylessPeriod_e");
+	QVERIFY(keyless);
+	QCOMPARE(keyless->getExcludeElements().size(), size_t(1));
+	QCOMPARE(keyless->getExcludeElement(0).getExpression(), instant_range);
+	create("mdm_new_exclude", "partitionedPeriod", "No overlap", "bkg_partitionedPeriod_e", false, true,
+		   {effective_dati, expiry_dati}, site_key);
+	auto *partitioned = booking->getConstraint("bkg_partitionedPeriod_e");
+	QVERIFY(partitioned);
+	QCOMPARE(partitioned->getExcludeElements().size(), size_t(3));
+	QCOMPARE(partitioned->getExcludeElement(0).getColumn(), room_key);
+	QCOMPARE(partitioned->getExcludeElement(1).getColumn(), site_key);
+	QCOMPARE(partitioned->getExcludeElement(2).getExpression(), instant_range);
+	const auto updated_sql = model->getSourceCode(SchemaParser::SqlCode);
+	QVERIFY(updated_sql.contains(instant_range + " WITH pg_catalog.&&"));
+	QVERIFY(updated_sql.contains("\"siteId\" WITH pg_catalog.="));
+	auto expected_with_instants = QStringList{"instantPeriod E No overlap", "keylessPeriod E No overlap"} + expected;
+	expected_with_instants.insert(4, "partitionedPeriod E No overlap");
+	QCOMPARE(describe_constraints(booking), expected_with_instants);
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
 	const auto file = directory.filePath("mdm-constraint-presets.dbm");
@@ -6541,7 +6576,7 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 	loaded.createSystemObjects(false);
 	loaded.loadModel(file);
 	QVERIFY(loaded.getTable("public.booking")->getConstraint("bkg_period_e"));
-	QCOMPARE(describe_constraints(loaded.getTable("public.booking")), expected);
+	QCOMPARE(describe_constraints(loaded.getTable("public.booking")), expected_with_instants);
 	QVERIFY(Mdm::systemOperator(&loaded, "=", PgSqlType("integer"), PgSqlType("integer"))->isSystemObject());
 }
 
