@@ -1214,8 +1214,7 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 			(module->path.isEmpty() || defaultRoot(model, table->getSchema(), module->path));
 	if(can_change_root)
 	{
-		if(module->path.isEmpty())
-			root_choice.addItem(tr("No root module"), QString());
+		root_choice.addItem(tr("No root module"), QStringLiteral(""));
 		for(auto *root : roots)
 		{
 			const auto mnemonic = describe(root)->mnemonic;
@@ -1258,10 +1257,10 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 			LinkIntents intents;
 			QHash<Constraint *, Table *> retargeted;
 			std::unique_ptr<Table> new_root;
-			if(path != module->path)
+			if(path != module->path && !path.isEmpty())
 			{
 				auto *root = defaultRoot(model, nullptr, path);
-				require(!path.isEmpty() && root, tr("The selected root module is unavailable."));
+				require(root, tr("The selected root module is unavailable."));
 				new_root = makeRootMirror(model, table->getSchema(), root);
 			}
 			if(new_mnemonic != module->mnemonic || path != module->path)

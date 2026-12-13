@@ -76,7 +76,8 @@ QString Mdm::lastRootMnemonic(const DatabaseModel *model)
 
 void Mdm::setLastRootMnemonic(DatabaseModel *model, const QString &mnemonic)
 {
-	model->setProperty("mdmLastRootMnemonic", mnemonic);
+	// An absent property means no choice has been made. An empty string selects the top level.
+	model->setProperty("mdmLastRootMnemonic", mnemonic.isNull() ? QVariant() : QVariant(mnemonic));
 }
 
 bool Mdm::isDictionary(Table *table)

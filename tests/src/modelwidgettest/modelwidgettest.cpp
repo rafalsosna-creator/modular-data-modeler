@@ -5785,31 +5785,36 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	QVERIFY(Mdm::defaultRoot(model, schema, "blg"));
 	QCOMPARE(Mdm::lastRootMnemonic(model), QStringLiteral("blg"));
 
-	auto *customer_view = static_cast<TableView *>(customer->getOverlyingObject());
-	auto *viewport = widget.getViewport();
-	viewport->centerOn(customer_view);
-	QCoreApplication::processEvents();
-	const auto header = customer_view->sceneBoundingRect().topLeft();
-	QPoint name_pos;
-	for(int y = 2; y < 28 && name_pos.isNull(); ++y)
-		if(customer_view->moduleNameAt(header + QPointF(14, y)))
-			name_pos = viewport->mapFromScene(header + QPointF(14, y));
-	QVERIFY(!name_pos.isNull() && viewport->viewport()->rect().contains(name_pos));
-	bool root_edited = false;
-	QTimer::singleShot(0, &widget, [&]() {
-		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-		if(!form)
-			return;
-		const auto close_on_failure = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
-		auto *roots = form->findChild<QComboBox *>("mdm_identity_root");
-		QVERIFY(roots);
-		QCOMPARE(roots->currentData().toString(), QStringLiteral("app"));
-		roots->setCurrentIndex(roots->findData(QStringLiteral("blg")));
-		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
-		root_edited = form->result() == QDialog::Accepted;
-	});
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, name_pos);
-	QVERIFY(root_edited);
+	const auto edit_customer_root = [&](const QString &previous, const QString &selected) {
+		auto *customer_view = static_cast<TableView *>(customer->getOverlyingObject());
+		auto *viewport = widget.getViewport();
+		viewport->centerOn(customer_view);
+		QCoreApplication::processEvents();
+		const auto header = customer_view->sceneBoundingRect().topLeft();
+		QPoint name_pos;
+		for(int y = 2; y < 28 && name_pos.isNull(); ++y)
+			if(customer_view->moduleNameAt(header + QPointF(14, y)))
+				name_pos = viewport->mapFromScene(header + QPointF(14, y));
+		QVERIFY(!name_pos.isNull() && viewport->viewport()->rect().contains(name_pos));
+		bool root_edited = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			const auto close_on_failure = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
+			auto *roots = form->findChild<QComboBox *>("mdm_identity_root");
+			QVERIFY(roots);
+			QCOMPARE(roots->currentData().toString(), previous);
+			const auto index = roots->findData(selected);
+			QVERIFY(index >= 0);
+			roots->setCurrentIndex(index);
+			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			root_edited = form->result() == QDialog::Accepted;
+		});
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, name_pos);
+		QVERIFY(root_edited);
+	};
+	edit_customer_root("app", "blg");
 	QCOMPARE(model->getTable("public.blg_customer"), customer);
 	QVERIFY(model->getTable("public.blgcus_account_m"));
 	QCOMPARE(reference->getName(), QStringLiteral("catprd_blgcus_customer"));
@@ -5870,6 +5875,47 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	QVERIFY(Mdm::defaultRoot(model, schema));
 	QVERIFY(model->getTable("billing.ste_invoice"));
 	QVERIFY(model->getTable("billing.blg_receipt"));
+
+	edit_customer_root("ste", QStringLiteral(""));
+	QCOMPARE(model->getTable("public.customer"), customer);
+	QVERIFY(model->getTable("public.cus_account_m"));
+	QVERIFY(product->getIndex("catprd_cus_customer"));
+	QCOMPARE(customer->getPrimaryKey()->getName(), QStringLiteral("cus_"));
+	operations->undoOperation();
+	QCOMPARE(model->getTable("public.ste_customer"), customer);
+	QVERIFY(product->getIndex("catprd_stecus_customer"));
+	operations->redoOperation();
+	QCOMPARE(model->getTable("public.customer"), customer);
+
+	create_module("division", "div", "public", false, QStringLiteral(""));
+	QVERIFY(model->getTable("public.division"));
+	QVERIFY(Mdm::lastRootMnemonic(model).isEmpty() && !Mdm::lastRootMnemonic(model).isNull());
+	create_module("region", "reg", "public", false);
+	auto *region = model->getTable("public.region");
+	QVERIFY(region);
+	QCOMPARE(region->getPrimaryKey()->getName(), QStringLiteral("reg_"));
+	const auto rootless_file = directory.filePath("empty-root.dbm");
+	widget.saveModel(rootless_file);
+	verifyUpstreamMdmExport(rootless_file, true);
+	ModelWidget reloaded;
+	reloaded.getDatabaseModel()->createSystemObjects(false);
+	reloaded.loadModel(rootless_file);
+	QVERIFY(reloaded.getDatabaseModel()->getTable("public.region"));
+	QVERIFY(reloaded.getDatabaseModel()->getTable("public.cus_account_m"));
+	QCOMPARE(Mdm::defaultRoots(reloaded.getDatabaseModel()).size(), size_t(2));
+	QVERIFY(Mdm::lastRootMnemonic(reloaded.getDatabaseModel()).isEmpty() &&
+			!Mdm::lastRootMnemonic(reloaded.getDatabaseModel()).isNull());
+	bool empty_root_preselected = false;
+	QTimer::singleShot(0, &reloaded, [&]() {
+		if(auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+		{
+			const auto *paths = form->findChild<QComboBox *>("mdm_module_parent");
+			empty_root_preselected = paths && paths->currentIndex() >= 0 && paths->currentData().toString().isEmpty();
+			form->reject();
+		}
+	});
+	reloaded.findChild<QAction *>("mdm_new_module")->trigger();
+	QVERIFY(empty_root_preselected);
 }
 catch(Exception &error)
 {

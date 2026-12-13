@@ -206,8 +206,12 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				if(mnemonic == lastRootMnemonic(model))
 					preferred = index;
 			}
-		if(path_choice.count() == 0)
-			path_choice.addItem(tr("Root module"), QString());
+		const auto no_root_index = path_choice.count();
+		const auto last_root = lastRootMnemonic(model);
+		if(!last_root.isNull() && last_root.isEmpty())
+			preferred = no_root_index;
+		path_choice.addItem(tr("No root module"), QStringLiteral(""));
+		path_choice.setItemData(no_root_index, no_root_index > 0, root_path_role);
 		const auto *schema = selected_schema();
 		for(auto *object : *model->getObjectList(ObjectType::Table))
 		{
@@ -529,7 +533,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			std::unique_ptr<Table> new_root;
 			const bool selected_root = !translation && (standalone || reference || outside_path.isChecked()) &&
 									   path_choice.currentData(root_path_role).toBool();
-			if(selected_root)
+			if(selected_root && !path.isEmpty())
 			{
 				auto *root = defaultRoot(model, nullptr, path);
 				require(root, tr("The selected root module is unavailable."));
@@ -635,7 +639,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
 							 std::move(fk_index), std::move(new_root));
 			if(selected_root)
-				setLastRootMnemonic(model, path);
+				setLastRootMnemonic(model, path.isEmpty() ? QStringLiteral("") : path);
 			changed = true;
 			form.accept();
 		}
