@@ -7417,16 +7417,6 @@ try
 		return click_control(table, [table](const QPointF &point) { return table->catalogControlAt(point).catalog == table; });
 	};
 	const auto click_translation = [&]() {
-		if(!Mdm::languageExtensionOf(owner))
-		{
-			if(!QMetaObject::invokeMethod(&widget, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, owner)))
-				return false;
-			auto *action = widget.findChild<QAction *>("mdm_language_extension");
-			if(!action)
-				return false;
-			action->trigger();
-			return true;
-		}
 		return click_control(owner_view, [owner_view](const QPointF &point) { return owner_view->translationControlAt(point); });
 	};
 	QString deletion_error;
@@ -7492,6 +7482,7 @@ try
 		return dictionary_view->translationControlAt(point);
 	});
 	QVERIFY(header_catalog && dictionary_translation && header_catalog->y() < dictionary_translation->y());
+	QVERIFY(find_control(enum_view, [&](const QPointF &point) { return enum_view->translationControlAt(point); }));
 	QVERIFY(!Mdm::languageExtensionOf(dictionary));
 	QVERIFY(choose_translations([&]() {
 		return click_control(dictionary_view, [dictionary_view](const QPointF &point) { return dictionary_view->translationControlAt(point); });

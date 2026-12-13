@@ -414,8 +414,8 @@ void TableView::configureObject()
 	const QFontMetricsF constraint_metrics(constraint_font);
 	const QFontMetricsF name_metrics(getFontStyle(Attributes::TableName).font());
 	const auto mnemonic = mdm_table ? module_info->mnemonic.toLower() : QString();
-	const bool translated = mdm_table && Mdm::languageExtensionOf(module);
-	const bool show_translation = translated || (mdm_table && module->getName().endsWith("_d"));
+	const bool show_translation = mdm_table && Mdm::canTranslate(module);
+	const bool translated = show_translation && Mdm::languageExtensionOf(module);
 	const double icon_size = show_translation ? constraint_metrics.height() * 0.75 : 0;
 	const double footer_width = mdm_table ? name_metrics.horizontalAdvance(mnemonic) + 4 * badge_gap +
 											   (show_translation ? icon_size + 2 * badge_gap : 0) : 0;
