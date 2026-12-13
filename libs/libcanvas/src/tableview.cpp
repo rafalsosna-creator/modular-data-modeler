@@ -38,17 +38,19 @@ public:
 
 	QString mnemonic;
 	QRectF translation;
+	bool translation_present = false;
 
 	void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
 	{
 		RoundedRectItem::paint(painter, option, widget);
-		const auto ink = BaseObjectView::getFontStyle(Attributes::TableName).foreground().color();
+		const auto style = BaseObjectView::getFontStyle(Attributes::TableName);
+		const auto ink = style.foreground().color();
 		painter->save();
-		painter->setFont(MdmConstraintMarkers::textFont());
+		painter->setFont(style.font());
 		painter->setPen(ink);
 		painter->drawText(boundingRect().adjusted(2 * MdmConstraintMarkers::spacing(), 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, mnemonic);
 		if(!translation.isEmpty())
-			Mdm::paintTranslationGlyph(painter, translation, ink, true);
+			Mdm::paintTranslationGlyph(painter, translation, ink, translation_present);
 		painter->restore();
 	}
 };
@@ -410,12 +412,19 @@ void TableView::configureObject()
 
 	const auto constraint_font = MdmConstraintMarkers::textFont();
 	const QFontMetricsF constraint_metrics(constraint_font);
+	const QFontMetricsF name_metrics(getFontStyle(Attributes::TableName).font());
+	const auto mnemonic = mdm_table ? module_info->mnemonic.toLower() : QString();
+	const bool translated = mdm_table && Mdm::languageExtensionOf(module);
+	const bool show_translation = translated || (mdm_table && module->getName().endsWith("_d"));
+	const double icon_size = show_translation ? constraint_metrics.height() * 0.75 : 0;
+	const double footer_width = mdm_table ? name_metrics.horizontalAdvance(mnemonic) + 4 * badge_gap +
+											   (show_translation ? icon_size + 2 * badge_gap : 0) : 0;
 	const auto caption = constraints_expanded ? tr("▾ Constraints") : tr("▸ Constraints");
 	double panel_width = diagram_constraints.empty() ? 0 : constraint_metrics.horizontalAdvance(caption) + 4 * badge_gap;
 	for(const auto &entry : diagram_constraints)
 		panel_width = std::max(panel_width, 8 * badge_gap + badge_size + constraint_metrics.horizontalAdvance(entry.constraint->getName()) +
 										  constraint_metrics.horizontalAdvance((~entry.constraint->getConstraintType()).toUpper()));
-	width = std::max({calculateWidth(), table->getDiagramLayout().table_size.width(), panel_width, badge_min_width});
+	width = std::max({calculateWidth(), table->getDiagramLayout().table_size.width(), panel_width, badge_min_width, footer_width});
 
 	//Resizes the title using the new width
 	title->resizeTitle(width, title->boundingRect().height());
@@ -491,7 +500,8 @@ void TableView::configureObject()
 	const double line_height = std::max(constraint_metrics.height(), badge_size) + 2 * VertSpacing;
 	const double panel_height = diagram_constraints.empty() ? 0 :
 			line_height * (1 + (constraints_expanded ? diagram_constraints.size() : 0));
-	const double footer_height = mdm_table ? std::max(line_height, 18.0 * getFontFactor() * getScreenDpiFactor()) : 0;
+	const double footer_height = mdm_table ? std::max({line_height, name_metrics.height() + 2 * VertSpacing,
+															 18.0 * getFontFactor() * getScreenDpiFactor()}) : 0;
 	BaseTableView::__configureObject(width, panel_height, footer_height);
 	mdm_footer->setVisible(mdm_table);
 	constraint_panel->setVisible(panel_height > 0);
@@ -503,9 +513,9 @@ void TableView::configureObject()
 		mdm_footer->setPos(0, footer_y);
 		mdm_footer->setBrush(attribs_toggler->brush());
 		mdm_footer->setPen(attribs_toggler->pen());
-		mdm_footer->mnemonic = module_info->mnemonic.toLower();
-		const double icon_size = constraint_metrics.height() * 0.75;
-		mdm_footer->translation = Mdm::languageExtensionOf(module) ?
+		mdm_footer->mnemonic = mnemonic;
+		mdm_footer->translation_present = translated;
+		mdm_footer->translation = show_translation ?
 				QRectF(width - 2 * badge_gap - icon_size, (footer_height - icon_size) / 2, icon_size, icon_size) : QRectF();
 		mdm_footer->update();
 		if(panel_height > 0)

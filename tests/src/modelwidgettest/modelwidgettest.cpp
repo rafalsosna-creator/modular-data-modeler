@@ -7488,10 +7488,15 @@ try
 	const auto header_catalog = find_control(dictionary_view, [&](const QPointF &point) {
 		return dictionary_view->catalogControlAt(point).catalog == dictionary_view;
 	});
-	const auto header_translation = find_control(dictionary_view, [&](const QPointF &point) {
+	const auto dictionary_translation = find_control(dictionary_view, [&](const QPointF &point) {
 		return dictionary_view->translationControlAt(point);
 	});
-	QVERIFY(header_catalog && !header_translation);
+	QVERIFY(header_catalog && dictionary_translation && header_catalog->y() < dictionary_translation->y());
+	QVERIFY(!Mdm::languageExtensionOf(dictionary));
+	QVERIFY(choose_translations([&]() {
+		return click_control(dictionary_view, [dictionary_view](const QPointF &point) { return dictionary_view->translationControlAt(point); });
+	}, {}, {"name"}));
+	QVERIFY(Mdm::languageExtensionOf(dictionary)->getColumn("name"));
 	auto *extra = add_column(enumeration, "customValue", "integer");
 	scene->refreshModuleMemberships();
 	QVERIFY(!enum_view->isCatalogFoldable());
@@ -7524,9 +7529,7 @@ try
 			return hit.catalog == dictionary_view && hit.translation;
 		});
 	};
-	QVERIFY(choose_translations(folded_translation, {}, {"name"}));
 	QVERIFY(!dictionary_view->isVisible());
-	QVERIFY(Mdm::languageExtensionOf(dictionary)->getColumn("name"));
 	QVERIFY(choose_translations(folded_translation, {"name"}, {"description"}));
 	QVERIFY(!Mdm::languageExtensionOf(dictionary)->getColumn("name"));
 	QVERIFY(Mdm::languageExtensionOf(dictionary)->getColumn("description"));
