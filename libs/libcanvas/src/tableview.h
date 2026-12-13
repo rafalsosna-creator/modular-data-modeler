@@ -68,7 +68,7 @@ class __libcanvas TableView: public BaseTableView {
 		bool translation_present = false;
 		MdmModuleFooter *mdm_footer;
 		RoundedRectItem *constraint_panel;
-		QGraphicsLineItem *constraint_separator;
+		QGraphicsPathItem *constraint_border;
 		QList<TableObjectView *> constraint_rows;
 		MdmConstraintMarkers *constraint_markers;
 		std::vector<Mdm::DiagramConstraint> diagram_constraints;

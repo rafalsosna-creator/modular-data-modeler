@@ -6153,6 +6153,19 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 		return find_badge(constraint, left_margin);
 	};
 	QVERIFY(constraint_row(exclude));
+	QGraphicsPathItem *frame = nullptr;
+	for(auto *item : scene->items())
+		if(auto *path = dynamic_cast<QGraphicsPathItem *>(item); path && path->topLevelItem() == view)
+			frame = path;
+	QVERIFY(frame);
+	const auto panel = frame->parentItem()->boundingRect();
+	QCOMPARE(frame->path().boundingRect(), panel);
+	QPainterPathStroker border_stroker(frame->pen());
+	const auto border = border_stroker.createStroke(frame->path());
+	QVERIFY(border.contains({panel.left(), panel.center().y()}));
+	QVERIFY(border.contains({panel.right(), panel.center().y()}));
+	QVERIFY(border.contains({panel.center().x(), panel.top()}));
+	QVERIFY(!border.contains({panel.center().x(), panel.bottom()}));
 	const auto check_row = constraint_row(check);
 	QVERIFY(check_row);
 	const auto field = viewport->mapFromScene(QPointF(row.left() + 4, row.center().y()));

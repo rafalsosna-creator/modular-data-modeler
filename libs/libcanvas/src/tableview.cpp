@@ -92,7 +92,8 @@ TableView::TableView(PhysicalTable *table) : BaseTableView(table)
 	constraint_panel->setRoundedCorners(RoundedRectItem::NoCorners);
 	constraint_panel->setZValue(2);
 	constraint_panel->setPen(Qt::NoPen);
-	constraint_separator = new QGraphicsLineItem(constraint_panel);
+	constraint_border = new QGraphicsPathItem(constraint_panel);
+	constraint_border->setAcceptedMouseButtons(Qt::NoButton);
 	constraint_markers = new MdmConstraintMarkers(this);
 	connect(table, &PhysicalTable::s_objectModified, this, &TableView::configureObject);
 	if(Mdm::isDefaultRoot(dynamic_cast<Table *>(table)) || Mdm::isLanguageExtension(dynamic_cast<Table *>(table)))
@@ -600,8 +601,13 @@ void TableView::configureObject()
 			constraint_panel->setRect(QRectF(0, 0, width, panel_height));
 			constraint_panel->setPos(0, panel_y);
 			constraint_panel->setBrush(body->brush());
-			constraint_separator->setPen(body->pen());
-			constraint_separator->setLine(0, 0, width, 0);
+			// The footer already draws the bottom edge of this section.
+			QPainterPath border(QPointF(0, panel_height));
+			border.lineTo(0, 0);
+			border.lineTo(width, 0);
+			border.lineTo(width, panel_height);
+			constraint_border->setPen(body->pen());
+			constraint_border->setPath(border);
 			for(size_t index = 0; index < diagram_constraints.size(); ++index)
 			{
 				const auto &entry = diagram_constraints[index];
