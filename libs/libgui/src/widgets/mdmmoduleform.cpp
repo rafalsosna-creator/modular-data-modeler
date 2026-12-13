@@ -188,14 +188,26 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			return initial_schema;
 		return model->getObject(schema_choice.currentData().toString(), ObjectType::Schema);
 	};
+	constexpr int root_path_role = Qt::UserRole + 1;
 	const auto populate_paths = [&]() {
 		const QSignalBlocker blocker(&path_choice);
 		const auto previous = path_choice.currentData();
+		const bool previous_root = path_choice.currentData(root_path_role).toBool();
 		path_choice.clear();
 		const bool namespace_child = standalone && table_kind() == TableKind::Namespace;
-		auto *root = defaultRoot(model);
-		path_choice.addItem(root && table_kind() != TableKind::Namespace ?
-							tr("Default root (%1)").arg(root->getName().chopped(2)) : tr("Root module"), QString());
+		int preferred = 0;
+		if(table_kind() != TableKind::Namespace)
+			for(auto *root : defaultRoots(model))
+			{
+				const auto mnemonic = describe(root)->mnemonic;
+				const auto index = path_choice.count();
+				path_choice.addItem(tr("Root %1 (%2)").arg(root->getName().chopped(2), mnemonic), mnemonic);
+				path_choice.setItemData(index, true, root_path_role);
+				if(mnemonic == lastRootMnemonic(model))
+					preferred = index;
+			}
+		if(path_choice.count() == 0)
+			path_choice.addItem(tr("Root module"), QString());
 		const auto *schema = selected_schema();
 		for(auto *object : *model->getObjectList(ObjectType::Table))
 		{
@@ -204,9 +216,13 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			if(table->getSchema() == schema && module && !isDefaultRoot(table) && (namespace_child || isNamespace(table)))
 				path_choice.addItem(QStringLiteral("%1 (%2)").arg(table->getName(), module->fullMnemonic()), module->fullMnemonic());
 		}
-		const auto index = path_choice.findData(previous);
-		if(index >= 0)
-			path_choice.setCurrentIndex(index);
+		for(int index = 0; index < path_choice.count(); ++index)
+			if(path_choice.itemData(index) == previous && path_choice.itemData(index, root_path_role).toBool() == previous_root)
+			{
+				preferred = index;
+				break;
+			}
+		path_choice.setCurrentIndex(preferred);
 	};
 	if(standalone || reference || ownership)
 		populate_paths();
@@ -305,9 +321,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	const auto current_path = [&]() {
 		if(!standalone && !reference && !outside_path.isChecked())
 			return starting_module ? starting_module->fullMnemonic() : QString();
-		const auto chosen = path_choice.currentData().toString();
-		auto *root = chosen.isEmpty() && table_kind() != TableKind::Namespace ? defaultRoot(model) : nullptr;
-		return root ? describe(root)->mnemonic : chosen;
+		return path_choice.currentData().toString();
 	};
 	const auto table_name = [&]() {
 		if(translating())
@@ -513,20 +527,14 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 					tr("The generated table or key name is longer than PostgreSQL allows."));
 			auto *path_parent = findModule(model, schema, path);
 			std::unique_ptr<Table> new_root;
-			if(auto *root = defaultRoot(model); root && selected != TableKind::Namespace && !defaultRoot(model, schema))
+			const bool selected_root = !translation && (standalone || reference || outside_path.isChecked()) &&
+									   path_choice.currentData(root_path_role).toBool();
+			if(selected_root)
 			{
-				const auto root_mnemonic = describe(root)->mnemonic;
-				bool ambiguous = false;
-				require(!findModule(model, schema, root_mnemonic, &ambiguous) && !ambiguous,
-						tr("The default root mnemonic is already in use in this schema."));
-				new_root = makeDefaultRoot(model, schema, root->getName().chopped(2), root_mnemonic);
-				const auto root_name = new_root->getName();
-				const auto root_key = new_root->getPrimaryKey()->getName();
-				require(!relationNameExists(model, schema, root_name) && !relationNameExists(model, schema, root_key) &&
-						physical_name != root_name && physical_name != root_key && primary_name != root_name && primary_name != root_key,
-						tr("The default root table or key name is already in use in this schema."));
-				if(path == root_mnemonic)
-					path_parent = new_root.get();
+				auto *root = defaultRoot(model, nullptr, path);
+				require(root, tr("The selected root module is unavailable."));
+				new_root = makeRootMirror(model, schema, root);
+				path_parent = new_root ? new_root.get() : defaultRoot(model, schema, path);
 			}
 			if(!translation)
 			{
@@ -626,6 +634,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			}
 			addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
 							 std::move(fk_index), std::move(new_root));
+			if(selected_root)
+				setLastRootMnemonic(model, path);
 			changed = true;
 			form.accept();
 		}

@@ -31,6 +31,8 @@
 #include "ui_databasewidget.h"
 #include "baseobjectwidget.h"
 
+class QTableWidget;
+
 class __libgui DatabaseWidget: public BaseObjectWidget, public Ui::DatabaseWidget {
 	Q_OBJECT
 
@@ -39,8 +41,9 @@ class __libgui DatabaseWidget: public BaseObjectWidget, public Ui::DatabaseWidge
 		*def_schema_sel,
 		*def_owner_sel,
 		*def_tablespace_sel;
-		QLineEdit *mdm_root_name_edt, *mdm_root_mnemonic_edt;
+		QTableWidget *mdm_roots;
 		OperationList *root_operations = nullptr;
+		void addRootRow(const QString &name = {}, const QString &mnemonic = {});
 
 		QString getSQLCodePreview() override;
 		

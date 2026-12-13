@@ -5650,7 +5650,7 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	auto *new_module = widget.findChild<QAction *>("mdm_new_module");
 	QVERIFY(new_module);
 	const auto create_module = [&](const QString &name, const QString &mnemonic, const QString &schema, bool namespace_only,
-								   const QString &path = {}) {
+								   const std::optional<QString> &path = {}) {
 		bool configured = false;
 		QString error;
 		QTimer::singleShot(0, &widget, [&]() {
@@ -5666,7 +5666,7 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 			const int schema_index = schemas->findData(schema);
 			if(schema_index >= 0)
 				schemas->setCurrentIndex(schema_index);
-			const int path_index = paths->findData(path);
+			const int path_index = path ? paths->findData(*path) : paths->currentIndex();
 			if(schema_index < 0 || path_index < 0)
 			{
 				form->reject();
@@ -5684,22 +5684,33 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 		new_module->trigger();
 		QVERIFY2(configured, qPrintable(error));
 	};
-	const auto configure = [&](const QString &name, const QString &mnemonic) {
+	const auto configure = [&](const std::vector<std::pair<QString, QString>> &settings) {
 		bool opened = false;
 		QTimer::singleShot(0, &widget, [&]() {
 			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 			if(!form)
 				return;
-			auto *name_edit = form->findChild<QLineEdit *>("mdm_default_root_name");
-			auto *mnemonic_edit = form->findChild<QLineEdit *>("mdm_default_root_mnemonic");
-			opened = name_edit && mnemonic_edit;
+			auto *roots = form->findChild<QTableWidget *>("mdm_default_roots");
+			auto *add = form->findChild<QPushButton *>("mdm_add_root");
+			auto *remove = form->findChild<QPushButton *>("mdm_remove_root");
+			opened = roots && add && remove;
 			if(!opened)
 			{
 				form->reject();
 				return;
 			}
-			name_edit->setText(name);
-			mnemonic_edit->setText(mnemonic);
+			while(roots->rowCount() > static_cast<int>(settings.size()))
+			{
+				roots->setCurrentCell(roots->rowCount() - 1, 0);
+				remove->click();
+			}
+			for(int row = 0; row < static_cast<int>(settings.size()); ++row)
+			{
+				if(row == roots->rowCount())
+					add->click();
+				roots->item(row, 0)->setText(settings[row].first);
+				roots->item(row, 1)->setText(settings[row].second);
+			}
 			form->findChild<QPushButton *>("accept_btn")->click();
 		});
 		widget.showObjectForm(ObjectType::Database, model);
@@ -5730,7 +5741,7 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	product->addIndex(reference_index);
 	model->updateTableFKRelationships(product);
 
-	configure("application", "app");
+	configure({{"application", "app"}});
 	auto *root = Mdm::defaultRoot(model);
 	QVERIFY(root);
 	QCOMPARE(root->getName(), QStringLiteral("application_m"));
@@ -5764,13 +5775,57 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	create_module("invoice", "inv", "billing", false);
 	QVERIFY(Mdm::defaultRoot(model, schema));
 	QVERIFY(model->getTable("billing.app_invoice"));
+	configure({{"application", "app"}, {"billingRoot", "blg"}});
+	QCOMPARE(Mdm::defaultRoots(model).size(), size_t(2));
+	QCOMPARE(customer->getName(), QStringLiteral("app_customer"));
+	create_module("vendor", "vnd", "public", false, QStringLiteral("blg"));
+	QVERIFY(model->getTable("public.blg_vendor"));
+	create_module("receipt", "rct", "billing", false);
+	QVERIFY(model->getTable("billing.blg_receipt"));
+	QVERIFY(Mdm::defaultRoot(model, schema, "blg"));
+	QCOMPARE(Mdm::lastRootMnemonic(model), QStringLiteral("blg"));
+
+	auto *customer_view = static_cast<TableView *>(customer->getOverlyingObject());
+	auto *viewport = widget.getViewport();
+	viewport->centerOn(customer_view);
+	QCoreApplication::processEvents();
+	const auto header = customer_view->sceneBoundingRect().topLeft();
+	QPoint name_pos;
+	for(int y = 2; y < 28 && name_pos.isNull(); ++y)
+		if(customer_view->moduleNameAt(header + QPointF(14, y)))
+			name_pos = viewport->mapFromScene(header + QPointF(14, y));
+	QVERIFY(!name_pos.isNull() && viewport->viewport()->rect().contains(name_pos));
+	bool root_edited = false;
+	QTimer::singleShot(0, &widget, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		const auto close_on_failure = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
+		auto *roots = form->findChild<QComboBox *>("mdm_identity_root");
+		QVERIFY(roots);
+		QCOMPARE(roots->currentData().toString(), QStringLiteral("app"));
+		roots->setCurrentIndex(roots->findData(QStringLiteral("blg")));
+		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+		root_edited = form->result() == QDialog::Accepted;
+	});
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, name_pos);
+	QVERIFY(root_edited);
+	QCOMPARE(model->getTable("public.blg_customer"), customer);
+	QVERIFY(model->getTable("public.blgcus_account_m"));
+	QCOMPARE(reference->getName(), QStringLiteral("catprd_blgcus_customer"));
+	operations->undoOperation();
+	QCOMPARE(model->getTable("public.app_customer"), customer);
+	QVERIFY(model->getTable("public.appcus_account_m"));
+	operations->redoOperation();
+	QCOMPARE(model->getTable("public.blg_customer"), customer);
+	operations->undoOperation();
 
 	auto *relation = model->getRelationship(product, customer, reference);
 	QVERIFY(relation);
 	const auto previous_xml = relation->getSourceCode(SchemaParser::XmlCode);
 	QVERIFY(previous_xml.contains(QStringLiteral("dst-table=\"public.app_customer\"")));
 	QVERIFY(previous_xml.contains(QStringLiteral("reference-fk=\"catprd_appcus_customer\"")));
-	configure("suite", "ste");
+	configure({{"suite", "ste"}, {"billingRoot", "blg"}});
 	QCOMPARE(Mdm::defaultRoot(model, schema)->getName(), QStringLiteral("suite_m"));
 	QCOMPARE(customer->getName(), QStringLiteral("ste_customer"));
 	QVERIFY(model->getTable("billing.ste_invoice"));
@@ -5791,14 +5846,30 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	QCOMPARE(Mdm::describe(loaded_root)->mnemonic, QStringLiteral("ste"));
 	QVERIFY(!dynamic_cast<TableView *>(loaded_root->getOverlyingObject())->isVisible());
 	QVERIFY(loaded.getDatabaseModel()->getTable("billing.ste_invoice"));
+	QVERIFY(loaded.getDatabaseModel()->getTable("billing.blg_receipt"));
+	QCOMPARE(Mdm::defaultRoots(loaded.getDatabaseModel()).size(), size_t(2));
+	QCOMPARE(Mdm::lastRootMnemonic(loaded.getDatabaseModel()), QStringLiteral("blg"));
+	bool root_preselected = false;
+	QTimer::singleShot(0, &loaded, [&]() {
+		if(auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+		{
+			const auto *paths = form->findChild<QComboBox *>("mdm_module_parent");
+			root_preselected = paths && paths->currentData().toString() == "blg";
+			form->reject();
+		}
+	});
+	loaded.findChild<QAction *>("mdm_new_module")->trigger();
+	QVERIFY(root_preselected);
 
-	configure({}, {});
+	configure({});
 	QVERIFY(!Mdm::defaultRoot(model));
 	QVERIFY(model->getTable("public.cus_account_m"));
 	QVERIFY(model->getTable("billing.invoice"));
+	QVERIFY(model->getTable("billing.receipt"));
 	operations->undoOperation();
 	QVERIFY(Mdm::defaultRoot(model, schema));
 	QVERIFY(model->getTable("billing.ste_invoice"));
+	QVERIFY(model->getTable("billing.blg_receipt"));
 }
 catch(Exception &error)
 {

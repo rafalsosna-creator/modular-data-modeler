@@ -29,8 +29,15 @@ QString removeLanguageExtension(DatabaseModel *model, OperationList *operations,
 bool editRelationshipLabel(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
 QString setRelationshipSuffix(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, const QString &suffix);
 QString setRelationshipMandatory(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, bool mandatory);
-QString configureDefaultRoot(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
-							 const QString &name, const QString &mnemonic);
+struct RootSetting
+{
+	QString previous_mnemonic;
+	QString name;
+	QString mnemonic;
+};
+
+QString configureDefaultRoots(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
+							  const std::vector<RootSetting> &settings);
 
 }
 

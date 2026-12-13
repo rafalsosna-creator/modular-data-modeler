@@ -41,19 +41,42 @@ void Mdm::markDefaultRoot(Table *table)
 	table->setAlias(DefaultRootAlias);
 }
 
-Table *Mdm::defaultRoot(DatabaseModel *model, const BaseObject *schema)
+std::vector<Table *> Mdm::defaultRoots(DatabaseModel *model, const BaseObject *schema)
 {
+	std::vector<Table *> roots;
+	QSet<QString> mnemonics;
 	for(auto *object : *model->getObjectList(ObjectType::Table))
 	{
 		auto *table = static_cast<Table *>(object);
 		if((!schema || table->getSchema() == schema) && isDefaultRoot(table))
 		{
 			const auto module = describe(table);
-			if(module && module->path.isEmpty())
-				return table;
+			if(module && module->path.isEmpty() && !mnemonics.contains(module->mnemonic))
+			{
+				mnemonics.insert(module->mnemonic);
+				roots.push_back(table);
+			}
 		}
 	}
+	return roots;
+}
+
+Table *Mdm::defaultRoot(DatabaseModel *model, const BaseObject *schema, const QString &mnemonic)
+{
+	for(auto *root : defaultRoots(model, schema))
+		if(mnemonic.isEmpty() || describe(root)->mnemonic == mnemonic)
+			return root;
 	return nullptr;
+}
+
+QString Mdm::lastRootMnemonic(const DatabaseModel *model)
+{
+	return model->property("mdmLastRootMnemonic").toString();
+}
+
+void Mdm::setLastRootMnemonic(DatabaseModel *model, const QString &mnemonic)
+{
+	model->setProperty("mdmLastRootMnemonic", mnemonic);
 }
 
 bool Mdm::isDictionary(Table *table)

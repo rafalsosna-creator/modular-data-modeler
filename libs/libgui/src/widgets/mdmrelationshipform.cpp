@@ -11,6 +11,7 @@
 #include "sequence.h"
 #include "tableview.h"
 #include <QCheckBox>
+#include <QComboBox>
 #include <QCoreApplication>
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -959,111 +960,117 @@ QString Mdm::setRelationshipMandatory(DatabaseModel *model, OperationList *opera
 	return setColumnMandatory(model, operations, column, mandatory);
 }
 
-QString Mdm::configureDefaultRoot(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
-								  const QString &name, const QString &mnemonic)
+QString Mdm::configureDefaultRoots(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
+								   const std::vector<RootSetting> &settings)
 {
-	const bool enabled = !name.isEmpty() || !mnemonic.isEmpty();
-	auto *current = defaultRoot(model);
-	if((!enabled && !current) || (current && current->getName() == name + "_m" && describe(current)->mnemonic == mnemonic))
-		return {};
-
 	try
 	{
-		require(!model->isProtected(), tr("The model is protected."));
-		static const QRegularExpression names_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
+		static const QRegularExpression names_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
 		static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
-		require(!enabled || (names_pattern.match(name).hasMatch() && name.size() + 2 <= BaseObject::ObjectNameMaxLength &&
-							mnemonic_pattern.match(mnemonic).hasMatch()),
-				tr("Enter a valid root module name and a three-character mnemonic beginning with a letter."));
-
-		QSet<BaseObject *> schemas;
-		if(enabled)
+		QSet<QString> root_names, mnemonics;
+		QHash<QString, const RootSetting *> retained;
+		for(const auto &setting : settings)
 		{
-			if(!default_schema)
-				default_schema = model->getObject(QStringLiteral("public"), ObjectType::Schema);
-			require(default_schema, tr("Choose a default schema for the root module."));
-			schemas.insert(default_schema);
+			require(names_pattern.match(setting.name).hasMatch() && setting.name.size() + 2 <= BaseObject::ObjectNameMaxLength &&
+					mnemonic_pattern.match(setting.mnemonic).hasMatch(),
+					tr("Enter a camelCase root module name and a three-character mnemonic beginning with a letter."));
+			require(!root_names.contains(setting.name) && !mnemonics.contains(setting.mnemonic),
+					tr("Root module names and mnemonics must each be unique."));
+			root_names.insert(setting.name);
+			mnemonics.insert(setting.mnemonic);
+			if(!setting.previous_mnemonic.isEmpty())
+				retained.insert(setting.previous_mnemonic, &setting);
 		}
+
 		const auto &tables = *model->getObjectList(ObjectType::Table);
-		for(auto *object : tables)
-		{
-			auto *table = static_cast<Table *>(object);
-			const auto module = describe(table);
-			if(isDefaultRoot(table) || (enabled && module && !isNamespace(table) &&
-									  (module->path.isEmpty() || !table->getSchema()->isProtected())))
-				schemas.insert(table->getSchema());
-		}
-
+		const bool assign_rootless = defaultRoots(model).empty() && !settings.empty();
 		ModuleMoves moves;
 		Renames names;
 		QSet<BaseObject *> removed;
 		QList<Table *> removed_roots;
 		std::vector<std::unique_ptr<Table>> new_roots;
-		for(auto *schema : schemas)
-		{
-			auto *root = defaultRoot(model, schema);
-			require(!schema->isProtected() && (!root || !root->isProtected()), tr("An affected schema or root module is protected."));
-			const auto old_mnemonic = root ? describe(root)->mnemonic : QString();
-			if(enabled)
-			{
-				bool ambiguous = false;
-				auto *other = findModule(model, schema, mnemonic, &ambiguous);
-				require(!ambiguous && (!other || other == root), tr("The root mnemonic %1 is in use in schema %2.").arg(mnemonic, schema->getName()));
-				if(root)
-				{
-					names.insert(root, name + "_m");
-					names.insert(describe(root)->key, mnemonic + '_');
-					names.insert(root->getPrimaryKey(), mnemonic + '_');
-					if(auto *check = root->getObject(old_mnemonic + "_empty_c", ObjectType::Constraint))
-						names.insert(check, mnemonic + "_empty_c");
-				}
-				else
-					new_roots.push_back(makeDefaultRoot(model, schema, name, mnemonic));
-			}
-			else if(root)
-			{
-				require(root->getReferences().empty(), tr("An object references the default root module."));
-				removed_roots.append(root);
-				removed.insert(root);
-				for(auto type : {ObjectType::Constraint, ObjectType::Index})
-					for(auto *object : *root->getObjectList(type))
-						removed.insert(object);
-			}
+		const auto create_root = [&](BaseObject *schema, const RootSetting &setting) {
+			require(schema && !schema->isProtected(), tr("Choose an editable default schema for the root modules."));
+			new_roots.push_back(makeDefaultRoot(model, schema, setting.name, setting.mnemonic));
+		};
+		const auto rebase = [&](Table *table, const QString &path) {
+			// Each root change describes an existing subtree. Plan against its original paths
+			// so another edited root's new mnemonic cannot sweep that subtree up a second time.
+			ModuleMoves subtree;
+			planModulePath(model, table, path, subtree);
+			for(auto it = subtree.cbegin(); it != subtree.cend(); ++it)
+				moves.insert(it.key(), it.value());
+		};
 
-			for(auto *object : tables)
+		if(!default_schema)
+			default_schema = model->getObject(QStringLiteral("public"), ObjectType::Schema);
+		for(const auto &setting : settings)
+			if(setting.previous_mnemonic.isEmpty())
+				create_root(default_schema, setting);
+
+		QSet<BaseObject *> first_root_schemas {default_schema};
+		for(auto *object : tables)
+		{
+			auto *table = static_cast<Table *>(object);
+			const auto module = describe(table);
+			if(!module)
+				continue;
+			auto *schema = table->getSchema();
+			if(assign_rootless && module->path.isEmpty() && !isNamespace(table))
 			{
-				auto *table = static_cast<Table *>(object);
-				if(table == root || table->getSchema() != schema)
-					continue;
-				const auto module = describe(table);
-				if(!module)
-					continue;
-				const bool current_child = root && module->path == old_mnemonic;
-				const bool rootless = enabled && module->path.isEmpty() && !isNamespace(table);
-				if(current_child || rootless)
-					planModulePath(model, table, mnemonic, moves);
+				if(!first_root_schemas.contains(schema))
+				{
+					create_root(schema, settings.front());
+					first_root_schemas.insert(schema);
+				}
+				rebase(table, settings.front().mnemonic);
+			}
+			if(!isDefaultRoot(table) || !module->path.isEmpty())
+				continue;
+
+			const auto *replacement = retained.value(module->mnemonic);
+			if(replacement && replacement->mnemonic == module->mnemonic && replacement->name + "_m" == table->getName())
+				continue;
+			require(!table->isProtected() && !schema->isProtected(), tr("An affected schema or root module is protected."));
+			if(replacement)
+				moves.insert(table, {table, *module, {}, replacement->mnemonic, replacement->name + "_m"});
+			else
+			{
+				require(table->getReferences().empty(), tr("An object references a root module."));
+				removed_roots.append(table);
+				removed.insert(table);
+				for(auto type : {ObjectType::Constraint, ObjectType::Index})
+					for(auto *child : *table->getObjectList(type))
+						removed.insert(child);
+			}
+			const auto path = replacement ? replacement->mnemonic : QString();
+			for(auto *child : tables)
+			{
+				auto *child_table = static_cast<Table *>(child);
+				const auto child_module = child->getSchema() == schema ? describe(child_table) : std::nullopt;
+				if(child_module && child_module->path == module->mnemonic)
+					rebase(child_table, path);
 			}
 		}
 
+		if(moves.isEmpty() && new_roots.empty() && removed_roots.isEmpty())
+			return {};
+		require(!model->isProtected(), tr("The model is protected."));
 		LinkIntents intents;
 		QHash<Constraint *, Table *> retargeted;
 		planNames(model, moves, nullptr, names, intents, retargeted);
 		for(const auto &root : new_roots)
 		{
-			for(const auto &name : {root->getName(), root->getPrimaryKey()->getName()})
+			const auto mnemonic = describe(root.get())->mnemonic;
+			for(auto *object : tables)
 			{
-				require(!relationNameExists(model, root->getSchema(), name),
-						tr("The generated name %1 is already in use.").arg(name));
-				for(auto it = names.cbegin(); it != names.cend(); ++it)
-				{
-					auto *object = it.key();
-					auto *child = dynamic_cast<TableObject *>(object);
-					auto *schema = child ? child->getParentTable()->getSchema() : object->getSchema();
-					require(schema != root->getSchema() || object->getObjectType() == ObjectType::Column ||
-							!usesRelationName(object) || it.value() != name,
-							tr("The generated name %1 is already in use.").arg(name));
-				}
+				auto *other = static_cast<Table *>(object);
+				if(other->getSchema() == root->getSchema() && !removed.contains(other) && describe(other))
+					require(fullMnemonic(other, moves) != mnemonic,
+							tr("The root mnemonic %1 is in use in schema %2.").arg(mnemonic, root->getSchema()->getName()));
 			}
+			names.insert(root.get(), root->getName());
+			names.insert(root->getPrimaryKey(), root->getPrimaryKey()->getName());
 		}
 		validateNames(model, moves, names, intents, removed, {});
 
@@ -1073,8 +1080,9 @@ QString Mdm::configureDefaultRoot(DatabaseModel *model, OperationList *operation
 		{
 			for(auto *root : removed_roots)
 			{
-				operations->registerObject(root, Operation::ObjRemoved);
-				model->removeTable(root);
+				const auto index = model->getObjectIndex(root);
+				model->removeTable(root, index);
+				operations->registerObject(root, Operation::ObjRemoved, index);
 			}
 			applyPlannedNames(model, operations, names, intents, retargeted, removed, {});
 			for(auto &root : new_roots)
@@ -1094,6 +1102,8 @@ QString Mdm::configureDefaultRoot(DatabaseModel *model, OperationList *operation
 			}
 			throw;
 		}
+		if(const auto *selected = retained.value(lastRootMnemonic(model)))
+			setLastRootMnemonic(model, selected->mnemonic);
 		return {};
 	}
 	catch(const std::runtime_error &failure)
@@ -1197,6 +1207,23 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	mnemonic.setMaxLength(3);
 	layout.addRow(tr("Module name"), &name);
 	layout.addRow(tr("Mnemonic"), &mnemonic);
+	QComboBox root_choice;
+	root_choice.setObjectName(QStringLiteral("mdm_identity_root"));
+	const auto roots = defaultRoots(model);
+	const bool can_change_root = !isNamespace(table) && !roots.empty() &&
+			(module->path.isEmpty() || defaultRoot(model, table->getSchema(), module->path));
+	if(can_change_root)
+	{
+		if(module->path.isEmpty())
+			root_choice.addItem(tr("No root module"), QString());
+		for(auto *root : roots)
+		{
+			const auto mnemonic = describe(root)->mnemonic;
+			root_choice.addItem(QStringLiteral("%1 (%2)").arg(root->getName().chopped(2), mnemonic), mnemonic);
+		}
+		root_choice.setCurrentIndex(root_choice.findData(module->path));
+		layout.addRow(tr("Root module"), &root_choice);
+	}
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
 	error.setWordWrap(true);
@@ -1211,9 +1238,10 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 		const auto new_name = name.text().trimmed();
 		const auto input_mnemonic = mnemonic.text().trimmed();
 		const auto new_mnemonic = input_mnemonic == module->mnemonic ? input_mnemonic : input_mnemonic.toLower();
+		const auto path = can_change_root ? root_choice.currentData().toString() : module->path;
 		try
 		{
-			if(new_name == original_name && new_mnemonic == module->mnemonic)
+			if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path)
 			{
 				form.accept();
 				return;
@@ -1229,9 +1257,16 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 			Renames names;
 			LinkIntents intents;
 			QHash<Constraint *, Table *> retargeted;
-			if(new_mnemonic != module->mnemonic)
+			std::unique_ptr<Table> new_root;
+			if(path != module->path)
 			{
-				planModulePath(model, table, module->path, moves, new_mnemonic, new_local);
+				auto *root = defaultRoot(model, nullptr, path);
+				require(!path.isEmpty() && root, tr("The selected root module is unavailable."));
+				new_root = makeRootMirror(model, table->getSchema(), root);
+			}
+			if(new_mnemonic != module->mnemonic || path != module->path)
+			{
+				planModulePath(model, table, path, moves, new_mnemonic, new_local);
 				planNames(model, moves, nullptr, names, intents, retargeted);
 			}
 			else
@@ -1246,6 +1281,11 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 			operations->startOperationChain();
 			try
 			{
+				if(new_root)
+				{
+					model->addTable(new_root.get());
+					operations->registerObject(new_root.release(), Operation::ObjCreated);
+				}
 				applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
 				operations->finishOperationChain();
 			}

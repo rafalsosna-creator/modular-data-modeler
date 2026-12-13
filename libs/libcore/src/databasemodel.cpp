@@ -62,6 +62,8 @@ QJsonArray diagramRouteToJson(const std::vector<QPointF> &points)
 QByteArray saveDiagramLayout(DatabaseModel *model, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
 {
 	QJsonArray entries;
+	if(const auto root = Mdm::lastRootMnemonic(model); !root.isEmpty())
+		entries.append(QJsonObject{{"last-root", root}});
 	for(auto type : diagram_layout_types)
 	{
 		for(auto *object : *model->getObjectList(type))
@@ -137,6 +139,7 @@ std::vector<QPointF> readDiagramRoute(const QJsonArray &points)
 
 void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
 {
+	Mdm::setLastRootMnemonic(model, {});
 	QHash<const Constraint *, BaseRelationship *> foreign_key_links;
 	for(auto *object : *model->getObjectList(ObjectType::BaseRelationship))
 	{
@@ -147,6 +150,8 @@ void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
 	for(const auto &value : entries)
 	{
 		const auto entry = value.toObject();
+		if(const auto root = entry.value("last-root").toString(); !root.isEmpty() && Mdm::defaultRoot(model, nullptr, root))
+			Mdm::setLastRootMnemonic(model, root);
 		const auto type = static_cast<ObjectType>(entry.value("type").toInt(-1));
 		if(std::find(diagram_layout_types.begin(), diagram_layout_types.end(), type) == diagram_layout_types.end())
 			continue;

@@ -405,6 +405,21 @@ std::unique_ptr<Table> Mdm::makeDefaultRoot(DatabaseModel *model, BaseObject *sc
 	return root;
 }
 
+std::unique_ptr<Table> Mdm::makeRootMirror(DatabaseModel *model, BaseObject *schema, Table *root)
+{
+	const auto mnemonic = describe(root)->mnemonic;
+	if(defaultRoot(model, schema, mnemonic))
+		return {};
+	bool ambiguous = false;
+	const auto *existing = findModule(model, schema, mnemonic, &ambiguous);
+	if(existing || ambiguous)
+		throw std::runtime_error(tr("The root mnemonic %1 is in use in this schema.").arg(mnemonic).toUtf8().constData());
+	const auto name = root->getName().chopped(2);
+	if(relationNameExists(model, schema, root->getName()) || relationNameExists(model, schema, mnemonic + '_'))
+		throw std::runtime_error(tr("The root table or key name is already in use in this schema.").toUtf8().constData());
+	return makeDefaultRoot(model, schema, name, mnemonic);
+}
+
 void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind, const QString &mnemonic,
 							const ColumnOptions &options, Table *translation_owner, const QStringList &translated_columns)
 {
