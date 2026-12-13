@@ -290,19 +290,19 @@ class __libgui ModelWidget: public QWidget {
 		QPoint mdm_drag_origin;
 		bool mdm_drag_moved = false;
 		QPointer<BaseGraphicObject> diagram_drag_object;
+		enum class DiagramTableField { None, ModuleName, FoldedCatalogName };
 		struct DiagramField
 		{
 			QPointer<BaseObjectView> view;
 			Mdm::ColumnField field;
-			bool module_name = false;
+			DiagramTableField table_field = DiagramTableField::None;
 		};
 		DiagramField diagram_field_press {};
+		QPointF diagram_field_press_position;
 		QPoint diagram_field_press_screen;
 		bool diagram_field_dragged = false;
 		Constraint *diagram_constraint_press = nullptr;
 		QPoint diagram_constraint_press_screen;
-		QPointer<BaseRelationship> diagram_pending_optionality;
-		QTimer diagram_optionality_timer;
 		QPointer<BaseTableView> diagram_drag_table;
 		QPointF diagram_press_position;
 		QPoint diagram_press_screen;

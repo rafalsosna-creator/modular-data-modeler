@@ -36,7 +36,7 @@ Confirmation creates both the new module and the relationship as one undoable ed
 
 Choose the relationship kind and release the drag over an existing module to connect the two modules. To change either end of an existing MDM relationship, hold **Alt** and drag the end to another module. For an FK, confirm its optionality and role. The editor derives Module membership from the updated path without creating an FK.
 
-Hold **Ctrl** and click the optional circle to make the FK mandatory. Use **Ctrl** and click the same spot next to the FK glyph to make it optional again.
+Click the optional circle to make the FK mandatory. Click the same spot next to the FK glyph to make it optional again.
 
 Adding or reconnecting a structural relationship moves the child into the new parent's path. Recompute the table names and key identifiers of its descendants and update the MDM foreign keys that depend on the moved modules. Record the change as one undoable edit. After a move, use the [standard relationship classification](../../../standard-app/platform/docs/data-model/MODULAR_DATA_MODELING.md#relationships-and-hierarchy) to review relationships whose paths changed. Move an existing membership by reconnecting its edge.
 
@@ -94,7 +94,7 @@ The editor derives column references from unique keys, the PostgreSQL expression
 
 ### Manual layout
 
-A dictionary or enum with only standard columns and a Descriptive link to its direct parent can be folded into that parent. Click the dictionary or enum symbol on the right of the catalog header. The parent displays the local module name and adds `.label` when the Descriptive link has a label. The FK nullability marker stays on the left. The catalog symbol and **L** sit at the right. Click the catalog symbol to open the catalog to the right of its parent. The editor routes the Descriptive line again with standard automatic routing. The folded state is saved as diagram layout. Standalone catalog boxes hide their standard fields when all are present. If some are omitted, the boxes show the standard fields that are present. Audit fields stay hidden.
+A dictionary or enum with only standard columns and a Descriptive link to its direct parent can be folded into that parent. Click the dictionary or enum symbol on the right of the catalog header. The parent displays the local module name and adds `.label` when the Descriptive link has a label. Click that name to edit the catalog table. Click the marker on the left to toggle FK optionality. The catalog symbol and **L** sit at the right. Click the catalog symbol to unfold the catalog to the right of its parent. The editor routes the Descriptive line again with standard automatic routing. The folded state is saved as diagram layout. Standalone catalog boxes hide their standard fields when all are present. If some are omitted, the boxes show the standard fields that are present. Audit fields stay hidden.
 
 Use **Delete** from a folded catalog row's context menu, as with a column. **Ctrl**+click selects several rows for deletion. Deleting the last folded Descriptive link removes the catalog and its language extension in the same undoable edit, provided any other dependencies have been removed. The edit removes their keys, indexes, owned sequences, grants and derived relationship lines. Deleting a Descriptive line from an expanded catalog keeps the table. When a structural change gives a folded catalog or language extension a new path, the editor updates its physical names according to the same naming rules.
 

@@ -455,7 +455,7 @@ void TableObjectView::configureObject()
 		inline_catalog_icon = QRectF(lables[0]->pos().x() + lables[0]->boundingRect().width() + 2 * HorizSpacing,
 									 0, descriptor->boundingRect().width(), descriptor->boundingRect().height());
 		inline_translation_icon = inline_catalog_icon.translated(inline_catalog_icon.width() + 2 * HorizSpacing, 0);
-		tooltip = tr("%1\nCtrl-click to show the catalog as a separate module.").arg(inline_catalog_label);
+		tooltip = tr("%1\nClick the name to edit the catalog. Click its symbol to unfold it.").arg(inline_catalog_label);
 	}
 	else
 		inline_catalog_icon = inline_translation_icon = {};

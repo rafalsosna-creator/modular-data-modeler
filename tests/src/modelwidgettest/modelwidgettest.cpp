@@ -6993,10 +6993,11 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	const auto optionality_hit = viewport->mapFromScene(*relationship_view->getMdmOptionalityPoint());
 	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	const auto unmodified_layout = relationship->getDiagramLayout();
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
-	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, optionality_hit);
-	QTRY_VERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	widget.getScene()->clearSelection();
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
+	QVERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	QVERIFY(!Mdm::describeLink(relationship)->mandatory);
 	QVERIFY(relationship->getDiagramLayout().anchors == unmodified_layout.anchors);
 	QVERIFY(relationship->getDiagramLayout().route == unmodified_layout.route);
@@ -7005,8 +7006,17 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	widget.getOperationList()->redoOperation();
 	QVERIFY(!fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	QCOMPARE(viewport->mapFromScene(*relationship_view->getMdmOptionalityPoint()), optionality_hit);
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, optionality_hit);
-	QTRY_VERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+
+	const auto marker_drag_end = optionality_hit + QPoint(40, 0);
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, optionality_hit);
+	QTest::mouseMove(viewport->viewport(), marker_drag_end);
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, marker_drag_end);
+	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
+	QVERIFY(relationship->getDiagramLayout().route != unmodified_layout.route);
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(relationship->getDiagramLayout().route, unmodified_layout.route);
 
 	QLineF longest_segment;
 	for(auto *item : relationship_view->childItems())
@@ -7096,7 +7106,6 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, reset_at_marker);
 	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, reset_at_marker);
 	QVERIFY(relationship->getDiagramLayout().isEmpty());
-	QTest::qWait(QApplication::doubleClickInterval() + 30);
 	QVERIFY(fk->getColumn(0, Constraint::SourceCols)->isNotNull());
 	widget.getOperationList()->undoOperation();
 	QVERIFY(relationship->getDiagramLayout().route == translated_route);
@@ -8220,6 +8229,29 @@ try
 	QVERIFY(click_fold(enum_view));
 	QVERIFY(!enum_view->isVisible());
 	QVERIFY(find_row(owner_view, "format"));
+	for(const auto &[catalog, label] : {std::pair{dictionary, QStringLiteral("status.current")}, {enumeration, QStringLiteral("format")}})
+	{
+		auto *catalog_row = find_row(owner_view, label);
+		QVERIFY(catalog_row);
+		auto *name_item = catalog_row->getChildObject(TableObjectView::NameLabel);
+		const auto hit = viewport->mapFromScene(catalog_row->mapToScene(name_item->boundingRect().center() + name_item->pos()));
+		QVERIFY(viewport->viewport()->rect().contains(hit));
+		bool opened_table = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			const auto close = qScopeGuard([&]() { form->reject(); });
+			QVERIFY(form->findChild<QWidget *>("mdm_standard_columns_tab"));
+			auto *name = form->findChild<QLineEdit *>("name_edt");
+			QVERIFY(name);
+			QCOMPARE(name->text(), catalog->getName());
+			opened_table = true;
+		});
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, hit);
+		QVERIFY(opened_table);
+		QVERIFY(catalog->getDiagramLayout().catalog_folded);
+	}
 
 	const auto folded_translation = [&]() {
 		return click_control(owner_view, [&](const QPointF &point) {
