@@ -1520,10 +1520,7 @@ bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsScene
 
 Qt::KeyboardModifier ModelWidget::diagramFieldModifier(const DiagramField &field) const
 {
-	const auto *relationship = qobject_cast<RelationshipView *>(field.view.data());
-	return field.table_field == DiagramTableField::ModuleName ||
-			(relationship && field.field == Mdm::ColumnField::Name && !relationship->hasFoldedDiagramEnd()) ?
-			Qt::ControlModifier : Qt::NoModifier;
+	return field.table_field == DiagramTableField::ModuleName ? Qt::ControlModifier : Qt::NoModifier;
 }
 
 bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)

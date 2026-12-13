@@ -8867,7 +8867,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 					form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 				});
 				const auto label_hit = view->mapFromScene(label->mapToScene(label->boundingRect().center()));
-				QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::ControlModifier, label_hit);
+				QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, label_hit);
 				QVERIFY(label_opened);
 				QCOMPARE(Mdm::describeLink(relationship)->role, QStringLiteral("billingItem"));
 				const auto renamed_fk = QString(constraint_name).replace("relatedItem", "billingItem");
