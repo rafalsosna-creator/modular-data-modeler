@@ -1045,20 +1045,6 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 			return true;
 		if(diagram_click && !db_model->isProtected())
 		{
-			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::LeftButton &&
-					m_event->modifiers() == Qt::ControlModifier && !scene->isRelationshipLineVisible())
-				for(auto *item : scene->items(m_event->scenePos()))
-					if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()))
-					{
-						if(Mdm::describe(dynamic_cast<Table *>(table->getUnderlyingObject())))
-							if(auto *row = table->columnRowAt(m_event->scenePos()))
-								if(auto *column = dynamic_cast<Column *>(row->getUnderlyingObject()))
-								{
-									table->setChildSelected(column, !row->hasFakeSelection());
-									return true;
-								}
-						break;
-					}
 			if(handleDiagramConstraintClick(event->type(), m_event))
 				return true;
 			if(handleDiagramFieldClick(event->type(), m_event))
@@ -1430,10 +1416,31 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 	const bool right_click = type == QEvent::GraphicsSceneMousePress && event->button() == Qt::RightButton;
 	const bool double_click = type == QEvent::GraphicsSceneMouseDoubleClick && event->button() == Qt::LeftButton &&
 			event->modifiers() == Qt::NoModifier;
-	if(!right_click && !double_click)
+	const bool select_row = type == QEvent::GraphicsSceneMousePress && event->button() == Qt::LeftButton &&
+			event->modifiers() == Qt::ControlModifier && !db_model->isProtected();
+	if(!right_click && !double_click && !select_row)
 		return false;
 
-	if(right_click && std::any_of(scenes.cbegin(), scenes.cend(), [](const ObjectsScene *diagram) {
+	const auto position = event->scenePos();
+	TableView *table = nullptr;
+	for(auto *item : scene->items(position))
+		if(auto *view = dynamic_cast<TableView *>(item->topLevelItem()); view && view->sceneBoundingRect().contains(position))
+		{
+			table = view;
+			break;
+		}
+	auto *row = table && !double_click ? table->selectableRowAt(position) : nullptr;
+	if(row && !row->selectableObject())
+		row = nullptr;
+	if(select_row)
+	{
+		if(!row)
+			return false;
+		table->setChildSelected(*row, !row->hasFakeSelection());
+		return true;
+	}
+
+	if(right_click && !row && std::any_of(scenes.cbegin(), scenes.cend(), [](const ObjectsScene *diagram) {
 		const auto items = diagram->selectedItems();
 		return std::any_of(items.cbegin(), items.cend(), [](const QGraphicsItem *item) {
 			return dynamic_cast<const BaseObjectView *>(item);
@@ -1448,28 +1455,31 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 		return true;
 	}
 
-	const auto position = event->scenePos();
-	for(auto *item : scene->items(position))
-		if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()); table && table->sceneBoundingRect().contains(position))
-		{
-			new_obj_overlay_wgt->hide();
-			if(double_click)
+	if(!table)
+		return false;
+	new_obj_overlay_wgt->hide();
+	if(double_click)
+	{
+		const auto field = diagramFieldAt(position);
+		if(!scene->mdmConstraintAt(position) && (!field.view || diagramFieldModifier(field) != Qt::NoModifier))
+			handleObjectDoubleClick(static_cast<BaseGraphicObject *>(table->getUnderlyingObject()));
+	}
+	else
+	{
+		auto *target = row ? static_cast<BaseObjectView *>(row) : table;
+		QTimer::singleShot(0, this, [this, clicked = QPointer<BaseObjectView>(target)]() {
+			if(!clicked || clicked->scene() != scene)
+				return;
+			auto *child = qobject_cast<TableObjectView *>(clicked.data());
+			if(auto *object = child ? child->selectableObject() : clicked->getUnderlyingObject())
 			{
-				const auto field = diagramFieldAt(position);
-				if(!scene->mdmConstraintAt(position) && (!field.view || diagramFieldModifier(field) != Qt::NoModifier))
-					handleObjectDoubleClick(static_cast<BaseGraphicObject *>(table->getUnderlyingObject()));
+				configurePopupMenu(object);
+				showObjectMenu();
+				configureObjectSelection();
 			}
-			else
-				QTimer::singleShot(0, this, [this, clicked = QPointer<TableView>(table)]() {
-					if(!clicked || clicked->scene() != scene)
-						return;
-					configurePopupMenu(clicked->getUnderlyingObject());
-					showObjectMenu();
-					configureObjectSelection();
-				});
-			return true;
-		}
-	return false;
+		});
+	}
+	return true;
 }
 
 bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)

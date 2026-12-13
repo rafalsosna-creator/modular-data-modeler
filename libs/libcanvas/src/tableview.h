@@ -69,6 +69,7 @@ class __libcanvas TableView: public BaseTableView {
 		MdmModuleFooter *mdm_footer;
 		RoundedRectItem *constraint_panel;
 		QGraphicsLineItem *constraint_separator;
+		QList<TableObjectView *> constraint_rows;
 		MdmConstraintMarkers *constraint_markers;
 		std::vector<Mdm::DiagramConstraint> diagram_constraints;
 		QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
@@ -78,6 +79,7 @@ class __libcanvas TableView: public BaseTableView {
 		QPointF getConnectionPoints(TableObject *tab_obj, ConnectionPoint conn_pnt);
 		Qt::Edges resizeEdgesAt(const QPointF &scene_position, double tolerance);
 		TableObjectView *columnRowAt(const QPointF &scene_position) const;
+		TableObjectView *selectableRowAt(const QPointF &scene_position) const;
 		bool catalogIconAt(const QPointF &scene_position) const;
 		CatalogControl catalogControlAt(const QPointF &scene_position);
 		bool translationControlAt(const QPointF &scene_position) const;

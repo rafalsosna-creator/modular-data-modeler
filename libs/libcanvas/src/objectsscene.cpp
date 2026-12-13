@@ -2408,7 +2408,8 @@ void ObjectsScene::update()
 
 void ObjectsScene::clearTablesChildrenSelection()
 {
-	for(auto &tab_obj_view : tabs_sel_children)
+	const auto tables = tabs_sel_children;
+	for(auto *tab_obj_view : tables)
 		tab_obj_view->clearChildrenSelection();
 
 	tabs_sel_children.clear();

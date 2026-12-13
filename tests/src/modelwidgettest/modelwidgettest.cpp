@@ -5979,6 +5979,7 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 
 	auto *booking = module("booking", "bkg_", {100, 100});
 	auto *zone = module("zone", "zon_", {630, 165});
+	auto *zone_name = column(zone, "zoneName", "text");
 	auto *amount = column(booking, "amount", "integer");
 	auto *start = column(booking, "startDati", "timestamptz");
 	auto *label = column(booking, "label", "text");
@@ -6093,6 +6094,49 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 		return find_badge(constraint, left_margin);
 	};
 	QVERIFY(constraint_row(exclude));
+	const auto check_row = constraint_row(check);
+	QVERIFY(check_row);
+	const auto field = viewport->mapFromScene(QPointF(row.left() + 4, row.center().y()));
+	const auto check_context = [&](const QPoint &at, BaseObject *expected, qsizetype selected_count) {
+		bool opened = false;
+		QTimer poll;
+		QObject::connect(&poll, &QTimer::timeout, &widget, [&]() {
+			auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+			if(!menu)
+				return;
+			const auto close = qScopeGuard([&]() { menu->close(); });
+			QCOMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{expected}));
+			QCOMPARE(scene->selectedItems().size(), selected_count);
+			QVERIFY(!view->isSelected());
+			opened = true;
+		});
+		poll.start(10);
+		QTest::mouseClick(viewport->viewport(), Qt::RightButton, Qt::NoModifier, at);
+		QTRY_VERIFY_WITH_TIMEOUT(opened, 3000);
+		QCOMPARE(scene->selectedItems().size(), selected_count);
+	};
+	check_context(field, amount, 0);
+	check_context(*check_row, check, 0);
+	QVERIFY(widget.getSelectedObjects().empty());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, field);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *check_row);
+	const std::vector<BaseObject *> selection {amount, check};
+	QCOMPARE(widget.getSelectedObjects(), selection);
+	check_context(field, amount, 2);
+	check_context(*check_row, check, 2);
+	QCOMPARE(widget.getSelectedObjects(), selection);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *first);
+	QCOMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{amount}));
+	TableObjectView *zone_row = nullptr;
+	for(auto *item : scene->items())
+		if(auto *value = dynamic_cast<TableObjectView *>(item); value && value->getUnderlyingObject() == zone_name)
+			zone_row = value;
+	QVERIFY(zone_row);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier,
+					  viewport->mapFromScene(zone_row->sceneBoundingRect().center()));
+	QCOMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{amount, zone_name}));
+	scene->clearSelection();
+	QVERIFY(widget.getSelectedObjects().empty());
 
 	bool edited = false;
 	QTimer::singleShot(0, &widget, [&]() {

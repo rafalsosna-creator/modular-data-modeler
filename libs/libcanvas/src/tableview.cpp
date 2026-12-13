@@ -55,6 +55,36 @@ public:
 	}
 };
 
+namespace
+{
+// The markers paint the constraint text and badges. The row participates in ordinary table-child selection.
+class ConstraintRowView final : public TableObjectView
+{
+public:
+	ConstraintRowView(Constraint *constraint, QGraphicsItem *parent, const QRectF &rect) : TableObjectView(constraint)
+	{
+		bounding_rect.setSize(rect.size());
+		setPos(rect.topLeft());
+		setAcceptedMouseButtons(Qt::NoButton);
+		setParentItem(parent);
+	}
+
+	void configureObjectSelection() override {}
+
+	void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
+	{
+		if(hasFakeSelection())
+		{
+			painter->save();
+			painter->setBrush(getFillStyle(Attributes::ObjSelection));
+			painter->setPen(getBorderStyle(Attributes::ObjSelection));
+			painter->drawRoundedRect(boundingRect().adjusted(1, 1, -1, -1), 4, 4);
+			painter->restore();
+		}
+	}
+};
+}
+
 TableView::TableView(PhysicalTable *table) : BaseTableView(table)
 {
 	mdm_footer = new MdmModuleFooter(this);
@@ -149,6 +179,21 @@ TableObjectView *TableView::columnRowAt(const QPointF &scene_position) const
 		if(row->isVisible() && y >= row->boundingRect().top() && y <= row->boundingRect().bottom())
 			return row;
 	}
+	return nullptr;
+}
+
+TableObjectView *TableView::selectableRowAt(const QPointF &scene_position) const
+{
+	if(auto *constraint = constraint_markers->constraintAt(scene_position))
+		for(auto *row : constraint_rows)
+			if(row->getUnderlyingObject() == constraint)
+				return row;
+	if(auto *column = columnRowAt(scene_position))
+		return column;
+	for(auto *item : ext_attribs->childItems())
+		if(auto *row = dynamic_cast<TableObjectView *>(item); row && row->isVisible() &&
+				dynamic_cast<Constraint *>(row->getUnderlyingObject()) && row->contains(row->mapFromScene(scene_position)))
+			return row;
 	return nullptr;
 }
 
@@ -252,6 +297,8 @@ void TableView::configureObject()
 	// Clear the selected children objects vector since we'll (re)configure the whole table
 	sel_child_obj_view = nullptr;
 	clearChildrenSelection();
+	qDeleteAll(constraint_rows);
+	constraint_rows.clear();
 	conn_points.clear();
 
 	//Configures the table title
@@ -546,9 +593,11 @@ void TableView::configureObject()
 			{
 				const auto &entry = diagram_constraints[index];
 				const double y = panel_y + index * line_height;
+				const QRectF row(1, y, width - 2, line_height);
+				constraint_rows.append(new ConstraintRowView(entry.constraint, constraint_panel, row.translated(0, -panel_y)));
 				markers.push_back({entry.constraint, static_cast<int>(index + 1),
 								   QRectF(2 * badge_gap, y + (line_height - badge_size) / 2, badge_size, badge_size),
-								   QRectF(1, y, width - 2, line_height), {}, entry.name, entry.kind, Mdm::constraintPresetLabel(entry.preset)});
+								   row, {}, entry.name, entry.kind, Mdm::constraintPresetLabel(entry.preset)});
 			}
 		}
 	}

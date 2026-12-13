@@ -859,15 +859,20 @@ void BaseTableView::setChildSelected(TableObject *tab_obj, bool selected)
 
 		if(tab_obj_view && tab_obj_view->getUnderlyingObject() == tab_obj)
 		{
-			if(sel_child_objs.contains(tab_obj_view) == selected)
-				return;
-			tab_obj_view->setFakeSelection(selected);
-			if(selected)
-				sel_child_objs.append(tab_obj_view);
-			else
-				sel_child_objs.removeAll(tab_obj_view);
-			emit s_childrenSelectionChanged();
+			setChildSelected(*tab_obj_view, selected);
 			break;
 		}
 	}
+}
+
+void BaseTableView::setChildSelected(TableObjectView &row, bool selected)
+{
+	if(sel_child_objs.contains(&row) == selected)
+		return;
+	row.setFakeSelection(selected);
+	if(selected)
+		sel_child_objs.append(&row);
+	else
+		sel_child_objs.removeAll(&row);
+	emit s_childrenSelectionChanged();
 }

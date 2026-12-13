@@ -244,6 +244,7 @@ class __libcanvas BaseTableView: public BaseObjectView {
 
 		//! \brief Selects the child item view in the table view that is related to tab_obj
 		void setChildSelected(TableObject *tab_obj, bool selected = true);
+		void setChildSelected(TableObjectView &row, bool selected);
 
 	private slots:
 		/*! \brief This slot reconfigures the table when the attributes toggler emits the signal s_collapseModeChanged
