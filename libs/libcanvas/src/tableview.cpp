@@ -122,7 +122,7 @@ TableView::CatalogControl TableView::catalogControlAt(const QPointF &scene_posit
 		const auto *descriptor = row->getChildObject(TableObjectView::ObjDescriptor);
 		const bool marker_hit = descriptor->boundingRect().translated(descriptor->pos()).contains(row->mapFromScene(scene_position));
 		const bool translation_hit = row->inlineTranslationControlAt(scene_position);
-		if(!marker_hit && !translation_hit && !row->inlineCatalogContentAt(scene_position))
+		if(!marker_hit && !translation_hit && !row->inlineCatalogIconAt(scene_position))
 			continue;
 		const auto column = row->getUnderlyingObject()->getName();
 		for(const auto &catalog : inline_catalogs)
@@ -135,6 +135,29 @@ TableView::CatalogControl TableView::catalogControlAt(const QPointF &scene_posit
 bool TableView::translationControlAt(const QPointF &scene_position) const
 {
 	return mdm_footer->isVisible() && mdm_footer->translation.contains(mdm_footer->mapFromScene(scene_position));
+}
+
+TableObjectView *TableView::columnRowAt(const QPointF &scene_position) const
+{
+	if(!sceneBoundingRect().contains(scene_position))
+		return nullptr;
+	for(auto *item : columns->childItems())
+	{
+		auto *row = static_cast<TableObjectView *>(item);
+		const auto y = row->mapFromScene(scene_position).y();
+		if(row->isVisible() && y >= row->boundingRect().top() && y <= row->boundingRect().bottom())
+			return row;
+	}
+	return nullptr;
+}
+
+bool TableView::catalogIconAt(const QPointF &scene_position) const
+{
+	if(catalog_foldable && title->catalogFoldControlAt(scene_position))
+		return true;
+	const auto *row = columnRowAt(scene_position);
+	return row && row->isInlineCatalogRow() &&
+			(row->inlineCatalogIconAt(scene_position) || row->inlineTranslationControlAt(scene_position));
 }
 
 bool TableView::moduleNameAt(const QPointF &scene_position) const
@@ -171,17 +194,19 @@ Qt::Edges TableView::resizeEdgesAt(const QPointF &scene_position, double toleran
 	const double horizontal = std::min(tolerance, bounds.width() / 3);
 	const double vertical = std::min(tolerance, bounds.height() / 3);
 	if(!isVisible() || !isEnabled() || getUnderlyingObject()->isProtected() ||
+			translationControlAt(scene_position) || catalogIconAt(scene_position) ||
 			!bounds.adjusted(-horizontal, -vertical, horizontal, vertical).contains(scene_position))
 		return {};
 
+	const auto inside = bounds.adjusted(horizontal * 0.65, vertical * 0.65, -horizontal * 0.65, -vertical * 0.65);
 	Qt::Edges edges;
-	if(std::abs(scene_position.x() - bounds.left()) <= horizontal)
+	if(scene_position.x() <= inside.left())
 		edges |= Qt::LeftEdge;
-	else if(std::abs(scene_position.x() - bounds.right()) <= horizontal)
+	else if(scene_position.x() >= inside.right())
 		edges |= Qt::RightEdge;
-	if(std::abs(scene_position.y() - bounds.top()) <= vertical)
+	if(scene_position.y() <= inside.top())
 		edges |= Qt::TopEdge;
-	else if(std::abs(scene_position.y() - bounds.bottom()) <= vertical)
+	else if(scene_position.y() >= inside.bottom())
 		edges |= Qt::BottomEdge;
 	return edges;
 }

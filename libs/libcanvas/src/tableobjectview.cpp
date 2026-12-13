@@ -548,12 +548,9 @@ void TableObjectView::alignInlineCatalogIcons(double right)
 	calculateBoundingRect();
 }
 
-bool TableObjectView::inlineCatalogContentAt(const QPointF &scene_position) const
+bool TableObjectView::inlineCatalogIconAt(const QPointF &scene_position) const
 {
-	const auto point = mapFromScene(scene_position);
-	return !inline_catalog_icon.isEmpty() &&
-			(inline_catalog_icon.adjusted(-2, -2, 2, 2).contains(point) ||
-			 lables[0]->boundingRect().translated(lables[0]->pos()).contains(point));
+	return !inline_catalog_icon.isEmpty() && inline_catalog_icon.adjusted(-2, -2, 2, 2).contains(mapFromScene(scene_position));
 }
 
 bool TableObjectView::inlineTranslationControlAt(const QPointF &scene_position) const

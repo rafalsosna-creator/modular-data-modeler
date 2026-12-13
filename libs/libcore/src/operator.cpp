@@ -290,6 +290,8 @@ QString Operator::getSourceCode(SchemaParser::CodeType def_type)
 
 QString Operator::getSourceCode(SchemaParser::CodeType def_type, bool reduced_form)
 {
+	if(def_type == SchemaParser::SqlCode && isSystemObject())
+		return {};
 	QString code_def=getCachedCode(def_type, reduced_form);
 	if(!code_def.isEmpty()) return code_def;
 

@@ -195,6 +195,18 @@ void ConstraintWidget::setAttributes(DatabaseModel *model, OperationList *op_lis
 	excl_elems_tab->setElements<ExcludeElement>(excl_elems);
 }
 
+void ConstraintWidget::setDraft(ConstraintType type, const QString &name, const QString &expression,
+								const std::vector<ExcludeElement> &elements)
+{
+	name_edt->setText(name);
+	name_edt->setReadOnly(true);
+	constr_type_cmb->setCurrentIndex(constr_type_cmb->findText(~type));
+	constr_type_cmb->setEnabled(false);
+	expression_txt->setPlainText(expression);
+	excl_elems_tab->setElements<ExcludeElement>(elements);
+	constr_attribs_tbw->setCurrentWidget(type == ConstraintType::Check ? expression_pg : excl_elems_pg);
+}
+
 void ConstraintWidget::deleteConstraint()
 {
 	auto *constraint = dynamic_cast<Constraint *>(object);

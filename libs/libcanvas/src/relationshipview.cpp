@@ -596,6 +596,12 @@ QVariant RelationshipView::itemChange(GraphicsItemChange change, const QVariant 
 
 void RelationshipView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
+	if(event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
+			Mdm::describeLink(getUnderlyingObject()))
+	{
+		event->accept();
+		return;
+	}
 	//Marks the flag ItemIsMovable in order to permit the relationship to be selected
 	this->setFlag(QGraphicsItem::ItemIsMovable);
 	BaseObjectView::mousePressEvent(event);
@@ -807,6 +813,12 @@ QPainterPath RelationshipView::shape() const
 
 void RelationshipView::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
+	if(event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
+			!isSelected() && Mdm::describeLink(getUnderlyingObject()))
+	{
+		event->accept();
+		return;
+	}
 	BaseRelationship *base_rel=this->getUnderlyingObject();
 
 	if(event->button() == Qt::LeftButton)

@@ -1405,6 +1405,8 @@ QString BaseObject::getCachedCode(unsigned def_type, bool reduced_form)
 
 QString BaseObject::getDropCode(bool cascade)
 {
+	if(obj_type == ObjectType::Operator && isSystemObject())
+		return {};
 	try
 	{
 		if(acceptsDropCommand())

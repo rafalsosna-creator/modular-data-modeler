@@ -106,6 +106,7 @@ set(SOURCES
     src/widgets/modelwidget.cpp src/widgets/modelwidget.h
     src/widgets/mdmmoduleform.cpp src/widgets/mdmmoduleform.h
     src/widgets/mdmcolumnform.cpp src/widgets/mdmcolumnform.h
+    src/widgets/mdmconstraintform.cpp src/widgets/mdmconstraintform.h
     src/widgets/mdmrelationshipform.cpp src/widgets/mdmrelationshipform.h
     src/widgets/mdmstandardcolumns.cpp src/widgets/mdmstandardcolumns.h
     src/widgets/newobjectoverlaywidget.cpp src/widgets/newobjectoverlaywidget.h

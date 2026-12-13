@@ -326,11 +326,13 @@ class __libgui ModelWidget: public QWidget {
 		std::pair<DiagramLink, unsigned> diagramLinkEndAt(const QPointF &position, double tolerance, bool allow_table_interior);
 		RelationshipView *diagramOptionalityAt(const QPointF &position);
 		DiagramField diagramFieldAt(const QPointF &position);
+		Qt::KeyboardModifier diagramFieldModifier(const DiagramField &field) const;
 		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		bool handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		void toggleDiagramRelationshipOptionality(BaseRelationship *relationship);
 		void toggleDiagramCatalog(TableView *view);
 		void editDiagramTranslation(Table *table);
+		void createDiagramConstraint(ConstraintType type);
 		bool beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position);
 		bool resetDiagramRoute(const QPointF &position, RelationshipView *known = nullptr);
 		struct MdmTableRouteEdit

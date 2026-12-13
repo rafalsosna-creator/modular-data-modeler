@@ -23,6 +23,7 @@
 #include "modelwidget.h"
 #include "mdmmoduleform.h"
 #include "mdmcolumnform.h"
+#include "mdmconstraintform.h"
 #include "mdmrelationshipform.h"
 #include "customuistyle.h"
 #include "codepreviewwidget.h"
@@ -949,14 +950,15 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 			if(mouse->buttons() == Qt::NoButton && !panning_mode && !mdm_drag_kind &&
 					viewport->isInteractive() && !db_model->isProtected())
 			{
-				if(mouse->modifiers() == Qt::ControlModifier)
-					at_optionality = constraint || diagramFieldAt(position).view != nullptr;
-				else if(mouse->modifiers() == Qt::NoModifier)
+				const auto field = diagramFieldAt(position);
+				at_optionality = (constraint && mouse->modifiers() == Qt::NoModifier) ||
+						(field.view && mouse->modifiers() == diagramFieldModifier(field));
+				if(!at_optionality && mouse->modifiers() == Qt::NoModifier)
 					edges = diagramResizeTarget(position).second;
 			}
 			const bool at_endpoint = edges && diagramLinkEndAt(position, 12.0 / viewport->transform().m11(), false).first.object;
 			setDiagramResizeCursor(edges, at_endpoint, at_optionality);
-			if(edges || at_optionality)
+			if(edges)
 				return true;
 		}
 	}
@@ -1040,6 +1042,32 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 		if(evt_scene == scene && !mdm_drag_kind && !diagram_drag_object && !panning_mode &&
 				viewport->isInteractive() && !db_model->isProtected())
 		{
+			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::RightButton)
+				if(const auto selection = Mdm::constraintSelection(selected_objects); selection.table)
+				{
+					const auto *table = static_cast<TableView *>(selection.table->getOverlyingObject());
+					const auto link = diagramLinkAt(m_event->scenePos(), 6.0 / viewport->transform().m11());
+					if((table && table->scene() == scene && table->sceneBoundingRect().contains(m_event->scenePos())) ||
+							(link.relationship && link.relationship->isSelected()))
+					{
+						QTimer::singleShot(0, this, &ModelWidget::showObjectMenu);
+						return true;
+					}
+				}
+			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::LeftButton &&
+					m_event->modifiers() == Qt::ControlModifier && !scene->isRelationshipLineVisible())
+				for(auto *item : scene->items(m_event->scenePos()))
+					if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()))
+					{
+						if(Mdm::describe(dynamic_cast<Table *>(table->getUnderlyingObject())))
+							if(auto *row = table->columnRowAt(m_event->scenePos()))
+								if(auto *column = dynamic_cast<Column *>(row->getUnderlyingObject()))
+								{
+									table->setChildSelected(column, !row->hasFakeSelection());
+									return true;
+								}
+						break;
+					}
 			if(handleDiagramConstraintClick(event->type(), m_event))
 				return true;
 			if(handleDiagramFieldClick(event->type(), m_event))
@@ -1375,6 +1403,37 @@ void ModelWidget::editDiagramTranslation(Table *table)
 	}
 }
 
+void ModelWidget::createDiagramConstraint(ConstraintType type)
+{
+	const auto selection = Mdm::constraintSelection(selected_objects);
+	auto *table = selection.table;
+	if(!table || table->isProtected() || table->getSchema()->isProtected() || db_model->isProtected())
+		return;
+	try
+	{
+		auto draft = Mdm::configureConstraint(this, db_model, selection, type);
+		if(!draft)
+			return;
+		if(draft->advanced)
+		{
+			auto widget = std::make_unique<ConstraintWidget>();
+			widget->setAttributes(db_model, op_list, table, nullptr);
+			widget->setDraft(type, draft->name, draft->expression, draft->elements);
+			if(openEditingForm(widget.release()) != QDialog::Accepted)
+				return;
+		}
+		else
+			Mdm::addConstraint(db_model, op_list, table, type, *draft);
+		table->setModified(true);
+		setModified(true);
+		emit s_objectModified();
+	}
+	catch(Exception &error)
+	{
+		Messagebox::error(error, PGM_FUNC, PGM_FILE, PGM_LINE);
+	}
+}
+
 bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
 	if(type == QEvent::GraphicsSceneMouseMove)
@@ -1388,7 +1447,7 @@ bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsScene
 		auto *pressed = std::exchange(diagram_constraint_press, nullptr);
 		if(!pressed)
 			return false;
-		if(event->modifiers() == Qt::ControlModifier &&
+		if(event->modifiers() == Qt::NoModifier &&
 				(event->screenPos() - diagram_constraint_press_screen).manhattanLength() < QApplication::startDragDistance() &&
 				scene->mdmConstraintAt(event->scenePos()) == pressed)
 		{
@@ -1399,20 +1458,27 @@ bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsScene
 	}
 	if(type != QEvent::GraphicsSceneMousePress)
 		return false;
-	if(event->modifiers() == Qt::ControlModifier)
+	if(event->modifiers() != Qt::NoModifier)
+		return false;
+	diagram_constraint_press = scene->mdmConstraintAt(event->scenePos());
+	if(diagram_constraint_press)
 	{
-		diagram_constraint_press = scene->mdmConstraintAt(event->scenePos());
 		diagram_constraint_press_screen = event->screenPos();
-		return diagram_constraint_press;
+		return true;
 	}
-	if(event->modifiers() == Qt::NoModifier)
-		for(auto *item : scene->items(event->scenePos()))
-			if(auto *table = dynamic_cast<TableView *>(item); table && table->toggleConstraintSectionAt(event->scenePos()))
-			{
-				diagram_constraint_section_pressed = true;
-				return true;
-			}
+	for(auto *item : scene->items(event->scenePos()))
+		if(auto *table = dynamic_cast<TableView *>(item); table && table->toggleConstraintSectionAt(event->scenePos()))
+		{
+			diagram_constraint_section_pressed = true;
+			return true;
+		}
 	return false;
+}
+
+Qt::KeyboardModifier ModelWidget::diagramFieldModifier(const DiagramField &field) const
+{
+	const auto *relationship = qobject_cast<RelationshipView *>(field.view.data());
+	return field.module_name || (relationship && !relationship->hasFoldedDiagramEnd()) ? Qt::ControlModifier : Qt::NoModifier;
 }
 
 bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
@@ -1429,7 +1495,7 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 	{
 		const auto pressed = diagram_field_press;
 		diagram_field_press = {};
-		if(diagram_field_dragged || event->modifiers() != Qt::ControlModifier ||
+		if(diagram_field_dragged || event->modifiers() != diagramFieldModifier(pressed) ||
 				(event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance())
 			return true;
 		const auto released = diagramFieldAt(event->scenePos());
@@ -1490,9 +1556,7 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 		}
 		return true;
 	}
-	if(event->modifiers() != Qt::ControlModifier)
-		return false;
-	if(type == QEvent::GraphicsSceneMouseDoubleClick)
+	if(type == QEvent::GraphicsSceneMouseDoubleClick && event->modifiers() == Qt::ControlModifier)
 	{
 		const auto hit = diagramFieldAt(event->scenePos());
 		if(auto *view = qobject_cast<RelationshipView *>(hit.view.data()))
@@ -1510,7 +1574,10 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 	}
 	if(type != QEvent::GraphicsSceneMousePress)
 		return false;
-	diagram_field_press = diagramFieldAt(event->scenePos());
+	const auto hit = diagramFieldAt(event->scenePos());
+	if(!hit.view || event->modifiers() != diagramFieldModifier(hit))
+		return false;
+	diagram_field_press = hit;
 	diagram_field_press_screen = event->screenPos();
 	diagram_field_dragged = false;
 	return diagram_field_press.view != nullptr;
@@ -1542,11 +1609,6 @@ bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &s
 	{
 		diagram_route_tables[idx] = link.tables[idx];
 		diagram_previous_anchors[idx] = RelationshipView::anchorAt(link.tables[idx]->sceneBoundingRect(), diagram_route_ends[idx]);
-	}
-	if(link.relationship && !link.relationship->isSelected())
-	{
-		scene->clearSelection();
-		link.relationship->setSelected(true);
 	}
 	diagram_drag_object = link.object;
 	diagram_press_position = position;
@@ -7668,6 +7730,23 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 
 	//If the table object is a column creates a special menu to acess the constraints that is applied to the column
 	configureConstraintsMenu(tab_obj);
+	if(const auto selection = Mdm::constraintSelection(objects);
+			selection.table && !model_protected && !selection.table->isProtected() && !selection.table->getSchema()->isProtected())
+	{
+		const struct { ConstraintType type; QString text, id; } actions[] = {
+			{ConstraintType::Unique, tr("Unique (UK)"), "mdm_new_unique"},
+			{ConstraintType::Check, tr("Check"), "mdm_new_check"},
+			{ConstraintType::Exclude, tr("Exclude"), "mdm_new_exclude"}
+		};
+		for(const auto &item : actions)
+		{
+			auto *action = new_object_menu.addAction(item.text);
+			action->setObjectName(item.id);
+			connect(action, &QAction::triggered, this, [this, type = item.type]() { createDiagramConstraint(type); });
+		}
+		if(!popup_menu.actions().contains(action_new_object))
+			popup_menu.insertAction(popup_menu.actions().value(0), action_new_object);
+	}
 
 	//Enable the popup actions that are visible
 	QList<QAction *> actions = popup_menu.actions();

@@ -1968,6 +1968,17 @@ void ObjectsScene::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 
 		if(!rel_line->isVisible())
 		{
+			if(!moving_objs && event->modifiers() == Qt::NoModifier && mouseGrabberItem())
+			{
+				auto *table = dynamic_cast<TableView *>(mouseGrabberItem()->topLevelItem());
+				if(table && !table->isSelected() && Mdm::describe(dynamic_cast<Table *>(table->getUnderlyingObject())))
+				{
+					if(!table->flags().testFlag(QGraphicsItem::ItemIsMovable) ||
+							(event->screenPos() - event->buttonDownScreenPos(Qt::LeftButton)).manhattanLength() < qApp->startDragDistance())
+						return;
+					table->setSelected(true);
+				}
+			}
 			int sel_items_count = this->selectedItems().size();
 
 			//Case the user starts a object moviment

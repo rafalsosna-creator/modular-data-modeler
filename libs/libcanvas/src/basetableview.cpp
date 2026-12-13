@@ -25,6 +25,7 @@
 #include <QGraphicsScene>
 #include "objectsscene.h"
 #include "relationshipview.h"
+#include "mdm.h"
 
 bool BaseTableView::hide_ext_attribs {false};
 bool BaseTableView::hide_tags {false};
@@ -188,6 +189,12 @@ QVariant BaseTableView::itemChange(GraphicsItemChange change, const QVariant &va
 
 void BaseTableView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
+	if(event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
+			Mdm::describe(dynamic_cast<Table *>(getUnderlyingObject())))
+	{
+		event->accept();
+		return;
+	}
 	//Emit a signal containing the select child object if the user right-click the focused item
 	if(!this->isSelected() && event->buttons()==Qt::RightButton && sel_child_obj_view)
 	{
@@ -244,6 +251,17 @@ void BaseTableView::mousePressEvent(QGraphicsSceneMouseEvent *event)
 			BaseObjectView::mousePressEvent(event);
 		}
 	}
+}
+
+void BaseTableView::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
+{
+	if(event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier &&
+			!isSelected() && Mdm::describe(dynamic_cast<Table *>(getUnderlyingObject())))
+	{
+		event->accept();
+		return;
+	}
+	BaseObjectView::mouseReleaseEvent(event);
 }
 
 void BaseTableView::setAttributesPerPage(BaseTable::TableSection section_id, unsigned value)
@@ -824,7 +842,7 @@ void BaseTableView::selectRelationships()
 		dynamic_cast<BaseObjectView *>(rel->getOverlyingObject())->setSelected(true);
 }
 
-void BaseTableView::setChildSelected(TableObject *tab_obj)
+void BaseTableView::setChildSelected(TableObject *tab_obj, bool selected)
 {
 	if(!tab_obj)
 		return;
@@ -841,8 +859,13 @@ void BaseTableView::setChildSelected(TableObject *tab_obj)
 
 		if(tab_obj_view && tab_obj_view->getUnderlyingObject() == tab_obj)
 		{
-			tab_obj_view->setFakeSelection(true);
-			sel_child_objs.append(tab_obj_view);
+			if(sel_child_objs.contains(tab_obj_view) == selected)
+				return;
+			tab_obj_view->setFakeSelection(selected);
+			if(selected)
+				sel_child_objs.append(tab_obj_view);
+			else
+				sel_child_objs.removeAll(tab_obj_view);
 			emit s_childrenSelectionChanged();
 			break;
 		}

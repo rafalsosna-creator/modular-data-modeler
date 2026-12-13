@@ -79,6 +79,8 @@ class __libcanvas TableView: public BaseTableView {
 		TableView(PhysicalTable *table);
 		QPointF getConnectionPoints(TableObject *tab_obj, ConnectionPoint conn_pnt);
 		Qt::Edges resizeEdgesAt(const QPointF &scene_position, double tolerance);
+		TableObjectView *columnRowAt(const QPointF &scene_position) const;
+		bool catalogIconAt(const QPointF &scene_position) const;
 		CatalogControl catalogControlAt(const QPointF &scene_position);
 		bool translationControlAt(const QPointF &scene_position) const;
 		bool moduleNameAt(const QPointF &scene_position) const;

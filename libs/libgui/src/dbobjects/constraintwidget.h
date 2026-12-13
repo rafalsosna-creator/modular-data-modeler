@@ -52,6 +52,8 @@ class __libgui ConstraintWidget: public BaseObjectWidget, public Ui::ConstraintW
 		ConstraintWidget(QWidget * parent = nullptr);
 
 		void setAttributes(DatabaseModel *model, OperationList *op_list, BaseObject *parent_obj, Constraint *constr);
+		void setDraft(ConstraintType type, const QString &name, const QString &expression,
+					  const std::vector<ExcludeElement> &elements);
 		
 	private slots:
 		//! \brief Shows only the fields related to the selected constraint type

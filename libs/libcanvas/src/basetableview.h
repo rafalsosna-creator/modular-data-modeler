@@ -159,6 +159,7 @@ class __libcanvas BaseTableView: public BaseObjectView {
 		void hoverLeaveEvent(QGraphicsSceneHoverEvent *) override;
 		void hoverMoveEvent(QGraphicsSceneHoverEvent *event) override;
 		void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
+		void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 
 	public:
 		enum ConnectionPoint: unsigned {
@@ -242,7 +243,7 @@ class __libcanvas BaseTableView: public BaseObjectView {
 		void selectRelationships();
 
 		//! \brief Selects the child item view in the table view that is related to tab_obj
-		void setChildSelected(TableObject *tab_obj);
+		void setChildSelected(TableObject *tab_obj, bool selected = true);
 
 	private slots:
 		/*! \brief This slot reconfigures the table when the attributes toggler emits the signal s_collapseModeChanged

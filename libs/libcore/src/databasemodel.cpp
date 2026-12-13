@@ -25,6 +25,7 @@
 #include "coreutilsns.h"
 #include "defaultlanguages.h"
 #include "mdm.h"
+#include "mdmsystemoperators.h"
 #include <QtDebug>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -4101,6 +4102,12 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 							//Saves the current position of the parser before create any object
 							xmlparser.savePosition();
 							object = createObject(obj_type);
+							if(object && object->isSQLDisabled() && (obj_type == ObjectType::Operator || obj_type == ObjectType::Function))
+								if(auto *existing = getObject(object->getSignature(), obj_type); existing && existing->isSystemObject())
+								{
+									delete object;
+									object = nullptr;
+								}
 
 							if(object)
 							{
@@ -4182,6 +4189,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 		// Older layout comments can still identify a line by its saved relationship name.
 		defer_mdm_fk_names = false;
 		synchronizeMdmFkNames();
+		Mdm::ensureSystemOperators(this);
 
 		BaseGraphicObject::setUpdatesEnabled(true);
 		setObjectsModified();
@@ -6174,7 +6182,13 @@ void DatabaseModel::createElement(Element &elem, TableObject *tab_obj, BaseObjec
 				else if(xml_elem==Attributes::Operator)
 				{
 					xmlparser.getElementAttributes(attribs);
-					oper=dynamic_cast<Operator *>(getObject(attribs[Attributes::Signature], ObjectType::Operator));
+					const auto signature = attribs[Attributes::Signature];
+					oper = getOperator(signature);
+					if(!oper && loading_model && signature.startsWith("pg_catalog."))
+					{
+						Mdm::ensureSystemOperators(this);
+						oper = getOperator(signature);
+					}
 
 					//Raises an error if the operator doesn't exists
 					if(!oper)
@@ -8391,16 +8405,21 @@ QString DatabaseModel::getSourceCode(SchemaParser::CodeType def_type, bool expor
 		attribs_aux[Attributes::Schema]="";
 		attribs_aux[Attributes::Tablespace]="";
 		attribs_aux[Attributes::Role]="";
-		attribs_aux[Attributes::Objects]="";
+		attribs_aux[Attributes::Objects] = is_sql_def ? QString() : Mdm::referencedSystemOperatorXml(this);
 		attribs_aux[getSchemaName()] = "";
 
 		if(is_sql_def)
 		{
-			attribs_aux[Attributes::Function] = (!functions.empty() ? Attributes::True : "");
+			attribs_aux[Attributes::Function] = std::any_of(functions.begin(), functions.end(), [](BaseObject *function) {
+				return !function->isSystemObject();
+			}) ? Attributes::True : "";
 			attribs_aux[Attributes::ShellTypes] = configureShellTypes(false);
 		}
 
 		setDatabaseModelAttributes(attribs_aux, def_type);
+		auto *gist = getExtension("btree_gist");
+		if(gist && is_sql_def && (!gist->isSQLDisabled() || gen_dis_objs_code))
+			attribs_aux[Attributes::Objects] += gist->getSourceCode(def_type);
 
 		for(auto &obj_itr : objects_map)
 		{
@@ -8409,6 +8428,8 @@ QString DatabaseModel::getSourceCode(SchemaParser::CodeType def_type, bool expor
 
 			object = obj_itr.second;
 			obj_type = object->getObjectType();
+			if(gist && object == gist)
+				continue;
 
 			/* Ignoring disabled SQL code if the flag to include this kind
 			 * of code is off. This will diminish the size of the resulting
@@ -8474,6 +8495,8 @@ QString DatabaseModel::getSourceCode(SchemaParser::CodeType def_type, bool expor
 				else
 					attribs_aux[attrib] += object->getSourceCode(def_type);
 			}
+			if(gist && !is_sql_def && object == gist->getSchema())
+				attribs_aux[Attributes::Objects] += gist->getSourceCode(def_type);
 
 			gen_defs_count++;
 
@@ -9613,6 +9636,8 @@ void DatabaseModel::createSystemObjects(bool create_public)
 
 	setDefaultObject(postgres);
 	setDefaultObject(getObject("public", ObjectType::Schema), ObjectType::Schema);
+	if(create_public)
+		Mdm::ensureSystemOperators(this);
 }
 
 std::vector<BaseObject *> DatabaseModel::findObjects(const QStringList &filters, const QString &search_attr, bool any_incl_cols)

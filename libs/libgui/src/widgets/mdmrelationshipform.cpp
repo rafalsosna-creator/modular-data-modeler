@@ -162,6 +162,7 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 					continue;
 				if((type == ObjectType::Constraint &&
 					((name.endsWith("_c") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Check) ||
+					 (name.endsWith("_e") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Exclude) ||
 					 (name.endsWith("_u") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Unique))) ||
 						(type == ObjectType::Index && name.endsWith("_i")))
 					names.insert(object, full + name.mid(old_full.size()));

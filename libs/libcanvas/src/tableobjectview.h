@@ -106,7 +106,7 @@ class __libcanvas TableObjectView: public BaseObjectView {
 		BaseObject *selectableObject();
 		void alignInlineCatalogIcons(double right);
 		bool isInlineCatalogRow() const { return !inline_catalog_label.isEmpty(); }
-		bool inlineCatalogContentAt(const QPointF &scene_position) const;
+		bool inlineCatalogIconAt(const QPointF &scene_position) const;
 		bool inlineTranslationControlAt(const QPointF &scene_position) const;
 
 		//! \brief Sets the horizontal position of the specified child object (index)

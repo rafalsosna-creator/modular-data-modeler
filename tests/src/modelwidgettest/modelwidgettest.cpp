@@ -24,6 +24,7 @@
 #include <QPlainTextEdit>
 #include <QToolTip>
 #include "mdmconstraints.h"
+#include "mdmsystemoperators.h"
 #include <QTabWidget>
 #include <QTimer>
 #include <QPointer>
@@ -135,6 +136,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void createsMdmColumnsWithTypeParameters();
 		void createsAndPersistsDefaultRoot();
 		void showsAndEditsMdmConstraints();
+		void createsMdmConstraintsFromSelection();
 		void connectsAndRewiresExistingMdmModules();
 		void drawsMembershipEndpointDuringTableDrag();
 		void mdmRoutingMovesAcrossTableSidesWithFewestBends();
@@ -6111,7 +6113,7 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 		form->findChild<QPushButton *>("accept_btn")->click();
 		edited = form->result() == QDialog::Accepted;
 	});
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *first);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, *first);
 	QVERIFY(edited);
 	QCOMPARE(view->constraintNumbers({amount}).front().first, exclude);
 	QVERIFY(view->constraintNumbers({zone_id}).empty());
@@ -6144,7 +6146,7 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 		button->click();
 		deleted = form->result() == QDialog::Accepted;
 	});
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *exclusion_row);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, *exclusion_row);
 	QVERIFY(deleted);
 	QCOMPARE(view->diagramConstraintCount(), 1);
 	QVERIFY(!booking->getConstraint(exclude->getName()));
@@ -6174,6 +6176,199 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 catch(Exception &error)
 {
 	QFAIL(qPrintable(error.getExceptionsText()));
+}
+
+void ModelWidgetTest::createsMdmConstraintsFromSelection()
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto create_table = [&](const QString &name, const QString &key_name, const QPointF &position) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model->getSchema("public"));
+		table->setPosition(position);
+		auto *key = new Column;
+		key->setName(key_name);
+		key->setType(PgSqlType("integer"));
+		table->addColumn(key);
+		auto *pk = new Constraint;
+		pk->setName(key_name);
+		pk->setConstraintType(ConstraintType::PrimaryKey);
+		pk->addColumn(key, Constraint::SourceCols);
+		table->addConstraint(pk);
+		model->addTable(table);
+		return table;
+	};
+	auto *booking = create_table("booking", "bkg_", {60, 120});
+	auto *room = create_table("room", "rom_", {540, 145});
+	const auto add_column = [booking](const QString &name, const QString &type) {
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(PgSqlType(type));
+		booking->addColumn(column);
+		return column;
+	};
+	auto *effective = add_column("effectiveDate", "date");
+	auto *expiry = add_column("expiryDate", "date");
+	auto *room_key = add_column("rom_", "integer");
+	auto *fk = new Constraint;
+	fk->setName("bkg_rom_");
+	fk->setConstraintType(ConstraintType::ForeignKey);
+	fk->setReferencedTable(room);
+	fk->addColumn(room_key, Constraint::SourceCols);
+	fk->addColumn(room->getColumn("rom_"), Constraint::ReferencedCols);
+	booking->addConstraint(fk);
+	model->updateTableFKRelationships(booking);
+	booking->setModified(true);
+
+	auto *eq = Mdm::systemOperator(model, "=", PgSqlType("integer"), PgSqlType("integer"));
+	auto *overlap = Mdm::systemOperator(model, "&&", PgSqlType("anyrange"), PgSqlType("anyrange"));
+	QVERIFY(eq && overlap && eq->isSystemObject() && overlap->isSystemObject());
+	QVERIFY(eq->getSourceCode(SchemaParser::SqlCode).isEmpty() && eq->getDropCode(false).isEmpty());
+	QVERIFY(Mdm::systemOperator(model, "-|-", PgSqlType("anyrange"), PgSqlType("anyrange")));
+	QVERIFY(Mdm::systemOperator(model, "=", PgSqlType("varchar"), PgSqlType("varchar")));
+	widget.resize(1060, 740);
+	widget.show();
+	auto *scene = widget.getScene();
+	auto *viewport = widget.getViewport();
+	scene->setSceneRect(QRectF(-140, -120, 1100, 750));
+	viewport->centerOn(320, 220);
+	QCoreApplication::processEvents();
+	auto *table_view = static_cast<TableView *>(booking->getOverlyingObject());
+	auto *relationship = static_cast<RelationshipView *>(model->getRelationship(booking, room, fk)->getOverlyingObject());
+	const auto table_title = viewport->mapFromScene(table_view->sceneBoundingRect().topLeft() + QPointF(20, 12));
+	const auto link = [&]() {
+		const auto route = relationship->getDiagramRoute();
+		QLineF longest;
+		for(size_t idx = 1; idx < route.size(); ++idx)
+		{
+			const QLineF segment(route[idx - 1], route[idx]);
+			if(segment.length() > longest.length())
+				longest = segment;
+		}
+		return viewport->mapFromScene(longest.center());
+	};
+	QVERIFY(relationship->getDiagramRoute().size() >= 2);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, table_title);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, link());
+	QVERIFY(scene->selectedItems().isEmpty());
+	const auto select = [&](Column *column) {
+		for(auto *item : scene->items())
+			if(auto *row = dynamic_cast<TableObjectView *>(item); row && row->getUnderlyingObject() == column && row->isVisible())
+			{
+				QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, viewport->mapFromScene(row->sceneBoundingRect().center()));
+				return row->hasFakeSelection();
+			}
+		return false;
+	};
+	const auto create = [&](const QString &action_name, const QString &label, const QString &preset_name,
+							const QString &expected_name, bool native = false, bool include_fk = true) {
+		scene->clearSelection();
+		QVERIFY(select(expiry));
+		QVERIFY(select(effective));
+		if(include_fk)
+			QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, link());
+		QCOMPARE(relationship->isSelected(), include_fk);
+		QCOMPARE(scene->selectedItems().size(), include_fk ? 3 : 2);
+		bool handled = false, native_opened = false;
+		QTimer poll;
+		QObject::connect(&poll, &QTimer::timeout, &widget, [&]() {
+			if(auto *popup = qobject_cast<QMenu *>(QApplication::activePopupWidget()))
+			{
+				for(auto *item : popup->actions())
+					if(item->menu())
+						for(auto *action : item->menu()->actions())
+							if(action->objectName() == action_name)
+							{
+								popup->close();
+								QTimer::singleShot(0, action, &QAction::trigger);
+								return;
+							}
+				popup->close();
+				return;
+			}
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			if(form->objectName() != "mdm_constraint_form")
+			{
+				const auto close = qScopeGuard([&]() { form->reject(); });
+				if(auto *expression = form->findChild<QPlainTextEdit *>("expression_txt"); native && expression)
+				{
+					QCOMPARE(form->findChild<QLineEdit *>("name_edt")->text(), expected_name);
+					if(action_name == "mdm_new_check")
+						QCOMPARE(expression->toPlainText(), QStringLiteral("\"expiryDate\", \"effectiveDate\", rom_"));
+					else
+					{
+						bool elements = false;
+						for(auto *table : form->findChildren<QTableWidget *>())
+							if(table->rowCount() == 3 && table->isVisible())
+								elements = true;
+						QVERIFY(elements);
+					}
+					native_opened = true;
+				}
+				return;
+			}
+			const auto close = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
+			form->findChild<QLineEdit *>("mdm_constraint_name")->setText(label);
+			QCOMPARE(form->findChild<QLabel *>("mdm_constraint_name_preview")->text(), expected_name);
+			if(auto *preset = form->findChild<QComboBox *>("mdm_constraint_preset"))
+			{
+				const auto index = preset->findText(preset_name);
+				QVERIFY(index >= 0);
+				preset->setCurrentIndex(index);
+			}
+			if(auto *list = form->findChild<QListWidget *>("mdm_constraint_columns"))
+				list->insertItem(0, list->takeItem(list->count() - 1));
+			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			handled = form->result() == QDialog::Accepted;
+		});
+		poll.start(10);
+		QTest::mouseClick(viewport->viewport(), Qt::RightButton, Qt::NoModifier, table_title);
+		QTRY_VERIFY_WITH_TIMEOUT(handled && (!native || native_opened), 3000);
+	};
+	create("mdm_new_unique", "roomDates", {}, "bkg_roomDates_u");
+	auto *unique = booking->getConstraint("bkg_roomDates_u");
+	QVERIFY(unique);
+	QCOMPARE(unique->getColumns(Constraint::SourceCols), (std::vector<Column *>{room_key, expiry, effective}));
+	create("mdm_new_check", "nullable", "All or none", "bkg_nullable_c");
+	auto *check = booking->getConstraint("bkg_nullable_c");
+	QVERIFY(check);
+	QCOMPARE(check->getExpression(), QStringLiteral("num_nonnulls(\"expiryDate\", \"effectiveDate\", rom_) IN (0, 3)"));
+	create("mdm_new_check", "orderedDates", "Valid period", "bkg_orderedDates_c", false, false);
+	auto *valid = booking->getConstraint("bkg_orderedDates_c");
+	QVERIFY(valid);
+	QCOMPARE(valid->getExpression(), QStringLiteral("\"expiryDate\" >= \"effectiveDate\""));
+	create("mdm_new_check", "customCheck", "Custom", "bkg_customCheck_c", true);
+	create("mdm_new_exclude", "customExclude", "Custom", "bkg_customExclude_e", true);
+	create("mdm_new_exclude", "period", "No overlap", "bkg_period_e");
+	auto *exclude = booking->getConstraint("bkg_period_e");
+	QVERIFY(exclude && model->getExtension("btree_gist"));
+	const auto elements = exclude->getExcludeElements();
+	QCOMPARE(elements.size(), size_t(2));
+	QCOMPARE(exclude->getExcludeElement(0).getOperator(), eq);
+	QCOMPARE(exclude->getExcludeElement(1).getOperator(), overlap);
+	const auto sql = model->getSourceCode(SchemaParser::SqlCode);
+	QVERIFY(sql.contains("daterange(\"effectiveDate\", \"expiryDate\", '[)') WITH pg_catalog.&&"));
+	QVERIFY(sql.contains("rom_ WITH pg_catalog.="));
+	QVERIFY(sql.indexOf("CREATE EXTENSION") >= 0 && sql.indexOf("CREATE EXTENSION") < sql.indexOf("CREATE TABLE"));
+	QVERIFY(!sql.contains("CREATE OPERATOR") && !sql.contains("DROP OPERATOR"));
+	widget.getOperationList()->undoOperation();
+	QVERIFY(!booking->getConstraint("bkg_period_e") && !model->getExtension("btree_gist"));
+	widget.getOperationList()->redoOperation();
+	QVERIFY(booking->getConstraint("bkg_period_e") && model->getExtension("btree_gist"));
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto file = directory.filePath("mdm-constraint-presets.dbm");
+	widget.saveModel(file);
+	verifyUpstreamMdmExport(file, true);
+	DatabaseModel loaded;
+	loaded.createSystemObjects(false);
+	loaded.loadModel(file);
+	QVERIFY(loaded.getTable("public.booking")->getConstraint("bkg_period_e"));
+	QVERIFY(Mdm::systemOperator(&loaded, "=", PgSqlType("integer"), PgSqlType("integer"))->isSystemObject());
 }
 
 void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
@@ -6264,10 +6459,11 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	};
 	const auto indicator = column_part(note, TableObjectView::ObjDescriptor);
 	QVERIFY(viewport->viewport()->rect().contains(indicator));
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, indicator);
-	QVERIFY(!note->isNotNull());
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, indicator);
+	QVERIFY(!note->isNotNull());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, indicator);
 	QVERIFY(note->isNotNull());
+	widget.getScene()->clearSelection();
 	widget.getOperationList()->undoOperation();
 	QVERIFY(!note->isNotNull());
 
@@ -6297,7 +6493,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 			if(dialog->result() != QDialog::Accepted)
 				dialog->reject();
 		});
-		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, hit);
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, hit);
 		QVERIFY(found);
 		const QStringList standard_types {"smallint", "integer", "bigint", "numeric", "boolean", "text",
 										  "varchar", "date", "time", "timestamptz", "uuid", "bytea"};
@@ -7440,7 +7636,7 @@ try
 		const auto point = find_control(table, hit);
 		if(!point)
 			return false;
-		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *point);
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, *point);
 		return true;
 	};
 	const auto click_fold = [&](TableView *table) {
@@ -7794,7 +7990,7 @@ try
 		auto *label = row->getChildObject(TableObjectView::NameLabel);
 		const auto position = viewport->mapFromScene(row->mapToScene(label->boundingRect().translated(label->pos()).center()));
 		QTest::mouseMove(viewport->viewport(), position);
-		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier | Qt::ShiftModifier, position);
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, position);
 		return scene->selectedItems().contains(row);
 	};
 	QVERIFY(add_link(owner, dictionary, "backup", false));

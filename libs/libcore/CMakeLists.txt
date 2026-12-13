@@ -71,6 +71,7 @@ pgm_add_library(core
     src/physicaltable.cpp src/physicaltable.h
     src/mdm.cpp src/mdm.h
     src/mdmconstraints.cpp src/mdmconstraints.h
+    src/mdmsystemoperators.cpp src/mdmsystemoperators.h
     src/policy.cpp src/policy.h
     src/procedure.cpp src/procedure.h
     src/reference.cpp src/reference.h
