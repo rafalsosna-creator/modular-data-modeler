@@ -325,7 +325,6 @@ class __libgui ModelWidget: public QWidget {
 		std::pair<DiagramLink, unsigned> diagramLinkEndAt(const QPointF &position, double tolerance, bool allow_table_interior);
 		RelationshipView *diagramOptionalityAt(const QPointF &position);
 		DiagramField diagramFieldAt(const QPointF &position);
-		Qt::KeyboardModifier diagramFieldModifier(const DiagramField &field) const;
 		bool handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		bool handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);

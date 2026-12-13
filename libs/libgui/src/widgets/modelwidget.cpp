@@ -945,8 +945,7 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 					viewport->isInteractive() && !db_model->isProtected())
 			{
 				const auto field = diagramFieldAt(position);
-				at_optionality = (constraint && mouse->modifiers() == Qt::NoModifier) ||
-						(field.view && mouse->modifiers() == diagramFieldModifier(field));
+				at_optionality = (constraint || field.view) && mouse->modifiers() == Qt::NoModifier;
 				if(!at_optionality && mouse->modifiers() == Qt::NoModifier)
 					edges = diagramResizeTarget(position).second;
 			}
@@ -1043,6 +1042,8 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 				return true;
 			if(handleDiagramFieldClick(event->type(), m_event))
 				return true;
+			if(event->type() == QEvent::GraphicsSceneMousePress && diagram_field_press.table_field == DiagramTableField::ModuleName)
+				return false;
 			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::LeftButton &&
 					m_event->modifiers() == Qt::NoModifier && beginMdmRewire(m_event))
 				return true;
@@ -1466,8 +1467,7 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 	new_obj_overlay_wgt->hide();
 	if(double_click)
 	{
-		const auto field = diagramFieldAt(position);
-		if(!scene->mdmConstraintAt(position) && (!field.view || diagramFieldModifier(field) != Qt::NoModifier))
+		if(!scene->mdmConstraintAt(position) && !diagramFieldAt(position).view)
 			handleObjectDoubleClick(static_cast<BaseGraphicObject *>(table->getUnderlyingObject()));
 	}
 	else
@@ -1518,17 +1518,14 @@ bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsScene
 	return diagram_constraint_press;
 }
 
-Qt::KeyboardModifier ModelWidget::diagramFieldModifier(const DiagramField &field) const
-{
-	return field.table_field == DiagramTableField::ModuleName ? Qt::ControlModifier : Qt::NoModifier;
-}
-
 bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
 	using Mdm::ColumnField;
 	if(diagram_field_press.view && type == QEvent::GraphicsSceneMouseMove)
 	{
 		diagram_field_dragged |= (event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance();
+		if(diagram_field_press.table_field == DiagramTableField::ModuleName)
+			return false;
 		if(diagram_field_dragged && diagram_field_press.field == ColumnField::Optionality &&
 				qobject_cast<RelationshipView *>(diagram_field_press.view.data()) &&
 				beginDiagramRouteDrag(diagram_field_press_position, diagram_field_press_screen))
@@ -1544,24 +1541,30 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 	{
 		const auto pressed = diagram_field_press;
 		diagram_field_press = {};
-		if(diagram_field_dragged || event->modifiers() != diagramFieldModifier(pressed) ||
+		const bool module_name = pressed.table_field == DiagramTableField::ModuleName;
+		if(diagram_field_dragged || event->modifiers() != Qt::NoModifier ||
 				(event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance())
-			return true;
+			return !module_name;
 		const auto released = diagramFieldAt(event->scenePos());
 		if(released.view != pressed.view || released.field != pressed.field || released.table_field != pressed.table_field)
-			return true;
-		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
+			return !module_name;
+		if(module_name)
 		{
-			if(pressed.table_field == DiagramTableField::ModuleName)
-			{
-				if(Mdm::editModuleIdentity(this, db_model, op_list, static_cast<Table *>(table->getUnderlyingObject())))
+			// Let the scene finish the press/release sequence before opening the dialog.
+			QTimer::singleShot(0, this, [this, view = pressed.view]() {
+				if(view && view->scene() == scene &&
+						Mdm::editModuleIdentity(this, db_model, op_list, static_cast<Table *>(view->getUnderlyingObject())))
 				{
 					scene->refreshModuleMemberships();
 					setModified(true);
 					emit s_objectModified();
 				}
-			}
-			else if(pressed.table_field == DiagramTableField::FoldedCatalogName)
+			});
+			return false;
+		}
+		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
+		{
+			if(pressed.table_field == DiagramTableField::FoldedCatalogName)
 				showObjectForm(ObjectType::Table, table->getUnderlyingObject());
 			else if(pressed.field == ColumnField::Type)
 				editDiagramTranslation(dynamic_cast<Table *>(table->getUnderlyingObject()));
@@ -1615,13 +1618,13 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 	if(type != QEvent::GraphicsSceneMousePress)
 		return false;
 	const auto hit = diagramFieldAt(event->scenePos());
-	if(!hit.view || event->modifiers() != diagramFieldModifier(hit))
+	if(!hit.view || event->modifiers() != Qt::NoModifier)
 		return false;
 	diagram_field_press = hit;
 	diagram_field_press_position = event->scenePos();
 	diagram_field_press_screen = event->screenPos();
 	diagram_field_dragged = false;
-	return diagram_field_press.view != nullptr;
+	return hit.table_field != DiagramTableField::ModuleName;
 }
 
 bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position)

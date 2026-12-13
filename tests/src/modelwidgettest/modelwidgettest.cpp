@@ -5918,10 +5918,12 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 				name_pos = viewport->mapFromScene(header + QPointF(14, y));
 		QVERIFY(!name_pos.isNull() && viewport->viewport()->rect().contains(name_pos));
 		bool root_edited = false;
-		QTimer::singleShot(0, &widget, [&]() {
+		QTimer poll;
+		QObject::connect(&poll, &QTimer::timeout, &widget, [&]() {
 			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 			if(!form)
 				return;
+			poll.stop();
 			const auto close_on_failure = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
 			auto *roots = form->findChild<QComboBox *>("mdm_identity_root");
 			QVERIFY(roots);
@@ -5932,8 +5934,9 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 			root_edited = form->result() == QDialog::Accepted;
 		});
-		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, name_pos);
-		QVERIFY(root_edited);
+		poll.start(10);
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, name_pos);
+		QTRY_VERIFY(root_edited);
 	};
 	edit_customer_root("app", "blg");
 	QCOMPARE(model->getTable("public.blg_customer"), customer);
@@ -6470,7 +6473,9 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 		return viewport->mapFromScene(longest.center());
 	};
 	QVERIFY(relationship->getDiagramRoute().size() >= 2);
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, table_title);
+	const auto empty_header = table_view->sceneBoundingRect().topRight() + QPointF(-12, 12);
+	QVERIFY(!table_view->moduleNameAt(empty_header));
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, viewport->mapFromScene(empty_header));
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, link());
 	QVERIFY(scene->selectedItems().isEmpty());
 	const auto select = [&](Column *column) {
@@ -6705,7 +6710,9 @@ void ModelWidgetTest::opensTableEditorAndContextMenuWithoutSelecting()
 			editor_opened = true;
 		}
 	});
-	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, title);
+	const auto body = booking_view->sceneBoundingRect().center();
+	QVERIFY(!booking_view->moduleNameAt(body));
+	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, viewport->mapFromScene(body));
 	QVERIFY(editor_opened);
 	QVERIFY(scene->selectedItems().isEmpty());
 }
@@ -7352,10 +7359,12 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 			name_pos = viewport->mapFromScene(header + QPointF(14, y));
 	QVERIFY(!name_pos.isNull() && viewport->viewport()->rect().contains(name_pos));
 	bool renamed = false, rejected_duplicate = false;
-	QTimer::singleShot(0, &widget, [&]() {
+	QTimer poll;
+	QObject::connect(&poll, &QTimer::timeout, &widget, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		if(!form || form->objectName() != "mdm_module_identity_form")
 			return;
+		poll.stop();
 		const auto close_on_failure = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
 		auto *name = form->findChild<QLineEdit *>("mdm_identity_name");
 		auto *mnemonic = form->findChild<QLineEdit *>("mdm_identity_mnemonic");
@@ -7371,8 +7380,9 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 		accept->click();
 		renamed = form->result() == QDialog::Accepted;
 	});
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, name_pos);
-	QVERIFY(renamed && rejected_duplicate);
+	poll.start(10);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, name_pos);
+	QTRY_VERIFY(renamed && rejected_duplicate);
 	QCOMPARE(model->getTable("public.contactPerson"), person);
 	QCOMPARE(person->getPrimaryKey()->getName(), QString("psn_"));
 	QCOMPARE(model->getTable("public.psn_status_d"), status);

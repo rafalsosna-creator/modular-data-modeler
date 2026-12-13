@@ -12,7 +12,7 @@ The [roadmap](roadmap.md) tracks behavior that needs to be brought into line wit
 
 Use **Root modules** in the diagram properties to add, rename or remove hidden namespace roots by name and mnemonic. The first root configured for a diagram takes existing data-bearing modules without a parent. Adding further roots leaves those modules in place. If a module uses a root from another PostgreSQL schema, the editor creates a hidden `_m` with the same name and mnemonic in the module's schema. Membership adds no foreign key. Renaming a root updates the paths and keys of its descendants. Removing a root moves its direct children to the top level. These edits can be undone.
 
-In **New module**, select a root in **Namespace** when creating a data-bearing module without another parent. Select **No root module** to give the new module an empty path and make it a root of its own. The diagram remembers the last choice and restores it when reopening the `.dbm`. An ordinary top-level `_m` keeps its own hierarchy. Hold **Ctrl** and click a table title to change or clear the root of a top-level data-bearing module. The editor updates its descendants and their keys in the same edit.
+In **New module**, select a root in **Namespace** when creating a data-bearing module without another parent. Select **No root module** to give the new module an empty path and make it a root of its own. The diagram remembers the last choice and restores it when reopening the `.dbm`. An ordinary top-level `_m` keeps its own hierarchy. Click the table name to change or clear the root of a top-level data-bearing module. The editor updates its descendants and their keys in the same edit.
 
 ## Authoring
 Choose a relationship kind before connecting endpoints. The editor preselects **Mandatory** for Ownership and Descriptive and leaves it clear for Reference. When editing an existing FK, the form shows its current nullability. Enter a role when it is needed. Use **Ownership outside path** to keep namespace selection independent of the owner. Module membership has no FK fields. Use the advanced native editors for other physical settings.
@@ -62,7 +62,7 @@ Business and dictionary modules can use `effectiveDate` and `expiryDate` or `eff
 
 For **Translation**, select the main table and choose its text fields. The list starts clear. The editor currently uses `varchar(35)` for `languageCode` and copies the selected fields' type, length, collation and nullability. See the [language extension standard](../../../standard-app/platform/docs/data-model/MULTILINGUAL_DATA.md) for the generated structure.
 
-Hold **Ctrl** and click the table title to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
+Click the table name to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
 
 ### Add a column
 
@@ -82,7 +82,7 @@ When a catalog hides its standard columns, the associated standard constraints a
 
 The list sits below the columns and starts with a divider. For standard MDM names, it displays the camelCase component between the module ID and the type suffix. At the right, `C`, `E` or `U` identifies the kind. A recognized preset label appears immediately before that letter. The tooltip shows the full physical name, constraint type and SQL definition. Click a number or list entry to open the existing editor. **Delete** removes a constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo.
 
-Double-click a table header or empty area inside the table to open its editor. Right-click a column or constraint to open its menu and preserve the current selection. Right-click the table header or canvas to open the selection's menu. With an empty selection, right-click the table header or body to open the table menu. Dragging an unselected table moves it without selecting the table or drawing a selection rectangle.
+Double-click an empty area of the header or body to open the table editor. Right-click a column or constraint to open its menu and preserve the current selection. Right-click the table header or canvas to open the selection's menu. With an empty selection, right-click the table header or body to open the table menu. Dragging an unselected table moves it without selecting the table or drawing a selection rectangle.
 
 Use **Ctrl**+click to toggle a column, folded catalog row, physical FK line or constraint in the selection. For a constraint, use its row or its number inside the table. A plain click on a module or relationship leaves it unselected. To build a constraint, select columns and FK lines from one module, then use **New → Unique (UK)**, **Check** or **Exclude** in the selection's context menu. The dialog previews the full name as you type its camelCase label. Drag the selected columns to order them for a unique key.
 
