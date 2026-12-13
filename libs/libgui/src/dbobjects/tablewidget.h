@@ -46,6 +46,8 @@ class __libgui TableWidget: public BaseObjectWidget, public Ui::TableWidget {
 
 		QWidget *standard_columns_tab = nullptr;
 		QLabel *standard_columns_error = nullptr;
+		QCheckBox *standard_no_overlap = nullptr;
+		bool initial_no_overlap = false;
 		std::optional<Mdm::TableKind> standard_column_kind;
 		struct StandardColumnSetting
 		{

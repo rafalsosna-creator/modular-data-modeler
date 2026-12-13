@@ -260,7 +260,18 @@ void TableView::configureObject()
 
 	curr_hash_code = table->getHashCode();
 	auto *module = dynamic_cast<Table *>(table);
+	const auto &catalog_columns = Mdm::catalogColumns(module);
+	const bool complete_catalog = !catalog_columns.isEmpty() &&
+			std::all_of(catalog_columns.cbegin(), catalog_columns.cend(), [module](const auto &name) { return module->getColumn(name); });
 	auto constraints = Mdm::diagramConstraints(module);
+	if(complete_catalog)
+	{
+		const auto *name_key = Mdm::standardDictionaryUnique(module, "name");
+		const auto *ordinal_key = Mdm::standardDictionaryUnique(module, "ordinal");
+		constraints.erase(std::remove_if(constraints.begin(), constraints.end(), [&](const auto &entry) {
+			return entry.constraint == name_key || entry.constraint == ordinal_key;
+		}), constraints.end());
+	}
 	const bool numbers_changed = !std::equal(diagram_constraints.cbegin(), diagram_constraints.cend(),
 			constraints.cbegin(), constraints.cend(), [](const auto &previous, const auto &current) {
 		return previous.constraint == current.constraint && previous.columns == current.columns;
@@ -324,9 +335,6 @@ void TableView::configureObject()
 	QSet<TableObject *> foreign_key_indexes;
 	if(hide_keys_and_constraints)
 	{
-		const auto &catalog_columns = Mdm::catalogColumns(module);
-		const bool complete_catalog = !catalog_columns.isEmpty() &&
-				std::all_of(catalog_columns.begin(), catalog_columns.end(), [module](const auto &name) { return module->getColumn(name); });
 		std::vector<Constraint *> keys;
 		module->getForeignKeys(keys, true);
 		for(auto *key : keys)

@@ -157,8 +157,10 @@ bool matchesNoOverlap(std::vector<ExcludeElement> &elements, const QJsonValue &d
 		return false;
 	QJsonArray args;
 	const auto constructor = simpleCall(definition, args);
-	if(constructor.isEmpty() || args.size() != 3 ||
-			args.last().toObject().value("A_Const").toObject().value("sval").toObject().value("sval").toString() != "[)")
+	if(constructor.isEmpty() || args.size() != 3)
+		return false;
+	const auto bounds = args.last().toObject().value("A_Const").toObject().value("sval").toObject().value("sval").toString();
+	if(bounds != "[)" && (bounds != "[]" || constructor != "daterange"))
 		return false;
 	auto *lower = simpleColumn(args.at(0), table), *upper = simpleColumn(args.at(1), table);
 	return lower && upper && lower != upper && lower->getType().isEquivalentTo(upper->getType()) &&
@@ -199,6 +201,43 @@ QString Mdm::constraintRangeConstructor(PgSqlType type)
 	if(type == "integer" || type == "smallint") return QStringLiteral("int4range");
 	if(type == "bigint") return QStringLiteral("int8range");
 	return {};
+}
+
+Constraint *Mdm::standardDictionaryUnique(Table *table, const QString &column_name)
+{
+	const auto module = describe(table);
+	if(!module || !table->getName().endsWith("_d") || (column_name != "name" && column_name != "ordinal"))
+		return nullptr;
+	auto *key = table->getConstraint(module->fullMnemonic() + '_' + column_name + "_u");
+	return key && key->getConstraintType() == ConstraintType::Unique && key->getColumnCount(Constraint::SourceCols) == 1 &&
+			key->getColumn(0, Constraint::SourceCols) == table->getColumn(column_name) ? key : nullptr;
+}
+
+QString Mdm::effectivityConstraintName(Table *table)
+{
+	const auto module = describe(table);
+	return module ? module->fullMnemonic() + QStringLiteral("_effectivnes_e") : QString();
+}
+
+Constraint *Mdm::standardEffectivityConstraint(Table *table)
+{
+	const auto name = effectivityConstraintName(table);
+	auto *key = name.isEmpty() ? nullptr : table->getConstraint(name);
+	if(!key || key->getConstraintType() != ConstraintType::Exclude || key->getIndexType() != IndexingType::Gist ||
+			!key->getExpression().trimmed().isEmpty())
+		return nullptr;
+	auto elements = key->getExcludeElements();
+	if(elements.empty())
+		return nullptr;
+	const auto definition = parseExpression(elements.back().getExpression());
+	if(!matchesNoOverlap(elements, definition, table))
+		return nullptr;
+	QJsonArray args;
+	const auto constructor = simpleCall(definition, args);
+	const auto suffix = constructor == "daterange" ? QStringLiteral("Date") : QStringLiteral("Dati");
+	return (constructor == "daterange" || constructor == "tstzrange") &&
+			simpleColumn(args.at(0), table)->getName() == "effective" + suffix &&
+			simpleColumn(args.at(1), table)->getName() == "expiry" + suffix ? key : nullptr;
 }
 
 std::vector<Mdm::DiagramConstraint> Mdm::diagramConstraints(Table *table)

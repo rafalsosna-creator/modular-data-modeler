@@ -7,6 +7,7 @@
 #include <memory>
 
 class OperationList;
+class QCheckBox;
 
 namespace Mdm
 {
@@ -44,9 +45,15 @@ std::optional<TableKind> standardColumnKind(Table *table);
 bool isRequiredDictionaryColumn(std::optional<TableKind> kind, const QString &name);
 bool hasCustomAuditColumns(Table *table);
 QString effectivityColumnType(std::optional<TableKind> kind, const QString &name);
+bool mixesEffectivityTypes(const QStringList &names);
+bool hasEffectivityPair(const QStringList &names);
+void configureEffectivityOptions(const std::vector<QCheckBox *> &columns, QCheckBox *no_overlap, bool editable = true);
+void syncEffectivityConstraint(DatabaseModel *model, OperationList *operations, Table *table, bool create = false);
+bool removeStandardConstraintForColumn(OperationList *operations, Column *column);
 std::vector<OptionalColumnGroup> optionalColumnGroups(TableKind kind, Table *translation_owner = nullptr);
 QString updateOptionalColumns(DatabaseModel *model, OperationList *operations, Table *table, TableKind kind,
-							 const std::vector<OptionalColumnChange> &changes, bool validate_only = false);
+							 const std::vector<OptionalColumnChange> &changes, bool validate_only = false,
+							 std::optional<bool> no_overlap = {});
 
 QString tableSuffix(TableKind kind);
 QString primaryKeyType(TableKind kind);

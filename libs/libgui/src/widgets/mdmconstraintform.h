@@ -31,6 +31,8 @@ struct ConstraintDraft
 ConstraintSelection constraintSelection(const std::vector<BaseObject *> &objects);
 std::optional<ConstraintDraft> configureConstraint(QWidget *parent, DatabaseModel *model,
 												 const ConstraintSelection &selection, ConstraintType type);
+ConstraintDraft noOverlapDraft(DatabaseModel *model, const QString &name, const std::vector<Column *> &keys,
+								 Column *lower, Column *upper, bool inclusive_end = false);
 void addConstraint(DatabaseModel *model, OperationList *operations, Table *table,
 				   ConstraintType type, ConstraintDraft &draft);
 }

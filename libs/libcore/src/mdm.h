@@ -58,6 +58,7 @@ __libcore QString foreignKeyConstraintName(const QString &source_mnemonic, const
 __libcore Index *foreignKeyIndex(Table *owner, Constraint *foreign_key);
 __libcore void recordLinkIntent(Column *column, bool outside_path, const QString &namespace_target);
 __libcore std::optional<Link> describeLink(BaseRelationship *relationship);
+__libcore std::optional<Link> describeForeignKey(Constraint *foreign_key);
 
 }
 

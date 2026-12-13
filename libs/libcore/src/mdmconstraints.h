@@ -29,6 +29,9 @@ __libcore bool isDiagramConstraint(Constraint *constraint);
 __libcore std::vector<DiagramConstraint> diagramConstraints(Table *table);
 __libcore QString constraintPresetLabel(ConstraintPreset preset);
 __libcore QString constraintRangeConstructor(PgSqlType type);
+__libcore Constraint *standardDictionaryUnique(Table *table, const QString &column_name);
+__libcore QString effectivityConstraintName(Table *table);
+__libcore Constraint *standardEffectivityConstraint(Table *table);
 
 }
 

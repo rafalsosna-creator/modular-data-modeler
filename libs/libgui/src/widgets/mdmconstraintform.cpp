@@ -231,28 +231,48 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 		draft.expression = expressionFor(chosen, names, periods.empty() ? Period{} : periods.front());
 	else
 	{
-		draft.gist = chosen == Preset::NoOverlap;
-		const auto period = draft.gist ? periods.at(period_choice.currentIndex()) : Period{};
+		if(chosen == Preset::NoOverlap)
+		{
+			const auto [lower, upper] = periods.at(period_choice.currentIndex());
+			std::vector<Column *> keys;
+			for(auto *column : selection.columns)
+				if(column != lower && column != upper)
+					keys.push_back(column);
+			return noOverlapDraft(model, draft.name, keys, lower, upper);
+		}
 		for(auto *column : selection.columns)
-			if(column != period.first && column != period.second)
-			{
-				ExcludeElement element;
-				element.setColumn(column);
-				element.setSortingEnabled(false);
-				element.setOperator(equalityOperator(model, column));
-				draft.elements.push_back(element);
-				draft.needs_btree_gist |= draft.gist && !isRangeColumn(column->getType());
-			}
-		if(draft.gist)
 		{
 			ExcludeElement element;
-			element.setExpression(QStringLiteral("%1(%2, %3, '[)')").arg(constraintRangeConstructor(period.first->getType()),
-															period.first->getName(true), period.second->getName(true)));
+			element.setColumn(column);
 			element.setSortingEnabled(false);
-			element.setOperator(systemOperator(model, "&&", PgSqlType("anyrange"), PgSqlType("anyrange")));
+			element.setOperator(equalityOperator(model, column));
 			draft.elements.push_back(element);
 		}
 	}
+	return draft;
+}
+
+Mdm::ConstraintDraft Mdm::noOverlapDraft(DatabaseModel *model, const QString &name, const std::vector<Column *> &keys,
+										 Column *lower, Column *upper, bool inclusive_end)
+{
+	ConstraintDraft draft;
+	draft.name = name;
+	draft.gist = true;
+	for(auto *column : keys)
+	{
+		ExcludeElement element;
+		element.setColumn(column);
+		element.setSortingEnabled(false);
+		element.setOperator(equalityOperator(model, column));
+		draft.elements.push_back(element);
+		draft.needs_btree_gist |= !isRangeColumn(column->getType());
+	}
+	ExcludeElement range;
+	range.setExpression(QStringLiteral("%1(%2, %3, '%4')").arg(constraintRangeConstructor(lower->getType()),
+								lower->getName(true), upper->getName(true), inclusive_end ? QStringLiteral("[]") : QStringLiteral("[)")));
+	range.setSortingEnabled(false);
+	range.setOperator(systemOperator(model, "&&", PgSqlType("anyrange"), PgSqlType("anyrange")));
+	draft.elements.push_back(range);
 	return draft;
 }
 
@@ -289,10 +309,10 @@ void Mdm::addConstraint(DatabaseModel *model, OperationList *operations, Table *
 			model->removeExtension(gist.get());
 		throw;
 	}
-	const bool created_gist = bool(gist);
-	if(created_gist)
+	const bool start_chain = gist && !operations->isOperationChainStarted();
+	if(start_chain)
 		operations->startOperationChain();
-	const auto finish = qScopeGuard([&]() { if(created_gist) operations->finishOperationChain(); });
+	const auto finish = qScopeGuard([&]() { if(start_chain) operations->finishOperationChain(); });
 	if(gist)
 		operations->registerObject(gist.release(), Operation::ObjCreated);
 	operations->registerObject(constraint.release(), Operation::ObjCreated, -1, table);

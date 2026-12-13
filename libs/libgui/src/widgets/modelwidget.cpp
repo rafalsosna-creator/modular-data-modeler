@@ -21,6 +21,7 @@
 
 #include "baseform.h"
 #include "modelwidget.h"
+#include "mdmstandardcolumns.h"
 #include "mdmmoduleform.h"
 #include "mdmcolumnform.h"
 #include "mdmconstraintform.h"
@@ -6481,12 +6482,17 @@ void ModelWidget::removeObjects(bool cascade)
 
 						try
 						{
+							if(auto *column = dynamic_cast<Column *>(tab_obj))
+								Mdm::removeStandardConstraintForColumn(op_list, column);
 							//Register the removed object on the operation list
 							op_list->registerObject(tab_obj, Operation::ObjRemoved, obj_idx, table);
 							table->removeObject(obj_idx, obj_type);
 							db_model->removePermissions(tab_obj);
 
 							aux_table=dynamic_cast<Table *>(table);
+							if(aux_table && obj_type == ObjectType::Constraint &&
+									static_cast<Constraint *>(tab_obj)->getConstraintType() == ConstraintType::ForeignKey)
+								Mdm::syncEffectivityConstraint(db_model, op_list, aux_table);
 
 							if(aux_table && obj_type==ObjectType::Constraint &&
 								 (dynamic_cast<Constraint *>(tab_obj)->getConstraintType()==ConstraintType::ForeignKey ||

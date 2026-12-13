@@ -2,6 +2,7 @@
 #include "mdmmoduleform.h"
 #include "mdmrelationshipform.h"
 #include "mdmstandardcolumns.h"
+#include "mdmconstraints.h"
 #include "databasemodel.h"
 #include "index.h"
 #include "operationlist.h"
@@ -42,7 +43,7 @@ void require(bool valid, const QString &message)
 
 void addTableWithLink(DatabaseModel *model, OperationList *operations, std::unique_ptr<Table> table,
 					  Table *owner, std::unique_ptr<Column> column, std::unique_ptr<Constraint> foreign_key,
-					  std::unique_ptr<Index> index, std::unique_ptr<Table> default_root)
+					  std::unique_ptr<Index> index, std::unique_ptr<Table> default_root, bool no_overlap)
 {
 	// Validate and allocate beforehand. Register the edits in dependency order only after
 	// the native model has accepted them. This preserves the redo history on validation errors.
@@ -81,6 +82,8 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 		throw;
 	}
 
+	const int initial_operation = operations->getCurrentIndex();
+	auto *module = table.get();
 	operations->startOperationChain();
 	if(default_root)
 		operations->registerObject(default_root.release(), Operation::ObjCreated);
@@ -90,6 +93,24 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 		operations->registerObject(column.release(), Operation::ObjCreated, -1, owner);
 		operations->registerObject(foreign_key.release(), Operation::ObjCreated, -1, owner);
 		operations->registerObject(index.release(), Operation::ObjCreated, -1, owner);
+	}
+	try
+	{
+		if(no_overlap)
+		{
+			Mdm::syncEffectivityConstraint(model, operations, module, true);
+			module->setModified(true);
+		}
+	}
+	catch(...)
+	{
+		operations->finishOperationChain();
+		if(operations->getCurrentIndex() > initial_operation)
+		{
+			operations->undoOperation();
+			operations->removeLastOperation();
+		}
+		throw;
 	}
 	operations->finishOperationChain();
 }
@@ -271,6 +292,10 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	QWidget effectivity_options;
 	QGridLayout effectivity_layout(&effectivity_options);
 	effectivity_layout.setContentsMargins(0, 0, 0, 0);
+	QCheckBox no_overlap(tr("No overlap"), &effectivity_options);
+	no_overlap.setObjectName(QStringLiteral("mdm_optional_no_overlap"));
+	no_overlap.setChecked(true);
+	std::vector<QCheckBox *> effectivity_columns;
 	std::vector<std::pair<QCheckBox *, QCheckBox *>> effectivity_checkboxes;
 	for(const auto &column : effectivityColumns())
 	{
@@ -285,7 +310,10 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		effectivity_layout.addWidget(include, index / 2, (index % 2) * 2);
 		effectivity_layout.addWidget(not_null, index / 2, (index % 2) * 2 + 1);
 		effectivity_checkboxes.emplace_back(include, not_null);
+		effectivity_columns.push_back(include);
 	}
+	effectivity_layout.addWidget(&no_overlap, 2, 0, 1, 4);
+	configureEffectivityOptions(effectivity_columns, &no_overlap);
 	QListWidget translated_columns;
 	translated_columns.setObjectName(QStringLiteral("mdm_translated_columns"));
 	translated_columns.setMaximumHeight(135);
@@ -593,6 +621,14 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 					options.required_effectivity << include->text();
 			}
 			addStandardColumns(model, table.get(), selected, full, options, translated_owner, selected_columns);
+			const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&
+					no_overlap.isChecked() && hasEffectivityPair(options.effectivity);
+			if(add_no_overlap)
+			{
+				const auto constrain_name = effectivityConstraintName(table.get());
+				require(constrain_name.size() <= BaseObject::ObjectNameMaxLength && constrain_name != physical_name &&
+						!relationNameExists(model, schema, constrain_name), tr("The generated effectivity constraint name is invalid or already in use."));
+			}
 
 			std::unique_ptr<Column> column;
 			std::unique_ptr<Constraint> foreign_key;
@@ -642,7 +678,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				fk_index = makeForeignKeyIndex(constraint_name, column.get());
 			}
 			addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
-							 std::move(fk_index), std::move(new_root));
+							 std::move(fk_index), std::move(new_root), add_no_overlap);
 			if(selected_root)
 				setLastRootMnemonic(model, path.isEmpty() ? QStringLiteral("") : path);
 			changed = true;

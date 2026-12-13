@@ -5212,7 +5212,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	using Mdm::TableKind;
 	struct Scenario { QString name, mnemonic, path, table, key, key_type; TableKind kind; unsigned columns; };
 	const Scenario scenarios[] = {
-		{"customer", "cus", "", "customer", "cus_", "bigint", TableKind::Business, 7},
+		{"customer", "cus", "", "customer", "cus_", "bigint", TableKind::Business, 6},
 		{"attribute", "atr", "cus", "cus_attribute_m", "cusatr_", "integer", TableKind::Namespace, 1},
 		{"status", "sts", "", "status_d", "sts_", "integer", TableKind::Dictionary, 8},
 		{"rating", "rat", "", "rating_d", "rat_", "integer", TableKind::Dictionary, 11},
@@ -5237,20 +5237,24 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			kind_count = purpose->buttons().size();
 			purpose->button(static_cast<int>(scenario.kind))->setChecked(true);
 			const bool has_effectivity = scenario.kind == TableKind::Business || scenario.kind == TableKind::Dictionary;
+			auto *no_overlap = form->findChild<QCheckBox *>("mdm_optional_no_overlap");
+			effectivity_defaults_correct &= no_overlap && no_overlap->isChecked() && !no_overlap->isEnabled();
 			for(const QString &column : {QString("effectiveDate"), QString("expiryDate"), QString("effectiveDati"), QString("expiryDati")})
 			{
 				auto *include = form->findChild<QCheckBox *>("mdm_optional_" + column);
 				auto *not_null = form->findChild<QCheckBox *>("mdm_optional_not_null_" + column);
 				effectivity_defaults_correct &= include && not_null && include->isVisible() == has_effectivity &&
 						!include->isChecked() && !not_null->isChecked() && !not_null->isEnabled();
-				if(include && not_null && ((scenario.name == "rating" && column.startsWith("effective")) ||
-									   (scenario.name == "customer" && column.startsWith("expiry"))))
+				if(include && not_null && ((scenario.name == "rating" && column.endsWith("Dati")) ||
+									   (scenario.name == "customer" && column == "expiryDate")))
 				{
 					include->setChecked(true);
 					if(column.endsWith("Date"))
 						not_null->setChecked(true);
 				}
 			}
+			if(scenario.name == "rating")
+				effectivity_defaults_correct &= no_overlap->isEnabled() && !form->findChild<QCheckBox *>("mdm_optional_effectiveDate")->isEnabled();
 			if(scenario.name == "status")
 				form->findChild<QCheckBox *>("mdm_optional_active")->setChecked(false);
 			if(scenario.kind == TableKind::Enum)
@@ -5326,13 +5330,19 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(dictionary, "changedDati", "timestamp with time zone", false);
 	check_column(dictionary, "description", "varchar(2000)", false);
 	check_column(dictionary, "ordinal", "integer", true);
+	QVERIFY(Mdm::standardDictionaryUnique(dictionary, "ordinal"));
+	QCOMPARE(static_cast<TableView *>(dictionary->getOverlyingObject())->diagramConstraintCount(), 2);
 	auto *rating = model->getTable("public.rating_d");
-	check_column(rating, "effectiveDate", "date", true);
+	QVERIFY(!rating->getColumn("effectiveDate"));
 	check_column(rating, "effectiveDati", "timestamptz", false);
+	check_column(rating, "expiryDati", "timestamptz", false);
+	QVERIFY(Mdm::standardEffectivityConstraint(rating));
+	QCOMPARE(static_cast<TableView *>(rating->getOverlyingObject())->diagramConstraintCount(), 1);
 	QVERIFY(Mdm::hasOnlyCatalogColumns(rating));
 	auto *customer = model->getTable("public.customer");
 	check_column(customer, "expiryDate", "date", true);
-	check_column(customer, "expiryDati", "timestamptz", false);
+	QVERIFY(!customer->getColumn("expiryDati"));
+	QVERIFY(!Mdm::standardEffectivityConstraint(customer));
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
 	check_column(rating, "description", "varchar(2000)", false);
 	check_column(rating, "ordinal", "integer", true);
@@ -5480,6 +5490,14 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	};
 	edit_standard_columns(dictionary, {{"effectiveDate", true}, {"not_null_effectiveDate", true}});
 	check_column(dictionary, "effectiveDate", "date", true);
+	edit_standard_columns(dictionary, {{"expiryDate", true}});
+	auto *effectivity = Mdm::standardEffectivityConstraint(dictionary);
+	QVERIFY(effectivity);
+	QCOMPARE(effectivity->getExcludeElement(0).getExpression(), QStringLiteral("daterange(\"effectiveDate\", \"expiryDate\", '[]')"));
+	edit_standard_columns(dictionary, {{"no_overlap", false}});
+	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
+	edit_standard_columns(dictionary, {{"no_overlap", true}});
+	QVERIFY(Mdm::standardEffectivityConstraint(dictionary));
 	edit_standard_columns(dictionary, {{"not_null_effectiveDate", false}});
 	check_column(dictionary, "effectiveDate", "date", false);
 	widget->getOperationList()->undoOperation();
@@ -5488,11 +5506,18 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(dictionary, "effectiveDate", "date", false);
 	edit_standard_columns(dictionary, {{"effectiveDate", false}});
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
+	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
+	widget->getOperationList()->undoOperation();
+	QVERIFY(dictionary->getColumn("effectiveDate") && Mdm::standardEffectivityConstraint(dictionary));
+	widget->getOperationList()->redoOperation();
+	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
 	edit_standard_columns(dictionary, {{"ordinal", false}, {"activeFlag", true}});
 	QVERIFY(!dictionary->getColumn("ordinal"));
+	QVERIFY(!dictionary->getConstraint("sts_ordinal_u"));
 	check_column(dictionary, "activeFlag", "boolean", true);
 	widget->getOperationList()->undoOperation();
 	check_column(dictionary, "ordinal", "integer", true);
+	QVERIFY(Mdm::standardDictionaryUnique(dictionary, "ordinal"));
 	QVERIFY(!dictionary->getColumn("activeFlag"));
 
 	bool quick_standard_fields_locked = false;
@@ -5512,6 +5537,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	widget->showObjectForm(ObjectType::Column, nullptr, dictionary);
 	QVERIFY(quick_standard_fields_locked);
 	check_column(dictionary, "activeFlag", "boolean", true);
+	QCOMPARE(static_cast<TableView *>(dictionary->getOverlyingObject())->diagramConstraintCount(), 0);
 
 	edit_standard_columns(extension, {{"name", false}, {"description", true}});
 	QVERIFY(!extension->getColumn("name"));
@@ -5525,6 +5551,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	restored.createSystemObjects(false);
 	restored.loadModel(file);
 	check_column(restored.getTable("public.rating_d"), "effectiveDati", "timestamptz", false);
+	QVERIFY(Mdm::standardEffectivityConstraint(restored.getTable("public.rating_d")));
 	check_column(restored.getTable("public.customer"), "expiryDate", "date", true);
 	auto *restored_dictionary = restored.getTable("public.status_d");
 	check_column(restored_dictionary, "activeFlag", "boolean", true);
@@ -7095,6 +7122,33 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 
 	auto *vendor_column = employee->getColumn("ven__");
 	QVERIFY(vendor_column);
+	const auto enable_effectivity = [&](Table *table) {
+		bool accepted = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			const auto close = qScopeGuard([&]() { if(!accepted) form->reject(); });
+			form->findChild<QCheckBox *>("mdm_standard_effectiveDate")->setChecked(true);
+			form->findChild<QCheckBox *>("mdm_standard_expiryDate")->setChecked(true);
+			form->findChild<QPushButton *>("accept_btn")->click();
+			accepted = form->result() == QDialog::Accepted;
+		});
+		widget.showObjectForm(ObjectType::Table, table);
+		QVERIFY(accepted);
+	};
+	enable_effectivity(employee);
+	auto *employee_effectivity = Mdm::standardEffectivityConstraint(employee);
+	QVERIFY(employee_effectivity);
+	const auto owner_columns = [](Constraint *constraint) {
+		QSet<Column *> columns;
+		for(auto &element : constraint->getExcludeElements())
+			if(auto *column = element.getColumn())
+				columns.insert(column);
+		return columns;
+	};
+	auto *former_column = former_fk->getColumn(0, Constraint::SourceCols);
+	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{former_column, vendor_column}));
 	const auto create_unique = [&](const QString &name, bool composite) {
 		auto *unique = new Constraint;
 		unique->setName(name);
@@ -7118,6 +7172,8 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(!employee->getConstraint("one_link_u"));
 	QCOMPARE(employee->getConstraint("link_and_owner_u")->getColumnCount(Constraint::SourceCols), 1u);
 	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("emp_"));
+	QCOMPARE(Mdm::standardEffectivityConstraint(employee), employee_effectivity);
+	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{former_column}));
 	QCOMPARE(billing->getName(), QStringLiteral("led_empadr_billing"));
 	QVERIFY(ledger->getIndex("led_empadr_billing"));
 	widget.getOperationList()->undoOperation();
@@ -7125,7 +7181,14 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(employee->getConstraint("one_link_u"));
 	QCOMPARE(employee->getConstraint("link_and_owner_u")->getColumnCount(Constraint::SourceCols), 2u);
 	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("venemp_"));
+	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{former_column, vendor_column}));
 
+	auto *second_owner = create_fk(company, vendor, "com_ven__billing", "ven__billing", true)->getColumn(0, Constraint::SourceCols);
+	enable_effectivity(company);
+	auto *company_effectivity = Mdm::standardEffectivityConstraint(company);
+	QVERIFY(company_effectivity);
+	QCOMPARE(company_effectivity->getExcludeElement(0).getColumn(), second_owner);
+	QCOMPARE(company_effectivity->getExcludeElements().size(), size_t(2));
 	const auto company_pos = center(company);
 	const auto detour = company_pos + QPoint(40, 35);
 	found_form = false;
@@ -7142,6 +7205,8 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	auto *self_relationship = model->getRelationship(company, company, self_fk);
 	const auto self_link = Mdm::describeLink(self_relationship);
 	QVERIFY(self_link && self_link->kind == Mdm::Kind::Ownership && !self_link->in_path);
+	QCOMPARE(company_effectivity->getExcludeElements().size(), size_t(3));
+	QCOMPARE(owner_columns(company_effectivity), (QSet<Column *>{second_owner, self_fk->getColumn(0, Constraint::SourceCols)}));
 	bool found_label = false;
 	QTimer::singleShot(0, &widget, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -8464,6 +8529,8 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()
 			<< suffix << QStringLiteral("cus") << false << false << false << QString();
 	QTest::newRow("ownership with namespace endpoint") << QStringLiteral("mdm_ownership") << QStringLiteral("cus_attribute_m")
 		<< QStringLiteral("_r") << QStringLiteral("cusatr") << false << true << false << QStringLiteral("cusatrval2__relatedItem");
+	QTest::newRow("ownership with standard effectivity") << QStringLiteral("mdm_ownership") << QStringLiteral("cus_attribute_m")
+		<< QStringLiteral("_d") << QStringLiteral("cusatr") << false << true << false << QStringLiteral("cusatrval2__relatedItem");
 	QTest::newRow("ownership outside path") << QStringLiteral("mdm_ownership_outside_path") << QStringLiteral("cus_attribute_m")
 		<< QStringLiteral("_r") << QString() << true << false << false << QStringLiteral("val_cus__relatedItem");
 	QTest::newRow("descriptive") << QStringLiteral("mdm_descriptive") << QStringLiteral("customer")
@@ -8493,6 +8560,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	const bool membership = action_name == "mdm_membership";
 	const bool ownership = action_name == "mdm_ownership" || action_name == "mdm_ownership_outside_path";
 	const bool descriptive = action_name == "mdm_descriptive";
+	const bool effectivity = ownership && purpose == "_d";
 
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
@@ -8568,6 +8636,11 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 					std::all_of(buttons.begin(), buttons.end(), [](const auto *button) { return button->isEnabled(); });
 		}
 		purpose_box->button(suffixes.indexOf(purpose))->setChecked(true);
+		if(effectivity)
+		{
+			form->findChild<QCheckBox *>("mdm_optional_effectiveDati")->setChecked(true);
+			form->findChild<QCheckBox *>("mdm_optional_expiryDati")->setChecked(true);
+		}
 		if(!membership)
 		{
 			auto *mandatory_checkbox = form->findChild<QCheckBox *>("mdm_mandatory");
@@ -8629,6 +8702,13 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 		QCOMPARE(index->getName(), constraint_name);
 		QCOMPARE(fk->getReferencedTable(), target);
 		QCOMPARE(owner->getColumn(fk_name)->isNotNull(), mandatory);
+		if(effectivity)
+		{
+			auto *exclude = Mdm::standardEffectivityConstraint(created);
+			QVERIFY(exclude && model->getExtension("btree_gist"));
+			QCOMPARE(exclude->getExcludeElements().size(), size_t(2));
+			QCOMPARE(exclude->getExcludeElement(0).getColumn(), owner->getColumn(fk_name));
+		}
 		if(ownership)
 			QCOMPARE(fk->getActionType(Constraint::DeleteAction).getTypeId(), ActionType::Cascade);
 		auto *relationship = model->getRelationship(owner, target, fk);
@@ -8735,6 +8815,8 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 
 	operations->undoOperation();
 	QVERIFY(!model->getTable(signature));
+	if(effectivity)
+		QVERIFY(!model->getExtension("btree_gist"));
 	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 0u);
 	QCOMPARE(customer->getColumnCount(), 1u);
 	operations->redoOperation();
@@ -8749,6 +8831,8 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	loaded.createSystemObjects(false);
 	loaded.loadModel(file);
 	QVERIFY(loaded.getTable(signature));
+	if(effectivity)
+		QVERIFY(Mdm::standardEffectivityConstraint(loaded.getTable(signature)));
 	QCOMPARE(loaded.getObjectCount(ObjectType::BaseRelationship), membership ? 0u : 1u);
 	if(membership)
 	{

@@ -264,9 +264,12 @@ std::optional<Mdm::Link> Mdm::describeLink(BaseRelationship *relationship)
 {
 	if(!relationship || relationship->getRelationshipType() != BaseRelationship::RelationshipFk)
 		return {};
+	return describeForeignKey(relationship->getReferenceForeignKey());
+}
 
-	auto *fk = relationship->getReferenceForeignKey();
-	if(!fk || fk->getColumnCount(Constraint::SourceCols) != 1 ||
+std::optional<Mdm::Link> Mdm::describeForeignKey(Constraint *fk)
+{
+	if(!fk || fk->getConstraintType() != ConstraintType::ForeignKey || fk->getColumnCount(Constraint::SourceCols) != 1 ||
 			  fk->getColumnCount(Constraint::ReferencedCols) != 1)
 		return {};
 

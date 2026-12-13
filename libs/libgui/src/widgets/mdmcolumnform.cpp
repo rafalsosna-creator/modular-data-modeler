@@ -2,6 +2,7 @@
 #include "mdmcolumnform.h"
 #include "databasemodel.h"
 #include "mdmstandardcolumns.h"
+#include <QScopeGuard>
 #include "operationlist.h"
 #include "dbobjects/pgsqltypewidget.h"
 #include "relationshipview.h"
@@ -225,15 +226,18 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		const auto column_name = text.trimmed();
 		const bool required = isRequiredDictionaryColumn(kind, column_name);
 		const bool active_flag = required && column_name == "activeFlag";
+		const bool ordinal = required && column_name == "ordinal";
 		const auto effectivity_type = effectivityColumnType(kind, column_name);
 		if(required)
 			optional.setChecked(false);
 		if(active_flag)
 			type.setCurrentText(QStringLiteral("boolean"));
+		else if(ordinal)
+			type.setCurrentText(table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType().getAliasType().getTypeName(false));
 		else if(!effectivity_type.isEmpty())
 			type.setCurrentText(effectivity_type);
 		optional.setEnabled(!required);
-		type.setEnabled(!active_flag && effectivity_type.isEmpty());
+		type.setEnabled(!active_flag && !ordinal && effectivity_type.isEmpty());
 	});
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
@@ -292,6 +296,18 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		}
 		const bool required = isRequiredDictionaryColumn(kind, column_name);
 		const auto effectivity_type = effectivityColumnType(kind, column_name);
+		if(!effectivity_type.isEmpty())
+		{
+			QStringList names {column_name};
+			for(const auto &name : effectivityColumns())
+				if(table->getColumn(name))
+					names << name;
+			if(mixesEffectivityTypes(names))
+			{
+				error.setText(tr("Choose Date or Dati effectivity columns for this module."));
+				return;
+			}
+		}
 		const auto type_name = required && column_name == "activeFlag" ? QStringLiteral("boolean") :
 								effectivity_type.isEmpty() ? type.currentText() : effectivity_type;
 		if(type_name == "varchar" && !valid_parameter(length, length_label))
@@ -318,6 +334,22 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		auto column = std::make_unique<Column>();
 		try
 		{
+			if(required && column_name == "ordinal")
+			{
+				const std::vector<OptionalColumnChange> changes {{{{"ordinal"}, {}, &ColumnOptions::ordinal}, true}};
+				operations->startOperationChain();
+				const auto finish = qScopeGuard([&]() { operations->finishOperationChain(); });
+				const auto failure = updateOptionalColumns(model, operations, table, *kind, changes);
+				if(!failure.isEmpty())
+				{
+					error.setText(failure);
+					return;
+				}
+				table->setModified(true);
+				result = ColumnDialogResult::Created;
+				form.accept();
+				return;
+			}
 			column->setName(column_name);
 			auto column_type = PgSqlType::parseString(type_name);
 			if(type_name == "varchar")

@@ -2,6 +2,7 @@
 #include "mdmrelationshipform.h"
 #include "mdmcolumnform.h"
 #include "mdmstandardcolumns.h"
+#include "mdmconstraints.h"
 #include "baserelationship.h"
 #include "databasemodel.h"
 #include "index.h"
@@ -409,9 +410,12 @@ ForeignKeyRemoval planForeignKeyRemoval(Table *owner, Constraint *fk)
 			unique_keys.insert(key);
 	}
 	const auto references = column->getReferences();
+	auto *effectivity = Mdm::standardEffectivityConstraint(owner);
+	if(effectivity && (effectivity->isProtected() || effectivity->isAddedByRelationship()))
+		effectivity = nullptr;
 	const bool remove_column = !column->isProtected() && !column->isAddedByRelationship() &&
 			std::all_of(references.cbegin(), references.cend(), [&](BaseObject *reference) {
-				return reference == fk || reference == index || unique_keys.contains(dynamic_cast<Constraint *>(reference));
+				return reference == fk || reference == index || reference == effectivity || unique_keys.contains(dynamic_cast<Constraint *>(reference));
 			});
 	return {column, index, unique_keys, remove_column};
 }
@@ -423,6 +427,7 @@ void removeForeignKey(OperationList *operations, Table *owner, Constraint *fk, c
 		owner->removeObject(object);
 	};
 	remove(fk);
+	Mdm::syncEffectivityConstraint(static_cast<DatabaseModel *>(owner->getDatabase()), operations, owner);
 	if(plan.index)
 		remove(plan.index);
 	if(!plan.remove_column)
@@ -495,6 +500,7 @@ void applyPlannedNames(DatabaseModel *model, OperationList *operations, const Re
 	}
 	for(auto *table : changed)
 	{
+		Mdm::syncEffectivityConstraint(model, operations, table);
 		table->setCodeInvalidated(true);
 		model->updateTableFKRelationships(table);
 		model->updateViewsReferencingTable(table);
@@ -738,6 +744,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 		}
 		for(auto *table : changed_tables)
 		{
+			syncEffectivityConstraint(model, operations, table);
 			table->setCodeInvalidated(true);
 			model->updateTableFKRelationships(table);
 			model->updateViewsReferencingTable(table);

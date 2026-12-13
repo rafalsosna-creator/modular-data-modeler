@@ -24,6 +24,7 @@
 #include "baseform.h"
 #include "settings/generalconfigwidget.h"
 #include "coreutilsns.h"
+#include "mdmconstraints.h"
 #include "pgsqlversions.h"
 #include "widgets/mdmstandardcolumns.h"
 
@@ -195,11 +196,28 @@ void ColumnWidget::applyConfiguration()
 
 		column=dynamic_cast<Column *>(this->object);
 		const auto name = name_edt->text().trimmed();
-		const bool required = Mdm::isRequiredDictionaryColumn(Mdm::standardColumnKind(dynamic_cast<Table *>(table)), name);
+		auto *module = dynamic_cast<Table *>(table);
+		const auto kind = Mdm::standardColumnKind(module);
+		const auto effectivity_type = Mdm::effectivityColumnType(kind, name);
+		if(!Mdm::effectivityColumnType(kind, column->getName()).isEmpty() && name != column->getName() &&
+				Mdm::standardEffectivityConstraint(module))
+			throw Exception(tr("Remove the standard effectivity constraint before renaming its bounds."),
+							ErrorCode::AsgInvalidNameObject, PGM_FUNC, PGM_FILE, PGM_LINE);
+		if(!effectivity_type.isEmpty())
+		{
+			QStringList names {name};
+			for(const auto &candidate : Mdm::effectivityColumns())
+				if(auto *bound = module->getColumn(candidate); bound && bound != column)
+					names << candidate;
+			if(Mdm::mixesEffectivityTypes(names))
+				throw Exception(tr("Choose Date or Dati effectivity columns for this module."),
+								ErrorCode::AsgInvalidTypeObject, PGM_FUNC, PGM_FILE, PGM_LINE);
+		}
+		const bool required = Mdm::isRequiredDictionaryColumn(kind, name);
 		const bool active_flag = required && name == "activeFlag";
 		column->setNotNull(required || notnull_chk->isChecked());
 		column->setGenerated(generated_chk->isChecked());
-		column->setType(active_flag ? PgSqlType("boolean") : data_type->getPgSQLType());
+		column->setType(active_flag ? PgSqlType("boolean") : effectivity_type.isEmpty() ? data_type->getPgSQLType() : PgSqlType(effectivity_type));
 
 		if(active_flag || expression_rb->isChecked())
 			column->setDefaultValue(def_value_txt->toPlainText());
