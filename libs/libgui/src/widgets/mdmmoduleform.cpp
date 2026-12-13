@@ -292,6 +292,9 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	QWidget effectivity_options;
 	QGridLayout effectivity_layout(&effectivity_options);
 	effectivity_layout.setContentsMargins(0, 0, 0, 0);
+	QCheckBox unique_effectivity(tr("UNIQUE"), &effectivity_options);
+	unique_effectivity.setObjectName(QStringLiteral("mdm_optional_effectivity_unique"));
+	unique_effectivity.setChecked(true);
 	QCheckBox no_overlap(tr("No overlap"), &effectivity_options);
 	no_overlap.setObjectName(QStringLiteral("mdm_optional_no_overlap"));
 	no_overlap.setChecked(true);
@@ -312,8 +315,9 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		effectivity_checkboxes.emplace_back(include, not_null);
 		effectivity_columns.push_back(include);
 	}
-	effectivity_layout.addWidget(&no_overlap, 2, 0, 1, 4);
-	configureEffectivityOptions(effectivity_columns, &no_overlap);
+	effectivity_layout.addWidget(&unique_effectivity, 2, 0, 1, 4);
+	effectivity_layout.addWidget(&no_overlap, 3, 0, 1, 4);
+	configureEffectivityOptions(effectivity_columns, &unique_effectivity, &no_overlap);
 	QListWidget translated_columns;
 	translated_columns.setObjectName(QStringLiteral("mdm_translated_columns"));
 	translated_columns.setMaximumHeight(135);
@@ -620,6 +624,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				if(not_null->isChecked())
 					options.required_effectivity << include->text();
 			}
+			options.unique_effectivity = unique_effectivity.isChecked();
 			addStandardColumns(model, table.get(), selected, full, options, translated_owner, selected_columns);
 			const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&
 					no_overlap.isChecked() && hasEffectivityPair(options.effectivity);

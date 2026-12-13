@@ -200,7 +200,7 @@ void ColumnWidget::applyConfiguration()
 		const auto kind = Mdm::standardColumnKind(module);
 		const auto effectivity_type = Mdm::effectivityColumnType(kind, name);
 		if(!Mdm::effectivityColumnType(kind, column->getName()).isEmpty() && name != column->getName() &&
-				Mdm::standardEffectivityConstraint(module))
+				(Mdm::standardEffectivityConstraint(module) || Mdm::standardEffectivityUnique(module, column->getName())))
 			throw Exception(tr("Remove the standard effectivity constraint before renaming its bounds."),
 							ErrorCode::AsgInvalidNameObject, PGM_FUNC, PGM_FILE, PGM_LINE);
 		if(!effectivity_type.isEmpty())

@@ -382,12 +382,21 @@ void TableWidget::configureStandardColumns(Table *table)
 		}
 		if(!effectivity_columns.empty())
 		{
+			standard_effectivity_unique = new QCheckBox(tr("UNIQUE"), options);
+			standard_effectivity_unique->setObjectName(QStringLiteral("mdm_standard_effectivity_unique"));
+			initial_effectivity_unique = included_period_columns.size() != 1 ||
+					Mdm::standardEffectivityUnique(table, included_period_columns.front());
+			standard_effectivity_unique->setChecked(initial_effectivity_unique);
 			standard_no_overlap = new QCheckBox(tr("No overlap"), options);
 			standard_no_overlap->setObjectName(QStringLiteral("mdm_standard_no_overlap"));
 			initial_no_overlap = !Mdm::hasEffectivityPair(included_period_columns) || Mdm::standardEffectivityConstraint(table);
 			standard_no_overlap->setChecked(initial_no_overlap);
-			options_layout->addWidget(standard_no_overlap);
-			Mdm::configureEffectivityOptions(effectivity_columns, standard_no_overlap, editable);
+			auto *constraints_layout = new QVBoxLayout;
+			constraints_layout->setContentsMargins(24, 0, 0, 0);
+			constraints_layout->addWidget(standard_effectivity_unique);
+			constraints_layout->addWidget(standard_no_overlap);
+			options_layout->addLayout(constraints_layout);
+			Mdm::configureEffectivityOptions(effectivity_columns, standard_effectivity_unique, standard_no_overlap, editable);
 		}
 		layout->addWidget(options);
 	}
@@ -1111,6 +1120,7 @@ void TableWidget::applyConfiguration()
 		PartitioningType part_type;
 		std::vector<Mdm::OptionalColumnChange> standard_changes;
 		bool period_changed = false;
+		int period_column_count = 0;
 		for(const auto &setting : standard_column_settings)
 		{
 			const bool included = setting.checkbox->isChecked();
@@ -1119,18 +1129,22 @@ void TableWidget::applyConfiguration()
 					(not_null && *not_null != setting.initially_not_null))
 				standard_changes.push_back({setting.group, included, not_null});
 			period_changed |= setting.group.effectivity && setting.checkbox->checkState() != setting.initial_state;
+			if(setting.group.effectivity && included)
+				++period_column_count;
 		}
-		const auto no_overlap = standard_no_overlap && (period_changed || standard_no_overlap->isChecked() != initial_no_overlap) ?
-				std::optional<bool>(standard_no_overlap->isChecked()) : std::nullopt;
+		const auto *constraint_checkbox = period_column_count == 1 ? standard_effectivity_unique : standard_no_overlap;
+		const bool initial_constraint_state = period_column_count == 1 ? initial_effectivity_unique : initial_no_overlap;
+		const auto effectivity_constraint = constraint_checkbox && (period_changed || constraint_checkbox->isChecked() != initial_constraint_state) ?
+				std::optional<bool>(constraint_checkbox->isChecked()) : std::nullopt;
 		const auto show_standard_error = [&](const QString &error) {
 			standard_columns_error->setText(error);
 			standard_columns_error->show();
 			attributes_tbw->setCurrentWidget(standard_columns_tab);
 		};
-		if(!standard_changes.empty() || no_overlap)
+		if(!standard_changes.empty() || effectivity_constraint)
 		{
 			const auto error = Mdm::updateOptionalColumns(model, op_list, static_cast<Table *>(this->object),
-															 *standard_column_kind, standard_changes, true, no_overlap);
+																	 *standard_column_kind, standard_changes, true, effectivity_constraint);
 			if(!error.isEmpty())
 			{
 				show_standard_error(error);
@@ -1243,9 +1257,9 @@ void TableWidget::applyConfiguration()
 			table->removeObject(pk);
 		}
 
-		if(!standard_changes.empty() || no_overlap)
+		if(!standard_changes.empty() || effectivity_constraint)
 		{
-			const auto error = Mdm::updateOptionalColumns(model, op_list, aux_tab, *standard_column_kind, standard_changes, false, no_overlap);
+			const auto error = Mdm::updateOptionalColumns(model, op_list, aux_tab, *standard_column_kind, standard_changes, false, effectivity_constraint);
 			if(!error.isEmpty())
 			{
 				show_standard_error(error);

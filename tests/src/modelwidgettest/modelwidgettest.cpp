@@ -5218,7 +5218,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		{"rating", "rat", "", "rating_d", "rat_", "integer", TableKind::Dictionary, 11},
 		{"category", "cat", "", "category_e", "cat_", "smallint", TableKind::Enum, 3},
 		{"history", "his", "", "history_r", "his_", "bigint", TableKind::Register, 3},
-		{"postalAddress", "adr", "cusatr", "cusatr_postalAddress", "cusatradr_", "bigint", TableKind::Business, 5}
+		{"postalAddress", "adr", "cusatr", "cusatr_postalAddress", "cusatradr_", "bigint", TableKind::Business, 6}
 	};
 	for(const auto &scenario : scenarios)
 	{
@@ -5238,7 +5238,9 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			purpose->button(static_cast<int>(scenario.kind))->setChecked(true);
 			const bool has_effectivity = scenario.kind == TableKind::Business || scenario.kind == TableKind::Dictionary;
 			auto *no_overlap = form->findChild<QCheckBox *>("mdm_optional_no_overlap");
+			auto *unique_effectivity = form->findChild<QCheckBox *>("mdm_optional_effectivity_unique");
 			effectivity_defaults_correct &= no_overlap && no_overlap->isChecked() && !no_overlap->isEnabled();
+			effectivity_defaults_correct &= unique_effectivity && unique_effectivity->isChecked() && !unique_effectivity->isEnabled();
 			for(const QString &column : {QString("effectiveDate"), QString("expiryDate"), QString("effectiveDati"), QString("expiryDati")})
 			{
 				auto *include = form->findChild<QCheckBox *>("mdm_optional_" + column);
@@ -5246,7 +5248,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 				effectivity_defaults_correct &= include && not_null && include->isVisible() == has_effectivity &&
 						!include->isChecked() && !not_null->isChecked() && !not_null->isEnabled();
 				if(include && not_null && ((scenario.name == "rating" && column.endsWith("Dati")) ||
-									   (scenario.name == "customer" && column == "expiryDate")))
+									   (scenario.name == "customer" && column == "expiryDate") ||
+									   (scenario.name == "postalAddress" && column == "effectiveDati")))
 				{
 					include->setChecked(true);
 					if(column.endsWith("Date"))
@@ -5254,7 +5257,12 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 				}
 			}
 			if(scenario.name == "rating")
-				effectivity_defaults_correct &= no_overlap->isEnabled() && !form->findChild<QCheckBox *>("mdm_optional_effectiveDate")->isEnabled();
+				effectivity_defaults_correct &= no_overlap->isEnabled() && !unique_effectivity->isEnabled() &&
+						!form->findChild<QCheckBox *>("mdm_optional_effectiveDate")->isEnabled();
+			if(scenario.name == "customer" || scenario.name == "postalAddress")
+				effectivity_defaults_correct &= !no_overlap->isEnabled() && unique_effectivity->isEnabled() && unique_effectivity->isChecked();
+			if(scenario.name == "postalAddress")
+				unique_effectivity->setChecked(false);
 			if(scenario.name == "status")
 				form->findChild<QCheckBox *>("mdm_optional_active")->setChecked(false);
 			if(scenario.kind == TableKind::Enum)
@@ -5341,6 +5349,12 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(Mdm::hasOnlyCatalogColumns(rating));
 	auto *customer = model->getTable("public.customer");
 	check_column(customer, "expiryDate", "date", true);
+	auto *customer_date_key = customer->getConstraint("cus_expiryDate_u");
+	QVERIFY(customer_date_key && customer_date_key->getConstraintType() == ConstraintType::Unique);
+	QCOMPARE(customer_date_key->getColumns(Constraint::SourceCols), (std::vector<Column *>{customer->getColumn("expiryDate")}));
+	auto *postal_address = model->getTable("public.cusatr_postalAddress");
+	check_column(postal_address, "effectiveDati", "timestamptz", false);
+	QVERIFY(!postal_address->getConstraint("cusatradr_effectiveDati_u"));
 	QVERIFY(!customer->getColumn("expiryDati"));
 	QVERIFY(!Mdm::standardEffectivityConstraint(customer));
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
@@ -5490,7 +5504,13 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	};
 	edit_standard_columns(dictionary, {{"effectiveDate", true}, {"not_null_effectiveDate", true}});
 	check_column(dictionary, "effectiveDate", "date", true);
+	QVERIFY(dictionary->getConstraint("sts_effectiveDate_u"));
+	edit_standard_columns(dictionary, {{"effectivity_unique", false}});
+	QVERIFY(dictionary->getColumn("effectiveDate") && !dictionary->getConstraint("sts_effectiveDate_u"));
+	edit_standard_columns(dictionary, {{"effectivity_unique", true}});
+	QVERIFY(dictionary->getConstraint("sts_effectiveDate_u"));
 	edit_standard_columns(dictionary, {{"expiryDate", true}});
+	QVERIFY(!dictionary->getConstraint("sts_effectiveDate_u") && !dictionary->getConstraint("sts_expiryDate_u"));
 	auto *effectivity = Mdm::standardEffectivityConstraint(dictionary);
 	QVERIFY(effectivity);
 	QCOMPARE(effectivity->getExcludeElement(0).getExpression(), QStringLiteral("daterange(\"effectiveDate\", \"expiryDate\", '[]')"));
@@ -5507,10 +5527,15 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	edit_standard_columns(dictionary, {{"effectiveDate", false}});
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
 	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
+	QVERIFY(dictionary->getConstraint("sts_expiryDate_u"));
 	widget->getOperationList()->undoOperation();
 	QVERIFY(dictionary->getColumn("effectiveDate") && Mdm::standardEffectivityConstraint(dictionary));
+	QVERIFY(!dictionary->getConstraint("sts_expiryDate_u"));
 	widget->getOperationList()->redoOperation();
 	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
+	QVERIFY(dictionary->getConstraint("sts_expiryDate_u"));
+	edit_standard_columns(dictionary, {{"expiryDate", false}});
+	QVERIFY(!dictionary->getColumn("expiryDate") && !dictionary->getConstraint("sts_expiryDate_u"));
 	edit_standard_columns(dictionary, {{"ordinal", false}, {"activeFlag", true}});
 	QVERIFY(!dictionary->getColumn("ordinal"));
 	QVERIFY(!dictionary->getConstraint("sts_ordinal_u"));
@@ -5553,6 +5578,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(restored.getTable("public.rating_d"), "effectiveDati", "timestamptz", false);
 	QVERIFY(Mdm::standardEffectivityConstraint(restored.getTable("public.rating_d")));
 	check_column(restored.getTable("public.customer"), "expiryDate", "date", true);
+	QVERIFY(restored.getTable("public.customer")->getConstraint("cus_expiryDate_u"));
 	auto *restored_dictionary = restored.getTable("public.status_d");
 	check_column(restored_dictionary, "activeFlag", "boolean", true);
 	check_column(restored_dictionary, "ordinal", "integer", true);
