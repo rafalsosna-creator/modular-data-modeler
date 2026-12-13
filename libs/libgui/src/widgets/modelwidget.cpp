@@ -1039,21 +1039,12 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 
 		if(!m_event)
 			return false;
-		if(evt_scene == scene && !mdm_drag_kind && !diagram_drag_object && !panning_mode &&
-				viewport->isInteractive() && !db_model->isProtected())
+		const bool diagram_click = evt_scene == scene && !mdm_drag_kind && !diagram_drag_object &&
+				!panning_mode && viewport->isInteractive();
+		if(diagram_click && !scene->isRelationshipLineVisible() && handleDiagramTableClick(event->type(), m_event))
+			return true;
+		if(diagram_click && !db_model->isProtected())
 		{
-			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::RightButton)
-				if(const auto selection = Mdm::constraintSelection(selected_objects); selection.table)
-				{
-					const auto *table = static_cast<TableView *>(selection.table->getOverlyingObject());
-					const auto link = diagramLinkAt(m_event->scenePos(), 6.0 / viewport->transform().m11());
-					if((table && table->scene() == scene && table->sceneBoundingRect().contains(m_event->scenePos())) ||
-							(link.relationship && link.relationship->isSelected()))
-					{
-						QTimer::singleShot(0, this, &ModelWidget::showObjectMenu);
-						return true;
-					}
-				}
 			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::LeftButton &&
 					m_event->modifiers() == Qt::ControlModifier && !scene->isRelationshipLineVisible())
 				for(auto *item : scene->items(m_event->scenePos()))
@@ -1432,6 +1423,53 @@ void ModelWidget::createDiagramConstraint(ConstraintType type)
 	{
 		Messagebox::error(error, PGM_FUNC, PGM_FILE, PGM_LINE);
 	}
+}
+
+bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
+{
+	const bool right_click = type == QEvent::GraphicsSceneMousePress && event->button() == Qt::RightButton;
+	const bool double_click = type == QEvent::GraphicsSceneMouseDoubleClick && event->button() == Qt::LeftButton &&
+			event->modifiers() == Qt::NoModifier;
+	if(!right_click && !double_click)
+		return false;
+
+	if(right_click && std::any_of(scenes.cbegin(), scenes.cend(), [](const ObjectsScene *diagram) {
+		const auto items = diagram->selectedItems();
+		return std::any_of(items.cbegin(), items.cend(), [](const QGraphicsItem *item) {
+			return dynamic_cast<const BaseObjectView *>(item);
+		});
+	}))
+	{
+		new_obj_overlay_wgt->hide();
+		QTimer::singleShot(0, this, [this]() {
+			configureObjectSelection();
+			showObjectMenu();
+		});
+		return true;
+	}
+
+	const auto position = event->scenePos();
+	for(auto *item : scene->items(position))
+		if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()); table && table->sceneBoundingRect().contains(position))
+		{
+			new_obj_overlay_wgt->hide();
+			if(double_click)
+			{
+				const auto field = diagramFieldAt(position);
+				if(!scene->mdmConstraintAt(position) && (!field.view || diagramFieldModifier(field) != Qt::NoModifier))
+					handleObjectDoubleClick(static_cast<BaseGraphicObject *>(table->getUnderlyingObject()));
+			}
+			else
+				QTimer::singleShot(0, this, [this, clicked = QPointer<TableView>(table)]() {
+					if(!clicked || clicked->scene() != scene)
+						return;
+					configurePopupMenu(clicked->getUnderlyingObject());
+					showObjectMenu();
+					configureObjectSelection();
+				});
+			return true;
+		}
+	return false;
 }
 
 bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)

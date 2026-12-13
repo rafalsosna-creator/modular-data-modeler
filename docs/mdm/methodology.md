@@ -143,7 +143,9 @@ The editor numbers `CHECK` and `EXCLUDE` together for each module, starting at 1
 
 Click **Constraints** to collapse or expand the list under the columns. The badges stay visible while the list is collapsed. Hover over a badge or list entry to highlight the constraint everywhere it appears in the module and see its SQL definition. Click a badge or list entry to open the existing editor. **Delete** removes an existing constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo.
 
-Use **Ctrl**+click to select columns, folded catalog rows and physical FK lines together. A plain click on a module or relationship leaves it unselected. To build a constraint, right-click the module or a selected FK line and choose **New → Unique (UK)**, **Check** or **Exclude**. All selected columns and FK source columns must come from the same module. The dialog previews the full name as you type its camelCase label. Drag the selected columns to order them for a unique key.
+Double-click a table header or empty area inside the table to open its editor. A right-click opens the menu for the current selection. With an empty selection, right-click a table to open its menu without selecting it.
+
+Use **Ctrl**+click to select columns, folded catalog rows and physical FK lines together. A plain click on a module or relationship leaves it unselected. To build a constraint, open the selection's context menu and choose **New → Unique (UK)**, **Check** or **Exclude**. All selected columns and FK source columns must come from the same module. The dialog previews the full name as you type its camelCase label. Drag the selected columns to order them for a unique key.
 
 CHECK presets cover at most one, exactly one, all or none, and at least one non-null value. **Valid period** compares two `date` or two `timestamptz` columns. For a standard effective/expiry pair, the editor uses the effective field as the lower bound. For other names it uses selection order. **Custom** opens the native expression editor with the selected column names separated by commas.
 

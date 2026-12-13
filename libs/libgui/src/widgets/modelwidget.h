@@ -327,6 +327,7 @@ class __libgui ModelWidget: public QWidget {
 		RelationshipView *diagramOptionalityAt(const QPointF &position);
 		DiagramField diagramFieldAt(const QPointF &position);
 		Qt::KeyboardModifier diagramFieldModifier(const DiagramField &field) const;
+		bool handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		bool handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		void toggleDiagramRelationshipOptionality(BaseRelationship *relationship);

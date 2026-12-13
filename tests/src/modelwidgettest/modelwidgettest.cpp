@@ -137,6 +137,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void createsAndPersistsDefaultRoot();
 		void showsAndEditsMdmConstraints();
 		void createsMdmConstraintsFromSelection();
+		void opensTableEditorAndContextMenuWithoutSelecting();
 		void connectsAndRewiresExistingMdmModules();
 		void drawsMembershipEndpointDuringTableDrag();
 		void mdmRoutingMovesAcrossTableSidesWithFewestBends();
@@ -6369,6 +6370,83 @@ void ModelWidgetTest::createsMdmConstraintsFromSelection()
 	loaded.loadModel(file);
 	QVERIFY(loaded.getTable("public.booking")->getConstraint("bkg_period_e"));
 	QVERIFY(Mdm::systemOperator(&loaded, "=", PgSqlType("integer"), PgSqlType("integer"))->isSystemObject());
+}
+
+void ModelWidgetTest::opensTableEditorAndContextMenuWithoutSelecting()
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto create_table = [&](const QString &name, const QString &mnemonic, const QPointF &position) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model->getSchema("public"));
+		table->setPosition(position);
+		auto *key = new Column;
+		key->setName(mnemonic + '_');
+		key->setType(PgSqlType("integer"));
+		table->addColumn(key);
+		auto *primary = new Constraint;
+		primary->setName(key->getName());
+		primary->setConstraintType(ConstraintType::PrimaryKey);
+		primary->addColumn(key, Constraint::SourceCols);
+		table->addConstraint(primary);
+		model->addTable(table);
+		return table;
+	};
+	auto *booking = create_table("booking", "bkg", {60, 110});
+	auto *room = create_table("room", "rom", {405, 110});
+	auto *booking_view = static_cast<TableView *>(booking->getOverlyingObject());
+	auto *room_view = static_cast<TableView *>(room->getOverlyingObject());
+	auto *scene = widget.getScene();
+	auto *viewport = widget.getViewport();
+	widget.resize(1000, 650);
+	widget.show();
+	scene->setSceneRect(QRectF(-100, -100, 900, 600));
+	viewport->centerOn(320, 220);
+	const auto title = viewport->mapFromScene(booking_view->sceneBoundingRect().topLeft() + QPointF(20, 12));
+	QVERIFY(viewport->viewport()->rect().contains(title));
+
+	const auto check_menu = [&](Table *expected, bool room_selected) {
+		bool opened = false;
+		QTimer poll;
+		QObject::connect(&poll, &QTimer::timeout, &widget, [&]() {
+			auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+			if(!menu)
+				return;
+			const auto close = qScopeGuard([&]() { menu->close(); });
+			QCOMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{expected}));
+			QVERIFY(!booking_view->isSelected());
+			QCOMPARE(room_view->isSelected(), room_selected);
+			opened = true;
+		});
+		poll.start(10);
+		QTest::mouseClick(viewport->viewport(), Qt::RightButton, Qt::NoModifier, title);
+		QTRY_VERIFY_WITH_TIMEOUT(opened, 3000);
+		QVERIFY(!booking_view->isSelected());
+		QCOMPARE(room_view->isSelected(), room_selected);
+	};
+	check_menu(booking, false);
+	QVERIFY(widget.getSelectedObjects().empty());
+	room_view->setSelected(true);
+	check_menu(room, true);
+	QCOMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{room}));
+
+	scene->clearSelection();
+	bool editor_opened = false;
+	QTimer::singleShot(0, &widget, [&]() {
+		if(auto *editor = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+		{
+			const auto close = qScopeGuard([&]() { editor->reject(); });
+			const auto *name = editor->findChild<QLineEdit *>("name_edt");
+			QVERIFY(name);
+			QCOMPARE(name->text(), booking->getName());
+			editor_opened = true;
+		}
+	});
+	QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, title);
+	QVERIFY(editor_opened);
+	QVERIFY(scene->selectedItems().isEmpty());
 }
 
 void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
