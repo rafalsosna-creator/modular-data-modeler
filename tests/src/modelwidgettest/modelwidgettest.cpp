@@ -6761,6 +6761,36 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(!model->getTable("public.contactPerson"));
 	QVERIFY(!model->getRelationship("psn0sts_") && !model->getRelationship("ven_psn_contact"));
 	QCOMPARE(model->getTable("public.status_d"), status);
+
+	auto *membership_action = widget.findChild<QAction *>("mdm_membership");
+	QVERIFY(membership_action);
+	auto *status_view = static_cast<TableView *>(status->getOverlyingObject());
+	auto *scene = widget.getScene();
+	viewport->centerOn(320, 320);
+	const auto physical_count = model->getObjectCount(ObjectType::BaseRelationship);
+	dialogs = 0;
+	confirm_deletion.start(20);
+	membership_action->trigger();
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, center(vendor));
+	QTest::mouseMove(viewport->viewport(), center(status));
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, center(status));
+	confirm_deletion.stop();
+	QCOMPARE(dialogs, 0);
+	QCOMPARE(model->getTable("public.ven_status_d"), status);
+	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), physical_count);
+	scene->refreshModuleMemberships();
+	const auto membership_route = scene->moduleMembershipRoute(status_view);
+	QVERIFY(!membership_route.empty());
+	confirm_deletion.start(20);
+	QTest::mousePress(viewport->viewport(), Qt::LeftButton, Qt::AltModifier, viewport->mapFromScene(membership_route.front()));
+	QTest::mouseMove(viewport->viewport(), center(company));
+	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::AltModifier, center(company));
+	confirm_deletion.stop();
+	QCOMPARE(dialogs, 0);
+	QCOMPARE(model->getTable("public.com_status_d"), status);
+	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), physical_count);
+	widget.getOperationList()->undoOperation();
+	QCOMPARE(model->getTable("public.ven_status_d"), status);
 }
 
 void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
@@ -7842,8 +7872,10 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship_data()
 	QTest::addColumn<bool>("cancel");
 	QTest::addColumn<QString>("constraint_name");
 
-	QTest::newRow("membership") << QStringLiteral("mdm_membership") << QStringLiteral("customer")
-		<< QStringLiteral("_m") << QStringLiteral("cus") << false << false << false << QString();
+	for(const auto &suffix : {QString(), QStringLiteral("_d"), QStringLiteral("_e"), QStringLiteral("_r"), QStringLiteral("_m")})
+		QTest::newRow(qPrintable("membership " + (suffix.isEmpty() ? QStringLiteral("business") : suffix)))
+			<< QStringLiteral("mdm_membership") << QStringLiteral("customer")
+			<< suffix << QStringLiteral("cus") << false << false << false << QString();
 	QTest::newRow("ownership with namespace endpoint") << QStringLiteral("mdm_ownership") << QStringLiteral("cus_attribute_m")
 		<< QStringLiteral("_r") << QStringLiteral("cusatr") << false << true << false << QStringLiteral("cusatrval2__relatedItem");
 	QTest::newRow("ownership outside path") << QStringLiteral("mdm_ownership_outside_path") << QStringLiteral("cus_attribute_m")
@@ -7872,6 +7904,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QFETCH(bool, mandatory);
 	QFETCH(bool, cancel);
 	QFETCH(QString, constraint_name);
+	const bool membership = action_name == "mdm_membership";
 	const bool ownership = action_name == "mdm_ownership" || action_name == "mdm_ownership_outside_path";
 	const bool descriptive = action_name == "mdm_descriptive";
 
@@ -7897,7 +7930,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 		return table;
 	};
 	auto *customer = make_table("customer", "cus_", QPointF(0, 0));
-	auto *attributes = make_table("cus_attribute_m", "cusatr_", QPointF(0, 180));
+	auto *attributes = membership ? nullptr : make_table("cus_attribute_m", "cusatr_", QPointF(0, 180));
 	auto *source = start_name == "customer" ? customer : attributes;
 	widget.resize(1040, 740);
 	widget.show();
@@ -7920,6 +7953,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QTest::mouseMove(view->viewport(), to);
 
 	bool found_form = false, has_outside_path = false, shown_outside_path = false, shown_mandatory = false;
+	bool membership_choices = false;
 	QString shown_path, validation_error;
 	QTimer::singleShot(0, &widget, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -7941,8 +7975,14 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 		form->findChild<QLineEdit *>("mdm_module_mnemonic")->setText(cancel ? "12" : "val");
 		const QStringList suffixes {"", "_d", "_e", "_r", "_l", "_m"};
 		auto *purpose_box = form->findChild<QButtonGroup *>("mdm_module_purpose");
+		if(membership)
+		{
+			const auto buttons = purpose_box->buttons();
+			membership_choices = buttons.size() == 5 && purpose_box->checkedId() == 0 && !purpose_box->button(4) &&
+					std::all_of(buttons.begin(), buttons.end(), [](const auto *button) { return button->isEnabled(); });
+		}
 		purpose_box->button(suffixes.indexOf(purpose))->setChecked(true);
-		if(action_name != "mdm_membership")
+		if(!membership)
 		{
 			auto *mandatory_checkbox = form->findChild<QCheckBox *>("mdm_mandatory");
 			shown_mandatory = mandatory_checkbox->isChecked();
@@ -7958,6 +7998,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	});
 	QTest::mouseRelease(view->viewport(), Qt::LeftButton, Qt::NoModifier, to);
 	QVERIFY(found_form);
+	QVERIFY(!membership || membership_choices);
 	QCOMPARE(shown_path, path.isEmpty() ? QStringLiteral("Root") : path);
 	QCOMPARE(has_outside_path, ownership);
 	QCOMPARE(shown_outside_path, outside_path);
@@ -7978,13 +8019,18 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	QCOMPARE(created->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getName(), path + "val_");
 	QCOMPARE(created->getPrimaryKey()->getName(), path + "val_");
 	QVERIFY(QLineF(created->getPosition(), QPointF(480, 300)).length() < 3.0);
-	const bool membership = action_name == "mdm_membership";
 	const bool namespace_reference = action_name == "mdm_reference" && purpose == "_m";
 	const auto fk_name = (ownership ? QStringLiteral("cus__") : namespace_reference ? QStringLiteral("cus_") : path + "val_") + "relatedItem";
 	if(membership)
 	{
-		QCOMPARE(created->getColumnCount(), 1u);
+		if(purpose == "_m")
+			QCOMPARE(created->getColumnCount(), 1u);
 		QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 0u);
+		widget.getScene()->refreshModuleMemberships();
+		const auto edges = widget.getScene()->moduleMemberships();
+		QCOMPARE(edges.size(), 1);
+		QCOMPARE(edges.front().first->getUnderlyingObject(), source);
+		QCOMPARE(edges.front().second->getUnderlyingObject(), created);
 	}
 	else
 	{
@@ -8118,7 +8164,18 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 	loaded.loadModel(file);
 	QVERIFY(loaded.getTable(signature));
 	QCOMPARE(loaded.getObjectCount(ObjectType::BaseRelationship), membership ? 0u : 1u);
-	if(!membership)
+	if(membership)
+	{
+		ModelWidget reopened;
+		reopened.getDatabaseModel()->createSystemObjects(false);
+		reopened.loadModel(file);
+		reopened.getScene()->refreshModuleMemberships();
+		const auto edges = reopened.getScene()->moduleMemberships();
+		QCOMPARE(edges.size(), 1);
+		QCOMPARE(edges.front().first->getUnderlyingObject()->getSignature(), source->getSignature());
+		QCOMPARE(edges.front().second->getUnderlyingObject()->getSignature(), signature);
+	}
+	else
 	{
 		const auto link = Mdm::describeLink(loaded.getRelationship(0, ObjectType::BaseRelationship));
 		QVERIFY(link);

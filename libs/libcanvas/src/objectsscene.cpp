@@ -1176,14 +1176,6 @@ void ObjectsScene::updateModuleMemberships()
 {
 	membership_update_timer.stop();
 	updateFoldedCatalogs();
-	if(std::none_of(table_views.begin(), table_views.end(), [](BaseTableView *view) {
-		return Mdm::isNamespace(dynamic_cast<Table *>(view->getUnderlyingObject()));
-	}))
-	{
-		qDeleteAll(membership_paths);
-		membership_paths.clear();
-		return;
-	}
 
 	using Key = QPair<BaseObject *, QString>;
 	QHash<Key, BaseTableView *> modules;
@@ -1192,7 +1184,7 @@ void ObjectsScene::updateModuleMemberships()
 	{
 		auto *table = dynamic_cast<Table *>(view->getUnderlyingObject());
 		const auto module = Mdm::describe(table);
-		if(!module)
+		if(!module || Mdm::isLanguageExtension(table))
 			continue;
 
 		const Key key {table->getSchema(), module->fullMnemonic()};
@@ -1201,14 +1193,18 @@ void ObjectsScene::updateModuleMemberships()
 			visible_modules.emplace_back(view, *module);
 	}
 
-	QSet<QPair<BaseTableView *, BaseObject *>> drawn_owners;
+	QSet<QPair<BaseObject *, BaseObject *>> physical_hierarchy;
 	for(auto *view : rel_views)
 	{
-		if(!view->mdm_display_target || !view->isVisible())
+		auto *relationship = view->getUnderlyingObject();
+		const auto link = Mdm::describeLink(relationship);
+		if(!link || !link->in_path)
 			continue;
-		const auto link = Mdm::describeLink(view->getUnderlyingObject());
-		if(link && link->kind == Mdm::Kind::Ownership && link->in_path)
-			drawn_owners.insert({view->mdm_display_target, view->getUnderlyingObject()->getTable(BaseRelationship::SrcTable)});
+		auto *source = relationship->getTable(BaseRelationship::SrcTable);
+		if(link->kind == Mdm::Kind::Ownership)
+			physical_hierarchy.insert({link->graphical_target, source});
+		else if(link->kind == Mdm::Kind::Descriptive)
+			physical_hierarchy.insert({source, relationship->getTable(BaseRelationship::DstTable)});
 	}
 
 	const auto pen = RelationshipView::mdmLinePen();
@@ -1221,9 +1217,7 @@ void ObjectsScene::updateModuleMemberships()
 			continue;
 
 		auto *parent_table = static_cast<Table *>(parent_view->getUnderlyingObject());
-		if(!Mdm::isNamespace(child_table) && !Mdm::isNamespace(parent_table))
-			continue;
-		if(drawn_owners.contains({parent_view, child_table}))
+		if(physical_hierarchy.contains(QPair<BaseObject *, BaseObject *>{parent_table, child_table}))
 			continue;
 
 		const double size = 8 * BaseObjectView::getScreenDpiFactor();

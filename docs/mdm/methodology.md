@@ -80,7 +80,7 @@ For Module membership and the structural variants of Descriptive and Ownership, 
 
 | Kind | FK for this gesture |
 | --- | --- |
-| Module membership | No FK |
+| Module membership | Groups any two modules in the namespace without an FK. Either endpoint may be Business, Dictionary, Enum, Register or Namespace. A language extension (`_l`) belongs to its main module. |
 | Ownership | The new module contains the FK. It references the starting module or its resolved data-bearing ancestor if the start is `_m`. |
 | Descriptive | The starting module contains the FK. It references the new dictionary or enum module. |
 | Reference | The starting module contains the FK. It references the new target as allowed by the physical endpoint rules. |
@@ -107,7 +107,7 @@ An MDM relationship uses the name of its FK constraint. If several schemas reuse
 
 ### Create a standalone module
 
-Choose **New module** on the diagram toolbar. The radio buttons are ordered Business, Dictionary, Enum, Register, Translation and Namespace. The standalone form selects Business by default. When creating through a relationship, the form enables the compatible types. Enter the name and local mnemonic and choose a parent for a new independent module. The form derives the PK type and previews the table and key names.
+Choose **New module** on the diagram toolbar. The radio buttons are ordered Business, Dictionary, Enum, Register, Translation and Namespace. The standalone form selects Business by default. When creating through Module membership, the form defaults to Business and offers all five module types. It omits Translation. Other relationship forms enable compatible types and omit Translation when it is unavailable. Enter the name and local mnemonic and choose a parent for a new independent module. The form derives the PK type and previews the table and key names.
 
 New dictionaries preselect `description`, `ordinal` and `activeFlag`. In the table editor, the first three tabs are **Columns**, **Standard columns** and **General**.
 

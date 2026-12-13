@@ -522,7 +522,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 	const bool self_link = start == end;
 	require(starting && ending && (!self_link || ownership), tr("Choose supported modules with MDM primary keys."));
 	outside_path = ownership && (outside_path || self_link);
-	require(!membership || isNamespace(start) || isNamespace(end), tr("Module membership needs a namespace-only endpoint."));
+	require(!membership || (!isLanguageExtension(start) && !isLanguageExtension(end)), tr("Module membership needs two modules."));
 	require(!descriptive || isDictionary(end), tr("Descriptive needs a dictionary or enum as its structural child."));
 	const auto old_link = previous ? describeLink(previous) : std::nullopt;
 	auto *old_fk = old_link ? previous->getReferenceForeignKey() : nullptr;
@@ -548,8 +548,8 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 					tr("The catalog already has a Descriptive relationship to another parent. Remove that relationship manually before adding a new one."));
 			auto *former_parent = findModule(model, end->getSchema(), ending->path);
 			const bool replacing_membership = original_membership && original_membership->child == end;
-			const bool inferred_membership = former_parent && !isDefaultRoot(former_parent) && (isNamespace(former_parent) || isNamespace(end)) &&
-					!hasStructuralLink(model, end, Kind::Ownership);
+			const bool inferred_membership = former_parent && !isDefaultRoot(former_parent) && !isLanguageExtension(former_parent) &&
+					!hasStructuralLink(model, end, Kind::Ownership) && !hasStructuralLink(model, end, Kind::Descriptive);
 			require(!inferred_membership || replacing_membership,
 					tr("The module already has a membership parent. Reconnect that relationship to move it."));
 		}

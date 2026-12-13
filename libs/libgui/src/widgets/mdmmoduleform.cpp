@@ -137,23 +137,26 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	purpose_layout.setContentsMargins(0, 0, 0, 0);
 	QButtonGroup purpose(&form);
 	purpose.setObjectName(QStringLiteral("mdm_module_purpose"));
-	const bool allow_data = !membership || isNamespace(start);
 	const struct { TableKind kind; QString label; bool enabled; } purposes[] = {
-		{TableKind::Business, tr("Business"), !descriptive && allow_data},
-		{TableKind::Dictionary, tr("Dictionary (_d)"), allow_data},
-		{TableKind::Enum, tr("Enum (_e)"), allow_data},
-		{TableKind::Register, tr("Register (_r)"), !descriptive && allow_data},
+		{TableKind::Business, tr("Business"), !descriptive},
+		{TableKind::Dictionary, tr("Dictionary (_d)"), true},
+		{TableKind::Enum, tr("Enum (_e)"), true},
+		{TableKind::Register, tr("Register (_r)"), !descriptive},
 		{TableKind::Translation, tr("Translation (_l)"), standalone || (ownership && !outside_path_selected && starting_module && !isNamespace(start))},
 		{TableKind::Namespace, tr("Namespace (_m)"), standalone || membership || reference}
 	};
+	int slot = 0;
 	for(const auto &item : purposes)
 	{
+		if(item.kind == TableKind::Translation && !item.enabled)
+			continue;
 		const int index = static_cast<int>(item.kind);
 		auto *button = new QRadioButton(item.label, &purpose_buttons);
 		const bool enabled = item.enabled && (!translation_target || item.kind == TableKind::Translation);
 		button->setEnabled(enabled);
 		purpose.addButton(button, index);
-		purpose_layout.addWidget(button, index / 3, index % 3);
+		purpose_layout.addWidget(button, slot / 3, slot % 3);
+		++slot;
 		if(enabled && purpose.checkedId() < 0)
 			button->setChecked(true);
 	}
@@ -483,6 +486,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			{
 				require(model->getTable(source_signature) == start, tr("The starting module is no longer available for editing."));
 				require(starting_module.has_value(), tr("The starting table needs a primary key with an MDM mnemonic."));
+				require(!membership || !isLanguageExtension(start), tr("Module membership needs two modules."));
 			}
 			auto *schema = selected_schema();
 			require(schema && !schema->isProtected(), tr("Choose an editable schema."));
