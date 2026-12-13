@@ -7805,6 +7805,17 @@ void ModelWidgetTest::mdmRoutingMovesAcrossTableSidesWithFewestBends()
 		const auto position = RelationshipView::anchorGeometry(small_table, anchor).first;
 		QVERIFY(QLineF(corner, position).length() > RoundedRectItem::DefaultRadius);
 	}
+	const auto grid = ObjectsScene::getGridSize();
+	const QRectF normal_table(0, 0, 8 * grid, 8 * grid);
+	const QRectF large_table(0, 0, 160 * grid, 120 * grid);
+	const auto corner_distance = [](const QRectF &bounds, DiagramSide side, bool snap) {
+		const auto corner = side == DiagramSide::Right || side == DiagramSide::Bottom ? bounds.bottomRight() : bounds.topLeft();
+		const auto anchor = RelationshipView::anchorOnSide(bounds, side, corner, snap);
+		return QLineF(corner, RelationshipView::anchorGeometry(bounds, anchor).first).length();
+	};
+	for(const auto side : {DiagramSide::Left, DiagramSide::Top, DiagramSide::Right, DiagramSide::Bottom})
+		for(bool snap : {false, true})
+			QVERIFY(std::abs(corner_distance(normal_table, side, snap) - corner_distance(large_table, side, snap)) < 0.01);
 
 	DiagramLayout pinned;
 	pinned.anchors[1] = {DiagramSide::Bottom, 0.2};

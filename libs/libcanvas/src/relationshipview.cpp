@@ -393,7 +393,7 @@ static double minimumMdmAnchorOffset(double side_length)
 {
 	const double corner_clearance = RoundedRectItem::DefaultRadius + 6 * BaseObjectView::getScreenDpiFactor() *
 									std::max(1.0, BaseObjectView::getFontFactor());
-	return side_length > 0 ? std::clamp(corner_clearance / side_length, 0.05, 0.5) : 0.5;
+	return side_length > 0 ? std::min(corner_clearance / side_length, 0.5) : 0.5;
 }
 
 DiagramAnchor RelationshipView::anchorOnSide(const QRectF &bounds, DiagramSide side, const QPointF &position, bool snap)
