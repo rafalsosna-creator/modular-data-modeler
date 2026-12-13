@@ -119,7 +119,7 @@ void addColumnGroup(DatabaseModel *model, Table *table, Mdm::TableKind kind, con
 					table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType() : PgSqlType::parseString(group.type);
 		if(!source && type.isSerialType())
 			type = type.getAliasType();
-		const bool mandatory = source ? source->isNotNull() : not_null.value_or(false);
+		const bool mandatory = source ? source->isNotNull() : not_null.value_or(Mdm::isRequiredDictionaryColumn(kind, name));
 		addColumn(table, name, type, mandatory, source ? source->getCollation() : nullptr, operations);
 	}
 }
@@ -159,6 +159,11 @@ std::optional<Mdm::TableKind> Mdm::standardColumnKind(Table *table)
 	return TableKind::Business;
 }
 
+bool Mdm::isRequiredDictionaryColumn(std::optional<TableKind> kind, const QString &name)
+{
+	return kind == TableKind::Dictionary && (name == "ordinal" || name == "activeFlag");
+}
+
 bool Mdm::hasCustomAuditColumns(Table *table)
 {
 	const auto name = table->getName();
@@ -178,7 +183,7 @@ std::vector<Mdm::OptionalColumnGroup> Mdm::optionalColumnGroups(TableKind kind, 
 	switch(kind)
 	{
 		case TableKind::Dictionary:
-			groups = {{{"description"}, "varchar", &ColumnOptions::description},
+			groups = {{{"description"}, "varchar(2000)", &ColumnOptions::description},
 					{{"ordinal"}, {}, &ColumnOptions::ordinal},
 					{{"activeFlag"}, "boolean", &ColumnOptions::active_flag}};
 			break;

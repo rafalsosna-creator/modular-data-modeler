@@ -55,6 +55,7 @@
 #include "utilsns.h"
 #include "baseform.h"
 #include "baseobjectwidget.h"
+#include "columnwidget.h"
 #include "databasemodel.h"
 #include "schema.h"
 #include "table.h"
@@ -5217,7 +5218,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		{"rating", "rat", "", "rating_d", "rat_", "integer", TableKind::Dictionary, 11},
 		{"category", "cat", "", "category_e", "cat_", "smallint", TableKind::Enum, 3},
 		{"history", "his", "", "history_r", "his_", "bigint", TableKind::Register, 3},
-		{"address", "adr", "cusatr", "cusatr_address", "cusatradr_", "bigint", TableKind::Business, 5}
+		{"postalAddress", "adr", "cusatr", "cusatr_postalAddress", "cusatradr_", "bigint", TableKind::Business, 5}
 	};
 	for(const auto &scenario : scenarios)
 	{
@@ -5262,7 +5263,23 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			preview = form->findChild<QLabel *>("mdm_name_preview")->text();
 			const auto fk_options = form->findChild<QCheckBox *>("mdm_mandatory");
 			foreign_key_visible = fk_options && fk_options->isVisible();
-			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			auto *accept = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+			if(scenario.name == "postalAddress")
+			{
+				auto *name = form->findChild<QLineEdit *>("mdm_module_name");
+				for(const auto *invalid : {"PostalAddress", "postal_address"})
+				{
+					name->setText(invalid);
+					accept->click();
+					if(form->result() == QDialog::Accepted)
+					{
+						error = QString("Accepted invalid module name %1").arg(invalid);
+						return;
+					}
+				}
+				name->setText(scenario.name);
+			}
+			accept->click();
 			if(form->result() != QDialog::Accepted)
 			{
 				error = form->findChild<QLabel *>("mdm_form_error")->text();
@@ -5289,9 +5306,9 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 
 	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 0u);
 	widget->getOperationList()->undoOperation();
-	QVERIFY(!model->getTable("public.cusatr_address"));
+	QVERIFY(!model->getTable("public.cusatr_postalAddress"));
 	widget->getOperationList()->redoOperation();
-	QVERIFY(model->getTable("public.cusatr_address"));
+	QVERIFY(model->getTable("public.cusatr_postalAddress"));
 
 	auto *dictionary = model->getTable("public.status_d");
 	QVERIFY(dictionary && dictionary->getColumn("createdDati") && dictionary->getColumn("changedDati"));
@@ -5307,8 +5324,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(dictionary, "stdusr_changed", "bigint", false);
 	check_column(dictionary, "createdDati", "timestamp with time zone", true);
 	check_column(dictionary, "changedDati", "timestamp with time zone", false);
-	check_column(dictionary, "description", "varchar", false);
-	check_column(dictionary, "ordinal", "integer", false);
+	check_column(dictionary, "description", "varchar(2000)", false);
+	check_column(dictionary, "ordinal", "integer", true);
 	auto *rating = model->getTable("public.rating_d");
 	check_column(rating, "effectiveDate", "date", true);
 	check_column(rating, "effectiveDati", "timestamptz", false);
@@ -5317,9 +5334,28 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(customer, "expiryDate", "date", true);
 	check_column(customer, "expiryDati", "timestamptz", false);
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
-	check_column(rating, "description", "varchar", false);
-	check_column(rating, "ordinal", "integer", false);
-	check_column(rating, "activeFlag", "boolean", false);
+	check_column(rating, "description", "varchar(2000)", false);
+	check_column(rating, "ordinal", "integer", true);
+	check_column(rating, "activeFlag", "boolean", true);
+	for(const auto *name : {"ordinal", "activeFlag"})
+	{
+		const bool active_flag = QString(name) == "activeFlag";
+		auto *column = rating->getColumn(name);
+		column->setNotNull(false);
+		if(active_flag)
+			column->setType(PgSqlType("text"));
+		ColumnWidget editor;
+		editor.setAttributes(model, widget->getOperationList(), rating, column);
+		auto *not_null = editor.findChild<QCheckBox *>("notnull_chk");
+		QVERIFY(not_null->isChecked());
+		QVERIFY(!not_null->isEnabled());
+		auto *type = editor.findChild<PgSQLTypeWidget *>();
+		QCOMPARE(type->isEnabled(), !active_flag);
+		if(active_flag)
+			QCOMPARE(type->getPgSQLType().getTypeSql(), QString("boolean"));
+		editor.applyConfiguration();
+		check_column(rating, name, active_flag ? "boolean" : "integer", true);
+	}
 	auto *category = model->getTable("public.category_e");
 	check_column(category, "label", "varchar(60)", true);
 	check_column(category, "code", "varchar(30)", false);
@@ -5454,14 +5490,32 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
 	edit_standard_columns(dictionary, {{"ordinal", false}, {"activeFlag", true}});
 	QVERIFY(!dictionary->getColumn("ordinal"));
-	check_column(dictionary, "activeFlag", "boolean", false);
+	check_column(dictionary, "activeFlag", "boolean", true);
 	widget->getOperationList()->undoOperation();
-	check_column(dictionary, "ordinal", "integer", false);
+	check_column(dictionary, "ordinal", "integer", true);
 	QVERIFY(!dictionary->getColumn("activeFlag"));
+
+	bool quick_standard_fields_locked = false;
+	QTimer::singleShot(0, &window, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form || form->objectName() != "mdm_column_form")
+			return;
+		form->findChild<QLineEdit *>("mdm_column_name")->setText("activeFlag");
+		auto *type = form->findChild<QComboBox *>("mdm_column_type");
+		auto *optional = form->findChild<QCheckBox *>("mdm_column_optional");
+		quick_standard_fields_locked = !optional->isEnabled() && !optional->isChecked() &&
+									   !type->isEnabled() && type->currentText() == "boolean";
+		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+		if(form->result() != QDialog::Accepted)
+			form->reject();
+	});
+	widget->showObjectForm(ObjectType::Column, nullptr, dictionary);
+	QVERIFY(quick_standard_fields_locked);
+	check_column(dictionary, "activeFlag", "boolean", true);
 
 	edit_standard_columns(extension, {{"name", false}, {"description", true}});
 	QVERIFY(!extension->getColumn("name"));
-	check_column(extension, "description", "varchar", false);
+	check_column(extension, "description", "varchar(2000)", false);
 	check_column(extension, "languageCode", "varchar(35)", true);
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
@@ -5472,10 +5526,14 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	restored.loadModel(file);
 	check_column(restored.getTable("public.rating_d"), "effectiveDati", "timestamptz", false);
 	check_column(restored.getTable("public.customer"), "expiryDate", "date", true);
+	auto *restored_dictionary = restored.getTable("public.status_d");
+	check_column(restored_dictionary, "activeFlag", "boolean", true);
+	check_column(restored_dictionary, "ordinal", "integer", true);
+	check_column(restored_dictionary, "description", "varchar(2000)", false);
 	auto *restored_extension = restored.getTable("public.status_l");
 	QVERIFY(restored_extension);
 	QVERIFY(!restored_extension->getColumn("name"));
-	check_column(restored_extension, "description", "varchar", false);
+	check_column(restored_extension, "description", "varchar(2000)", false);
 	check_column(restored_extension, "languageCode", "varchar(35)", true);
 	widget->getOperationList()->undoOperation();
 	check_column(extension, "name", "varchar(120)", true);

@@ -521,9 +521,10 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				form.accept();
 				return;
 			}
-			static const QRegularExpression name_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9_]*$"));
+			static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
 			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
-			require(translation || name_pattern.match(name.text().trimmed()).hasMatch(), tr("Enter a module name beginning with a letter."));
+			require(translation || name_pattern.match(name.text().trimmed()).hasMatch(),
+					tr("Use camelCase without underscores for the module name."));
 			require(translation || mnemonic_pattern.match(mnemonic.text()).hasMatch(), tr("Enter a three-character mnemonic beginning with a letter."));
 			const auto path = translated_module ? translated_module->path : current_path();
 			require(translation || !outside_path.isChecked() || path != starting_module->fullMnemonic(),

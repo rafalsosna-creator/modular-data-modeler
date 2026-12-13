@@ -222,10 +222,18 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	scale.setValidator(new QIntValidator(0, 1000, &scale));
 	const auto kind = standardColumnKind(table);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, [&](const QString &text) {
-		const auto effectivity_type = effectivityColumnType(kind, text.trimmed());
-		if(!effectivity_type.isEmpty())
+		const auto column_name = text.trimmed();
+		const bool required = isRequiredDictionaryColumn(kind, column_name);
+		const bool active_flag = required && column_name == "activeFlag";
+		const auto effectivity_type = effectivityColumnType(kind, column_name);
+		if(required)
+			optional.setChecked(false);
+		if(active_flag)
+			type.setCurrentText(QStringLiteral("boolean"));
+		else if(!effectivity_type.isEmpty())
 			type.setCurrentText(effectivity_type);
-		type.setEnabled(effectivity_type.isEmpty());
+		optional.setEnabled(!required);
+		type.setEnabled(!active_flag && effectivity_type.isEmpty());
 	});
 	QLabel error;
 	error.setTextFormat(Qt::PlainText);
@@ -282,8 +290,10 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 			error.setText(tr("A column with this name already exists."));
 			return;
 		}
+		const bool required = isRequiredDictionaryColumn(kind, column_name);
 		const auto effectivity_type = effectivityColumnType(kind, column_name);
-		const auto type_name = effectivity_type.isEmpty() ? type.currentText() : effectivity_type;
+		const auto type_name = required && column_name == "activeFlag" ? QStringLiteral("boolean") :
+								effectivity_type.isEmpty() ? type.currentText() : effectivity_type;
 		if(type_name == "varchar" && !valid_parameter(length, length_label))
 			return;
 		const int precision_value = precision.validator()->locale().toInt(precision.text());
@@ -318,7 +328,7 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 				column_type.setPrecision(scale_value);
 			}
 			column->setType(column_type);
-			column->setNotNull(!optional.isChecked());
+			column->setNotNull(required || !optional.isChecked());
 			table->addColumn(column.get());
 			operations->registerObject(column.get(), Operation::ObjCreated, -1, table);
 			column.release();

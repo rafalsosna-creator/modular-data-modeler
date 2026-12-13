@@ -41,6 +41,7 @@ struct OptionalColumnChange
 };
 
 std::optional<TableKind> standardColumnKind(Table *table);
+bool isRequiredDictionaryColumn(std::optional<TableKind> kind, const QString &name);
 bool hasCustomAuditColumns(Table *table);
 QString effectivityColumnType(std::optional<TableKind> kind, const QString &name);
 std::vector<OptionalColumnGroup> optionalColumnGroups(TableKind kind, Table *translation_owner = nullptr);

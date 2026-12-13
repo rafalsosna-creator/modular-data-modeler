@@ -40,6 +40,8 @@ class __libgui ColumnWidget: public BaseObjectWidget, public Ui::ColumnWidget {
 		PgSQLTypeWidget *data_type;
 		ObjectSelectorWidget *sequence_sel;
 		Sequence ident_col_seq;
+		void configureDataType(PgSqlType type);
+		void updateDictionaryColumnFields();
 
 	public:
 		ColumnWidget(QWidget * parent = nullptr);

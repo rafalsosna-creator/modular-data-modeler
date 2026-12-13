@@ -25,6 +25,7 @@
 #include "settings/generalconfigwidget.h"
 #include "coreutilsns.h"
 #include "pgsqlversions.h"
+#include "widgets/mdmstandardcolumns.h"
 
 ColumnWidget::ColumnWidget(QWidget *parent): BaseObjectWidget(parent, ObjectType::Column)
 {
@@ -57,7 +58,9 @@ ColumnWidget::ColumnWidget(QWidget *parent): BaseObjectWidget(parent, ObjectType
 	connect(generated_chk, &QCheckBox::toggled, this, [this](bool value){
 		notnull_chk->setDisabled(value);
 		notnull_chk->setChecked(false);
+		updateDictionaryColumnFields();
 	});
+	connect(name_edt, &QLineEdit::textChanged, this, &ColumnWidget::updateDictionaryColumnFields);
 
 	connect(edit_seq_btn, &QPushButton::clicked, this, __slot(this, ColumnWidget::editSequenceAttributes));
 
@@ -77,6 +80,34 @@ void ColumnWidget::enableDefaultValueFields()
 	edit_seq_btn->setVisible(is_ident);
 	generated_chk->setEnabled(is_expr);
 	generated_chk->setChecked(false);
+	updateDictionaryColumnFields();
+}
+
+void ColumnWidget::configureDataType(PgSqlType type)
+{
+	data_type->setAttributes(type, model, true,
+							UserTypeConfig::BaseType | UserTypeConfig::TableType |
+							UserTypeConfig::ViewType | UserTypeConfig::ForeignTableType |
+							UserTypeConfig::DomainType, true, false);
+}
+
+void ColumnWidget::updateDictionaryColumnFields()
+{
+	const auto name = name_edt->text().trimmed();
+	const bool required = Mdm::isRequiredDictionaryColumn(Mdm::standardColumnKind(dynamic_cast<Table *>(table)), name);
+	const bool active_flag = required && name == "activeFlag";
+	if(active_flag)
+	{
+		if(data_type->isEnabled())
+			configureDataType(PgSqlType("boolean"));
+		expression_rb->setChecked(true);
+	}
+	data_type->setEnabled(!active_flag);
+	sequence_rb->setEnabled(!active_flag);
+	identity_rb->setEnabled(!active_flag);
+	if(required)
+		notnull_chk->setChecked(true);
+	notnull_chk->setEnabled(!required && !identity_rb->isChecked() && !generated_chk->isChecked());
 }
 
 void ColumnWidget::setAttributes(DatabaseModel *model, OperationList *op_list, BaseObject *parent_obj, Column *column)
@@ -114,10 +145,10 @@ void ColumnWidget::setAttributes(DatabaseModel *model, OperationList *op_list, B
 		}
 	}
 
-	data_type->setAttributes(type, model, true,
-													 UserTypeConfig::BaseType | UserTypeConfig::TableType |
-													 UserTypeConfig::ViewType | UserTypeConfig::ForeignTableType |
-													 UserTypeConfig::DomainType, true, false);
+	const bool active_flag = Mdm::standardColumnKind(dynamic_cast<Table *>(table)) == Mdm::TableKind::Dictionary &&
+							 name_edt->text().trimmed() == "activeFlag";
+	configureDataType(active_flag ? PgSqlType("boolean") : type);
+	updateDictionaryColumnFields();
 }
 
 void ColumnWidget::editSequenceAttributes()
@@ -163,11 +194,14 @@ void ColumnWidget::applyConfiguration()
 		startConfiguration<Column>();
 
 		column=dynamic_cast<Column *>(this->object);
-		column->setNotNull(notnull_chk->isChecked());
+		const auto name = name_edt->text().trimmed();
+		const bool required = Mdm::isRequiredDictionaryColumn(Mdm::standardColumnKind(dynamic_cast<Table *>(table)), name);
+		const bool active_flag = required && name == "activeFlag";
+		column->setNotNull(required || notnull_chk->isChecked());
 		column->setGenerated(generated_chk->isChecked());
-		column->setType(data_type->getPgSQLType());
+		column->setType(active_flag ? PgSqlType("boolean") : data_type->getPgSQLType());
 
-		if(expression_rb->isChecked())
+		if(active_flag || expression_rb->isChecked())
 			column->setDefaultValue(def_value_txt->toPlainText());
 		else if(sequence_rb->isChecked())
 			column->setSequence(sequence_sel->getSelectedObject());
@@ -181,7 +215,7 @@ void ColumnWidget::applyConfiguration()
 		{
 			pk = parent_tab->getPrimaryKey();
 
-			if(pk && pk->isColumnReferenced(column) && !notnull_chk->isChecked())
+			if(pk && pk->isColumnReferenced(column) && !column->isNotNull())
 				throw Exception(Exception::getErrorMessage(ErrorCode::NullPrimaryKeyColumn)
 												.arg(column->getName())
 												.arg(pk->getParentTable()->getSignature(true)),
