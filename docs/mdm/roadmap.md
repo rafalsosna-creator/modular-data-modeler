@@ -1,5 +1,7 @@
 # Implementation roadmap
 
+Use the [Standard App modeling method](../../../standard-app/platform/docs/data-model/MODULAR_DATA_MODELING.md) and [diagram notation](../../../standard-app/platform/docs/data-model/RELATIONSHIP_NOTATION.md) as the specification for these implementation checks.
+
 1. Reproduce the unmodified pgModeler v2.0.1 build on Windows MSYS2 UCRT64; document exact dependencies, build commands and runtime deployment. Do not assume official source-build instructions match the installed MSYS2 package.
 2. Inspect source classes and tests for table/relationship forms, generated name patterns, relationship objects, table and relationship renderers, routing, serialization and undo/redo. Record actual file paths and extension points. Investigate nonphysical membership edges, graphical endpoint indirection and compatible persistence before implementation.
 3. Isolate methodology naming, classification and validation logic in testable classes. Implement module types, namespace forest, PK/FK naming, ownership/descriptive/reference semantics, mandatory, path exceptions and direct membership. Separate physical FK direction from structural direction.
@@ -13,19 +15,19 @@
 - usr_ with role created/changed -> usr_created / usr_changed.
 - per_ with ownership and role responsible -> per__responsible.
 - Ownership and Descriptive default to mandatory. Reference defaults to optional. Ownership always cascades on delete, including optional and outside-path Ownership.
-- Descriptive FK points from the described artifact to a dictionary or enum. Its outline triangle stays at the artifact. The detached variant adds a stroke. An unmarked ordinary FK to an external dictionary or enum is Reference.
+- A Descriptive FK points to a dictionary or enum that is a direct namespace child and integral logical part of the described module. Its outline triangle stays at the described module. Ordinary FKs to catalogs elsewhere are Reference.
 - Direct path equality is checked, not prefix matching. Non-root modules have one structural parent; cycles and conflicting parents are reported.
-- Outside-path Ownership and Descriptive each have a menu and toolbar icon. They retain their FK semantics without defining the namespace. If a new structural parent displaces either kind, its old relationship gets the outside-path stroke.
+- Outside-path Ownership has a menu and toolbar icon and retains its FK semantics without defining the namespace. A displaced structural Ownership gains the outside-path stroke. A displaced Descriptive keeps its FK and becomes Reference. When opening older models, classify catalog FKs by their current path, including any with a legacy `@d:` alias.
 - Membership edges can connect any two modules in the same schema. They terminate in an open square at the direct child boundary on any side, generate no FK or SQL, and have no optionality or path-exception markers. Language extensions (`_l`) belong to their main module and are outside the membership hierarchy.
 - Graphical reference to cus_attribute_m resolves to customer.cus_ when customer is its nearest non-_m ancestor; nested namespace-only chains also resolve; missing ancestor is rejected.
 - After selecting Module membership, Ownership or Descriptive, dragging from an existing module to empty canvas opens a new module form at the drop point. The path is precomputed from the starting module's full mnemonic for an in-path structural relationship. With Ownership the new module holds the FK. With Descriptive the starting artifact holds the FK to the new dictionary or enum. Membership adds no FK.
 - A Reference drag leaves namespace selection independent. Confirming a valid drag creates both objects in one undoable edit. Canceling or failing validation leaves the model untouched.
 - Hiding key columns changes presentation only; FK endpoint routing still works.
-- Hide the label when the role is empty. All ten physical relationship variants and open-square membership are distinguishable without color. Triangular glyph bases touch the rendered FK-containing entity boundary in every orientation.
+- Hide the label when the role is empty. All eight physical relationship variants and open-square membership are distinguishable without color. Triangular glyph bases touch the rendered FK-containing entity boundary in every orientation.
 - Standard pgModeler can read the physical model; test whether graphical indirection and membership routes can be retained without changing its file format.
 - Existing positions and manually edited routes survive save/reopen and relevant model updates; document unavoidable limitations.
 - Moving a structural parent propagates path changes to descendants, their language extensions and dependent keys.
 - Table type selects a standard PK type and column template. The register template contains creation audit, with last-change audit initially disabled. Translation checkboxes start clear and preserve selected fields' SQL types and nullability.
 
 ## Open decisions and risks
-Confirm exact technical-column filtering rules, the default business table suffix, enum and dictionary templates, and any constraints on composite keys. Validate detailed behavior of descriptive relationships through namespace indirection and multiple parallel structural candidates. Determine compatible persistence of explicitly approved path exceptions and graphical endpoint overrides when inference is insufficient. Verify exact glyph dimensions and routing behavior against the notation specification. Orientation and symbol order are agreed. Validate source and compilation before estimating implementation effort. Prefer focused direct modifications.
+Verify the editor's generated names, templates and technical-column display against the Standard App specification. Confirm the editor's handling of unsupported composite relationships. Validate direct-child Descriptive classification and multiple parallel structural candidates. Determine compatible persistence of explicitly approved path exceptions and graphical endpoint overrides when inference is insufficient. Verify exact glyph dimensions and routing behavior against the notation specification. Orientation and symbol order are agreed. Validate source and compilation before estimating implementation effort. Prefer focused direct modifications.
