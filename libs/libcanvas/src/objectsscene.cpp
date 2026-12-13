@@ -28,9 +28,12 @@
 #include "schemaview.h"
 #include "relmarkeritem.h"
 #include "databasemodel.h"
+#include "mdmconstraintmarkers.h"
 #include "customuistyle.h"
 #include <QScrollBar>
 #include <QApplication>
+#include <QGraphicsSceneHelpEvent>
+#include <QToolTip>
 #include <tuple>
 
 namespace
@@ -981,6 +984,45 @@ void ObjectsScene::scheduleModuleMembershipUpdate()
 {
 	if(!membership_update_timer.isActive())
 		membership_update_timer.start();
+}
+
+Constraint *ObjectsScene::mdmConstraintAt(const QPointF &position) const
+{
+	for(auto *item : items(position))
+		if(auto *markers = dynamic_cast<MdmConstraintMarkers *>(item))
+			if(auto *constraint = markers->constraintAt(position))
+				return constraint;
+	return nullptr;
+}
+
+void ObjectsScene::setMdmHoveredConstraint(Constraint *constraint)
+{
+	if(mdm_hovered_constraint == constraint)
+		return;
+	mdm_hovered_constraint = constraint;
+	update();
+}
+
+void ObjectsScene::helpEvent(QGraphicsSceneHelpEvent *event)
+{
+	if(auto *constraint = mdmConstraintAt(event->scenePos()))
+	{
+		QString definition;
+		try
+		{
+			definition = constraint->getSourceCode(SchemaParser::SqlCode).trimmed();
+		}
+		catch(Exception &)
+		{
+			definition = constraint->getExpression();
+		}
+		QToolTip::showText(event->screenPos(), QStringLiteral("<b>%1</b><br>%2<pre>%3</pre>").arg(
+						   constraint->getName().toHtmlEscaped(), (~constraint->getConstraintType()).toUpper().toHtmlEscaped(),
+						   definition.toHtmlEscaped()), event->widget());
+		event->accept();
+		return;
+	}
+	QGraphicsScene::helpEvent(event);
 }
 
 void ObjectsScene::refreshModuleMemberships()

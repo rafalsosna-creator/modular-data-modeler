@@ -37,6 +37,7 @@
 #include "basetableview.h"
 #include "doublenan.h"
 
+class Constraint;
 class RelationshipView;
 
 class __libcanvas ObjectsScene: public QGraphicsScene {
@@ -63,6 +64,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		DefaultDelimitersColor;
 
 	private:
+		Constraint *mdm_hovered_constraint = nullptr;
 		static GridPattern grid_pattern;
 
 		//! \brief Stores the grid line color
@@ -235,6 +237,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		void selectObjectsInLayers(const QList<unsigned int> &layers_idxs);
 
 	protected:
+		void helpEvent(QGraphicsSceneHelpEvent *event) override;
 		void drawBackground(QPainter *painter, const QRectF &rect) override;
 		void drawForeground(QPainter *painter, const QRectF &rect) override;
 
@@ -274,6 +277,9 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		QRectF adjustSceneRect(bool expand_only);
 
 	public:
+		Constraint *mdmConstraintAt(const QPointF &position) const;
+		const Constraint *mdmHoveredConstraint() const { return mdm_hovered_constraint; }
+		void setMdmHoveredConstraint(Constraint *constraint);
 		//! \brief This enum controls the direction to where the scene must be expanded.
 		enum ExpandDirection {
 			ExpandTop,

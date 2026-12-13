@@ -117,9 +117,6 @@ void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_ca
 
 	obj_name->setFont(font);
 	QString label = compact_view && !object->getAlias().isEmpty() ? object->getAlias() : object->getName();
-	auto *translated_owner = Mdm::translationOwner(module_table);
-	if(const auto module = Mdm::describe(translated_owner ? translated_owner : module_table))
-		label += QStringLiteral(" [%1]").arg(module->mnemonic.toLower());
 	obj_name->setText(label);
 
 	if(!tag)
@@ -147,8 +144,6 @@ void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_ca
 	const auto name_bounds = obj_name->boundingRect();
 	const auto qualifier_bounds = schema_name->boundingRect();
 	const double icon_size = name_bounds.height() * 0.68;
-	const bool can_translate = Mdm::canTranslate(module_table);
-	translation_present = can_translate && Mdm::languageExtensionOf(module_table);
 	module_type = ModuleSymbol::None;
 	if(foldable_catalog)
 		module_type = module_table->getName().endsWith("_e") ? ModuleSymbol::Enum : ModuleSymbol::Dictionary;
@@ -158,9 +153,7 @@ void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_ca
 		module_type = ModuleSymbol::Register;
 	const bool show_symbol = module_type != ModuleSymbol::None;
 	module_symbol = show_symbol ? QRectF(0, 0, icon_size, icon_size) : QRectF();
-	translation_control = can_translate ? QRectF(0, 0, icon_size, icon_size) : QRectF();
-	const double controls_width =
-			(static_cast<int>(can_translate) + static_cast<int>(show_symbol)) * (icon_size + 2 * HorizSpacing);
+	const double controls_width = show_symbol ? icon_size + 2 * HorizSpacing : 0;
 	resizeTitle(name_bounds.width() + qualifier_bounds.width() + 2 * HorizSpacing + controls_width,
 				std::max(name_bounds.height(), qualifier_bounds.height()) + 2 * VertSpacing);
 }
@@ -176,12 +169,7 @@ void TableTitleView::resizeTitle(double width, double height)
 	obj_name->setPos(schema_name->pos().x() + schema_name->boundingRect().width(), py);
 
 	this->bounding_rect.setSize(QSizeF(box->boundingRect().width(), box->boundingRect().height()));
-	double right = width - 2 * HorizSpacing;
-	if(!translation_control.isEmpty())
-	{
-		translation_control.moveCenter(QPointF(right - translation_control.width() / 2, height / 2));
-		right = translation_control.left() - 2 * HorizSpacing;
-	}
+	const double right = width - 2 * HorizSpacing;
 	if(!module_symbol.isEmpty())
 		module_symbol.moveCenter(QPointF(right - module_symbol.width() / 2, height / 2));
 }
@@ -197,11 +185,6 @@ bool TableTitleView::nameAt(const QPointF &scene_position) const
 	// The text items are painted here using pos() as the baseline, without adding them to the scene.
 	return QFontMetricsF(obj_name->font()).boundingRect(obj_name->text()).translated(obj_name->pos())
 			.contains(mapFromScene(scene_position));
-}
-
-bool TableTitleView::translationControlAt(const QPointF &scene_position) const
-{
-	return !translation_control.isEmpty() && translation_control.contains(mapFromScene(scene_position));
 }
 
 void TableTitleView::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
@@ -232,6 +215,4 @@ void TableTitleView::paint(QPainter *painter, const QStyleOptionGraphicsItem *op
 		case ModuleSymbol::None:
 			break;
 	}
-	if(!translation_control.isEmpty())
-		Mdm::paintTranslationGlyph(painter, translation_control, obj_name->brush().color(), translation_present);
 }

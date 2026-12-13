@@ -612,6 +612,12 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	action_new_module->setData(QVariant(enum_t(ObjectType::Table)));
 	action_new_module->setObjectName(QStringLiteral("mdm_new_module"));
 	connect(action_new_module, &QAction::triggered, this, &ModelWidget::addNewObject);
+	action_language_extension = new QAction(tr("Language extension"), this);
+	action_language_extension->setObjectName(QStringLiteral("mdm_language_extension"));
+	connect(action_language_extension, &QAction::triggered, this, [this]() {
+		if(selected_objects.size() == 1)
+			editDiagramTranslation(dynamic_cast<Table *>(selected_objects.front()));
+	});
 	actions_new_objects[ObjectType::Table]->setObjectName(QStringLiteral("mdm_new_table"));
 	action_advanced_table = new QAction(GuiUtilsNs::getIcon(ObjectType::Table), tr("Table (advanced)"), this);
 	action_advanced_table->setData(QVariant(enum_t(ObjectType::Table)));
@@ -926,18 +932,25 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 	if(object == viewport->viewport() && !diagram_drag_object)
 	{
 		if(event->type() == QEvent::Leave)
+		{
+			if(scene)
+				scene->setMdmHoveredConstraint(nullptr);
 			setDiagramResizeCursor({});
+		}
 		else if(event->type() == QEvent::MouseMove)
 		{
 			const auto *mouse = static_cast<QMouseEvent *>(event);
 			const auto position = viewport->mapToScene(mouse->position().toPoint());
+			auto *constraint = scene && mouse->buttons() == Qt::NoButton ? scene->mdmConstraintAt(position) : nullptr;
+			if(scene)
+				scene->setMdmHoveredConstraint(constraint);
 			Qt::Edges edges;
 			bool at_optionality = false;
 			if(mouse->buttons() == Qt::NoButton && !panning_mode && !mdm_drag_kind &&
 					viewport->isInteractive() && !db_model->isProtected())
 			{
 				if(mouse->modifiers() == Qt::ControlModifier)
-					at_optionality = diagramFieldAt(position).view != nullptr;
+					at_optionality = constraint || diagramFieldAt(position).view != nullptr;
 				else if(mouse->modifiers() == Qt::NoModifier)
 					edges = diagramResizeTarget(position).second;
 			}
@@ -1027,6 +1040,8 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 		if(evt_scene == scene && !mdm_drag_kind && !diagram_drag_object && !panning_mode &&
 				viewport->isInteractive() && !db_model->isProtected())
 		{
+			if(handleDiagramConstraintClick(event->type(), m_event))
+				return true;
 			if(handleDiagramFieldClick(event->type(), m_event))
 				return true;
 			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::LeftButton &&
@@ -1358,6 +1373,46 @@ void ModelWidget::editDiagramTranslation(Table *table)
 	{
 		Messagebox::error(error, PGM_FUNC, PGM_FILE, PGM_LINE);
 	}
+}
+
+bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
+{
+	if(type == QEvent::GraphicsSceneMouseMove)
+		return diagram_constraint_press || diagram_constraint_section_pressed;
+	if(event->button() != Qt::LeftButton)
+		return false;
+	if(type == QEvent::GraphicsSceneMouseRelease)
+	{
+		if(std::exchange(diagram_constraint_section_pressed, false))
+			return true;
+		auto *pressed = std::exchange(diagram_constraint_press, nullptr);
+		if(!pressed)
+			return false;
+		if(event->modifiers() == Qt::ControlModifier &&
+				(event->screenPos() - diagram_constraint_press_screen).manhattanLength() < QApplication::startDragDistance() &&
+				scene->mdmConstraintAt(event->scenePos()) == pressed)
+		{
+			scene->setMdmHoveredConstraint(nullptr);
+			showObjectForm(ObjectType::Constraint, pressed, pressed->getParentTable());
+		}
+		return true;
+	}
+	if(type != QEvent::GraphicsSceneMousePress)
+		return false;
+	if(event->modifiers() == Qt::ControlModifier)
+	{
+		diagram_constraint_press = scene->mdmConstraintAt(event->scenePos());
+		diagram_constraint_press_screen = event->screenPos();
+		return diagram_constraint_press;
+	}
+	if(event->modifiers() == Qt::NoModifier)
+		for(auto *item : scene->items(event->scenePos()))
+			if(auto *table = dynamic_cast<TableView *>(item); table && table->toggleConstraintSectionAt(event->scenePos()))
+			{
+				diagram_constraint_section_pressed = true;
+				return true;
+			}
+	return false;
 }
 
 bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
@@ -4431,7 +4486,7 @@ void ModelWidget::showObjectForm(ObjectType obj_type, BaseObject *object, BaseOb
 
 			if(res==QDialog::Accepted)
 			{
-				if(tab_obj && parent_obj->getObjectType()==ObjectType::Table)
+				if(tab_obj && tab_obj->getParentTable() == parent_obj && parent_obj->getObjectType()==ObjectType::Table)
 					db_model->validateRelationships(tab_obj, dynamic_cast<Table *>(parent_obj));
 				else
 					db_model->validateRelationships();
@@ -4541,6 +4596,8 @@ void ModelWidget::cancelObjectAddition()
 	new_obj_type=ObjectType::BaseObject;
 	mdm_drag_kind.reset();
 	diagram_field_press = {};
+	diagram_constraint_press = nullptr;
+	diagram_constraint_section_pressed = false;
 	diagram_optionality_timer.stop();
 	diagram_pending_optionality.clear();
 	if(diagram_drag_registered && diagram_resize_edges)
@@ -7255,7 +7312,11 @@ void ModelWidget::configureBasicActions(BaseObject *obj)
 				new_object_menu.addAction(actions_new_objects[type]);
 
 			if(obj_type==ObjectType::Table)
+			{
 				new_object_menu.addAction(actions_new_objects[ObjectType::Relationship]);
+				if(Mdm::canTranslate(static_cast<Table *>(obj)))
+					new_object_menu.addAction(action_language_extension);
+			}
 
 			popup_menu.insertAction(action_quick_actions, action_new_object);
 
@@ -7534,7 +7595,8 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 		if(tab_or_view ||  objects.empty() || objects.size() == 1)
 		{
 			popup_menu.addAction(action_collapse_mode);
-			popup_menu.addAction(action_pagination);
+			if(objects.size() != 1 || !Mdm::describe(dynamic_cast<Table *>(objects.front())))
+				popup_menu.addAction(action_pagination);
 		}
 
 		/* Toggling schema rectangles is available only when the model is not

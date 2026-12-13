@@ -278,6 +278,7 @@ class __libgui ModelWidget: public QWidget {
 		//! \brief Type of the object to be inserted on the model
 		ObjectType new_obj_type;
 		QAction *action_new_module;
+		QAction *action_language_extension;
 		QAction *action_advanced_table;
 		QList<QAction *> mdm_relationship_actions;
 		std::optional<Mdm::Kind> mdm_drag_kind;
@@ -298,6 +299,9 @@ class __libgui ModelWidget: public QWidget {
 		DiagramField diagram_field_press {};
 		QPoint diagram_field_press_screen;
 		bool diagram_field_dragged = false;
+		Constraint *diagram_constraint_press = nullptr;
+		QPoint diagram_constraint_press_screen;
+		bool diagram_constraint_section_pressed = false;
 		QPointer<BaseRelationship> diagram_pending_optionality;
 		QTimer diagram_optionality_timer;
 		QPointer<BaseTableView> diagram_drag_table;
@@ -323,6 +327,7 @@ class __libgui ModelWidget: public QWidget {
 		RelationshipView *diagramOptionalityAt(const QPointF &position);
 		DiagramField diagramFieldAt(const QPointF &position);
 		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
+		bool handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		void toggleDiagramRelationshipOptionality(BaseRelationship *relationship);
 		void toggleDiagramCatalog(TableView *view);
 		void editDiagramTranslation(Table *table);

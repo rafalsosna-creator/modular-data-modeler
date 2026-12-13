@@ -10,6 +10,7 @@ pgm_add_library(canvas
     src/relmarkeritem.cpp src/relmarkeritem.h
     src/graphicalview.cpp src/graphicalview.h
     src/layeritem.cpp src/layeritem.h
+    src/mdmconstraintmarkers.cpp src/mdmconstraintmarkers.h
     src/objectsscene.cpp src/objectsscene.h
     src/relationshipview.cpp src/relationshipview.h
     src/roundedrectitem.cpp src/roundedrectitem.h

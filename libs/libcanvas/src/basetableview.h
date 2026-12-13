@@ -136,7 +136,7 @@ class __libcanvas BaseTableView: public BaseObjectView {
 
 		/*! \brief Configures basic attributes of the table. A width need to be provided so
 		the extended attributes section can follow the same width as the body and title */
-		void __configureObject(double width);
+		void __configureObject(double width, double section_height = 0, double footer_height = 0);
 
 		//! \brief Determines the table width based upon its subsection (title, body and extended attribs)
 		double calculateWidth();

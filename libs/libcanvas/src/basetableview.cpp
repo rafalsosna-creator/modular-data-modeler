@@ -481,7 +481,7 @@ void BaseTableView::configureTag()
 	}
 }
 
-void BaseTableView::__configureObject(double width)
+void BaseTableView::__configureObject(double width, double section_height, double footer_height)
 {
 	BaseTable *tab = dynamic_cast<BaseTable *>(getUnderlyingObject());
 	QString togg_btn_color_id, togg_body_color_id;
@@ -539,6 +539,12 @@ void BaseTableView::__configureObject(double width)
 	height = title->boundingRect().height() + attribs_toggler->boundingRect().height() - VertSpacing;
 	height += (body->isVisible() ? body->boundingRect().height() : 1);
 	height += (ext_attribs_body->isVisible() ? ext_attribs_body->boundingRect().height() - VertSpacing + 1 : 0);
+	if(footer_height > 0)
+	{
+		const auto *last = ext_attribs_body->isVisible() ? ext_attribs_body : body;
+		const double content_bottom = last->isVisible() ? last->pos().y() + last->boundingRect().height() : title->boundingRect().height();
+		height = content_bottom + section_height + footer_height;
+	}
 	const double extra = tab->getDiagramLayout().table_size.height() - height;
 	if(extra > 0)
 	{

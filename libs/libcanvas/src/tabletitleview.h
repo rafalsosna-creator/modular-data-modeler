@@ -43,9 +43,7 @@ class __libcanvas TableTitleView: public BaseObjectView {
 		*schema_name;
 		enum class ModuleSymbol { None, Dictionary, Enum, Register, Namespace };
 		QRectF module_symbol;
-		QRectF translation_control;
 		ModuleSymbol module_type = ModuleSymbol::None;
-		bool translation_present = false;
 
 		void configureObject(void) override {}
 
@@ -55,7 +53,6 @@ class __libcanvas TableTitleView: public BaseObjectView {
 
 		void configureObject(BaseGraphicObject *object, bool foldable_catalog = false);
 		bool catalogFoldControlAt(const QPointF &scene_position) const;
-		bool translationControlAt(const QPointF &scene_position) const;
 		bool nameAt(const QPointF &scene_position) const;
 		void resizeTitle(double width, double height);
 		void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget = nullptr) override;

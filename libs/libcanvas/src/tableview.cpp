@@ -22,10 +22,45 @@
 #include "tableview.h"
 #include "mdm.h"
 #include "baserelationship.h"
+#include "mdmconstraintmarkers.h"
+#include "mdmdiagramglyphs.h"
 #include "utilsns.h"
+
+class MdmModuleFooter : public RoundedRectItem
+{
+public:
+	explicit MdmModuleFooter(QGraphicsItem *parent) : RoundedRectItem(parent)
+	{
+		setRoundedCorners(RectCorners(BottomLeftCorner | BottomRightCorner));
+		setAcceptedMouseButtons(Qt::NoButton);
+		setZValue(3);
+	}
+
+	QString mnemonic;
+	QRectF translation;
+
+	void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
+	{
+		RoundedRectItem::paint(painter, option, widget);
+		const auto ink = BaseObjectView::getFontStyle(Attributes::TableName).foreground().color();
+		painter->save();
+		painter->setFont(MdmConstraintMarkers::textFont());
+		painter->setPen(ink);
+		painter->drawText(boundingRect().adjusted(2 * MdmConstraintMarkers::spacing(), 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, mnemonic);
+		if(!translation.isEmpty())
+			Mdm::paintTranslationGlyph(painter, translation, ink, true);
+		painter->restore();
+	}
+};
 
 TableView::TableView(PhysicalTable *table) : BaseTableView(table)
 {
+	mdm_footer = new MdmModuleFooter(this);
+	constraint_panel = new RoundedRectItem(this);
+	constraint_panel->setRoundedCorners(RoundedRectItem::NoCorners);
+	constraint_panel->setZValue(2);
+	constraint_title = new QGraphicsSimpleTextItem(constraint_panel);
+	constraint_markers = new MdmConstraintMarkers(this);
 	connect(table, &PhysicalTable::s_objectModified, this, &TableView::configureObject);
 	if(Mdm::isDefaultRoot(dynamic_cast<Table *>(table)) || Mdm::isLanguageExtension(dynamic_cast<Table *>(table)))
 		setVisible(false);
@@ -97,12 +132,35 @@ TableView::CatalogControl TableView::catalogControlAt(const QPointF &scene_posit
 
 bool TableView::translationControlAt(const QPointF &scene_position) const
 {
-	return title->translationControlAt(scene_position);
+	return mdm_footer->isVisible() && mdm_footer->translation.contains(mdm_footer->mapFromScene(scene_position));
 }
 
 bool TableView::moduleNameAt(const QPointF &scene_position) const
 {
 	return title->nameAt(scene_position);
+}
+
+bool TableView::toggleConstraintSectionAt(const QPointF &scene_position)
+{
+	if(!constraint_panel->isVisible() || !constraint_header.contains(mapFromScene(scene_position)))
+		return false;
+	constraints_expanded = !constraints_expanded;
+	pending_geom_update = true;
+	configureObject();
+	pending_geom_update = false;
+	return true;
+}
+
+std::vector<std::pair<Constraint *, int>> TableView::constraintNumbers(const std::vector<Column *> &columns) const
+{
+	std::vector<std::pair<Constraint *, int>> numbers;
+	for(size_t index = 0; index < diagram_constraints.size(); ++index)
+	{
+		const auto &entry = diagram_constraints[index];
+		if(std::any_of(columns.cbegin(), columns.cend(), [&entry](Column *column) { return entry.columns.contains(column); }))
+			numbers.emplace_back(entry.constraint, static_cast<int>(index + 1));
+	}
+	return numbers;
 }
 
 Qt::Edges TableView::resizeEdgesAt(const QPointF &scene_position, double tolerance)
@@ -137,6 +195,9 @@ void TableView::configureObject()
 		return;
 
 	curr_hash_code = table->getHashCode();
+	auto *module = dynamic_cast<Table *>(table);
+	const bool had_constraints = !diagram_constraints.empty();
+	diagram_constraints = Mdm::diagramConstraints(module);
 
 	/* If the table isn't visible we abort the current configuration
 	 * and mark its geometry update as pending so in the next call to
@@ -144,6 +205,8 @@ void TableView::configureObject()
 	if(!this->isVisible())
 	{
 		pending_geom_update = true;
+		if(had_constraints || !diagram_constraints.empty())
+			requestRelationshipsUpdate();
 		return;
 	}
 
@@ -180,7 +243,13 @@ void TableView::configureObject()
 	// We store the columns in a separated vector in order to paginate them (if enabled)
 	columns.assign(table->getObjectList(ObjectType::Column)->begin(),
 								 table->getObjectList(ObjectType::Column)->end());
-	auto *module = dynamic_cast<Table *>(table);
+	const auto module_info = Mdm::describe(module);
+	const bool mdm_table = module_info.has_value();
+	attribs_toggler->setVisible(!mdm_table);
+	const double badge_size = MdmConstraintMarkers::diameter(diagramConstraintCount());
+	const double badge_gap = MdmConstraintMarkers::spacing();
+	double badge_min_width = 0;
+	std::vector<MdmConstraintMarkers::Marker> markers;
 	const bool hide_keys_and_constraints = Mdm::isNamespace(module) || Mdm::describe(module).has_value() || Mdm::translationOwner(module);
 	QSet<TableObject *> foreign_key_indexes;
 	if(hide_keys_and_constraints)
@@ -221,9 +290,9 @@ void TableView::configureObject()
 				ext_tab_objs.push_back(object);
 	}
 
-	has_col_pag = configurePaginationParams(BaseTable::AttribsSection, columns.size(), start_col, end_col);
+	has_col_pag = !mdm_table && configurePaginationParams(BaseTable::AttribsSection, columns.size(), start_col, end_col);
 
-	has_ext_pag = configurePaginationParams(BaseTable::ExtAttribsSection,
+	has_ext_pag = !mdm_table && configurePaginationParams(BaseTable::ExtAttribsSection,
 																						collapse_mode != BaseTable::ExtAttribsCollapsed ? ext_tab_objs.size() : 0,
 																						start_ext, end_ext);
 
@@ -319,17 +388,34 @@ void TableView::configureObject()
 			col_items.pop_front();
 
 			//Positioning the type label
-			col_item->setChildObjectXPos(TableObjectView::TypeLabel, px);
+			const auto *label = static_cast<QGraphicsSimpleTextItem *>(col_item->getChildObject(TableObjectView::NameLabel));
+			const double type_x = mdm_table && obj_idx == 0 ? label->pos().x() + label->boundingRect().width() +
+														QFontMetricsF(label->font()).horizontalAdvance(QLatin1Char(' ')) : px;
+			col_item->setChildObjectXPos(TableObjectView::TypeLabel, type_x);
 
 			//Positioning the constraints label
 			col_item->setChildObjectXPos(TableObjectView::ConstrAliasLabel,
-																	 px + (col_item->getChildObject(TableObjectView::TypeLabel)->boundingRect().width() * 1.05));
+																	 type_x + (col_item->getChildObject(TableObjectView::TypeLabel)->boundingRect().width() * 1.05));
+			if(mdm_table && obj_idx == 0)
+			{
+				const auto count = constraintNumbers({static_cast<Column *>(col_item->getUnderlyingObject())}).size();
+				if(count)
+					badge_min_width = std::max(badge_min_width,
+							col_item->boundingRect().width() + count * (badge_size + badge_gap) + 2 * badge_gap);
+			}
 
 			groups[obj_idx]->addToGroup(col_item);
 		}
 	}
 
-	width = std::max(calculateWidth(), table->getDiagramLayout().table_size.width());
+	const auto constraint_font = MdmConstraintMarkers::textFont();
+	const QFontMetricsF constraint_metrics(constraint_font);
+	const auto caption = constraints_expanded ? tr("▾ Constraints") : tr("▸ Constraints");
+	double panel_width = diagram_constraints.empty() ? 0 : constraint_metrics.horizontalAdvance(caption) + 4 * badge_gap;
+	for(const auto &entry : diagram_constraints)
+		panel_width = std::max(panel_width, 8 * badge_gap + badge_size + constraint_metrics.horizontalAdvance(entry.constraint->getName()) +
+										  constraint_metrics.horizontalAdvance((~entry.constraint->getConstraintType()).toUpper()));
+	width = std::max({calculateWidth(), table->getDiagramLayout().table_size.width(), panel_width, badge_min_width});
 
 	//Resizes the title using the new width
 	title->resizeTitle(width, title->boundingRect().height());
@@ -374,7 +460,21 @@ void TableView::configureObject()
 			subitems.pop_front();
 			col_item->setChildObjectXPos(TableObjectView::ConstrAliasLabel,
 																	 width - col_item->getChildObject(TableObjectView::ConstrAliasLabel)->boundingRect().width() - (2 * HorizSpacing) - 1);
-			col_item->alignInlineCatalogIcons(width - 5 * HorizSpacing);
+			const auto numbers = mdm_table && obj_idx == 0 ? constraintNumbers({static_cast<Column *>(col_item->getUnderlyingObject())}) :
+								 std::vector<std::pair<Constraint *, int>>{};
+			const auto badge_right = width - 2 * badge_gap;
+			const auto badge_width = numbers.empty() ? 0 : numbers.size() * (badge_size + badge_gap) - badge_gap;
+			col_item->alignInlineCatalogIcons(numbers.empty() ? width - 5 * HorizSpacing : badge_right - badge_width - 2 * HorizSpacing);
+			if(!numbers.empty())
+			{
+				const auto y = col_item->mapToItem(this, col_item->boundingRect().center()).y();
+				double left = badge_right - badge_width;
+				for(const auto &[constraint, number] : numbers)
+				{
+					markers.push_back({constraint, number, QRectF(left, y - badge_size / 2, badge_size, badge_size), {}});
+					left += badge_size + badge_gap;
+				}
+			}
 
 			//Generating the connection points of the columns
 			if(obj_idx==0)
@@ -388,7 +488,49 @@ void TableView::configureObject()
 		}
 	}
 
-	BaseTableView::__configureObject(width);
+	const double line_height = std::max(constraint_metrics.height(), badge_size) + 2 * VertSpacing;
+	const double panel_height = diagram_constraints.empty() ? 0 :
+			line_height * (1 + (constraints_expanded ? diagram_constraints.size() : 0));
+	const double footer_height = mdm_table ? std::max(line_height, 18.0 * getFontFactor() * getScreenDpiFactor()) : 0;
+	BaseTableView::__configureObject(width, panel_height, footer_height);
+	mdm_footer->setVisible(mdm_table);
+	constraint_panel->setVisible(panel_height > 0);
+	constraint_header = {};
+	if(mdm_table)
+	{
+		const double footer_y = bounding_rect.height() - footer_height;
+		mdm_footer->setRect(QRectF(0, 0, width, footer_height));
+		mdm_footer->setPos(0, footer_y);
+		mdm_footer->setBrush(attribs_toggler->brush());
+		mdm_footer->setPen(attribs_toggler->pen());
+		mdm_footer->mnemonic = module_info->mnemonic.toLower();
+		const double icon_size = constraint_metrics.height() * 0.75;
+		mdm_footer->translation = Mdm::languageExtensionOf(module) ?
+				QRectF(width - 2 * badge_gap - icon_size, (footer_height - icon_size) / 2, icon_size, icon_size) : QRectF();
+		mdm_footer->update();
+		if(panel_height > 0)
+		{
+			const double panel_y = footer_y - panel_height;
+			constraint_header = QRectF(0, panel_y, width, line_height);
+			constraint_panel->setRect(QRectF(0, 0, width, panel_height));
+			constraint_panel->setPos(0, panel_y);
+			constraint_panel->setPen(body->pen());
+			constraint_panel->setBrush(body->brush());
+			constraint_title->setFont(constraint_font);
+			constraint_title->setBrush(getFontStyle(Attributes::TableName).foreground());
+			constraint_title->setText(caption);
+			constraint_title->setPos(2 * badge_gap, (line_height - constraint_title->boundingRect().height()) / 2);
+			if(constraints_expanded)
+				for(size_t index = 0; index < diagram_constraints.size(); ++index)
+				{
+					const double y = panel_y + (index + 1) * line_height;
+					markers.push_back({diagram_constraints[index].constraint, static_cast<int>(index + 1),
+										   QRectF(2 * badge_gap, y + (line_height - badge_size) / 2, badge_size, badge_size),
+										   QRectF(1, y, width - 2, line_height)});
+				}
+		}
+	}
+	constraint_markers->setMarkers(std::move(markers));
 
 	if(table->isPartitioned())
 		table_tooltip += UtilsNs::formatMessage(QString("\n%1 %2 (%3)")

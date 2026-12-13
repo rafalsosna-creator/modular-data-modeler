@@ -22,6 +22,7 @@
 #include "constraintwidget.h"
 #include "guiutilsns.h"
 #include "customuistyle.h"
+#include "mdmconstraints.h"
 
 ConstraintWidget::ConstraintWidget(QWidget *parent): BaseObjectWidget(parent, ObjectType::Constraint)
 {
@@ -68,6 +69,11 @@ ConstraintWidget::ConstraintWidget(QWidget *parent): BaseObjectWidget(parent, Ob
 	layout()->removeItem(constr_attribs_grid);
 	extra_wgts_lt->addLayout(constr_attribs_grid);
 	configureTabbedLayout(constr_attribs_tbw);
+	delete_btn = new QPushButton(tr("Delete"), this);
+	delete_btn->setObjectName(QStringLiteral("mdm_delete_constraint"));
+	delete_btn->hide();
+	layout()->addWidget(delete_btn);
+	connect(delete_btn, &QPushButton::clicked, this, &ConstraintWidget::deleteConstraint);
 
 	setMinimumSize(600, 450);
 }
@@ -148,6 +154,9 @@ void ConstraintWidget::setAttributes(DatabaseModel *model, OperationList *op_lis
 		throw Exception(ErrorCode::OprObjectInvalidType, PGM_FUNC, PGM_FILE, PGM_LINE);
 
 	BaseObjectWidget::setAttributes(model, op_list, constr, parent_obj);
+	delete_btn->setVisible(table && op_list && Mdm::isDiagramConstraint(constr));
+	delete_btn->setEnabled(constr && table && !model->isProtected() && !table->isProtected() &&
+			!table->getSchema()->isProtected() && !constr->isProtected() && !constr->isAddedByRelationship());
 
 	ref_table_sel->setModel(model);
 	col_picker_wgt->setParentObject(parent_obj);
@@ -184,6 +193,36 @@ void ConstraintWidget::setAttributes(DatabaseModel *model, OperationList *op_lis
 
 	excl_elems_tab->setAttributes<ExcludeElement>(model, parent_obj);
 	excl_elems_tab->setElements<ExcludeElement>(excl_elems);
+}
+
+void ConstraintWidget::deleteConstraint()
+{
+	auto *constraint = dynamic_cast<Constraint *>(object);
+	if(!delete_btn->isEnabled() || !table || !Mdm::isDiagramConstraint(constraint) || constraint->getParentTable() != table)
+		return;
+	if(Messagebox::confirm(tr("Delete constraint %1?").arg(constraint->getName().toHtmlEscaped())) != QDialog::Accepted)
+		return;
+	int operation = -1;
+	try
+	{
+		operation = op_list->registerObject(constraint, Operation::ObjRemoved, table->getObjectIndex(constraint), table);
+		table->removeObject(constraint);
+	}
+	catch(Exception &error)
+	{
+		if(operation >= 0)
+		{
+			op_list->ignoreOperationChain(true);
+			op_list->removeLastOperation();
+			op_list->ignoreOperationChain(false);
+		}
+		Messagebox::error(error, PGM_FUNC, PGM_FILE, PGM_LINE);
+		return;
+	}
+	table->setModified(true);
+	static_cast<Schema *>(table->getSchema())->setModified(true);
+	emit s_objectManipulated();
+	emit s_closeRequested();
 }
 
 void ConstraintWidget::applyConfiguration()

@@ -42,6 +42,8 @@ class __libgui ConstraintWidget: public BaseObjectWidget, public Ui::ConstraintW
 		SyntaxHighlighter *expression_hl;
 		
 		ElementsTableWidget *excl_elems_tab;
+		QPushButton *delete_btn;
+		void deleteConstraint();
 		
 		//! \brief Referenced table selector
 		ObjectSelectorWidget *ref_table_sel;

@@ -133,7 +133,15 @@ Hold **Ctrl** and click the table title to edit the module name and mnemonic. A 
 Use **New → Column** from a data-bearing module's context menu. Enter a camelCase name, choose a standard PostgreSQL type and set **Optional**. The default type is `varchar`, with an optional maximum length in characters. For `numeric` you can set precision and scale. Type directly in the empty parameter fields. Leave the length or precision blank for an unrestricted type. `time` and `timestamptz` use the standard's default precision. Use **Advanced** for settings such as a default expression. You can also add columns from the table editor's **Columns** tab.
 
 ## Diagram notation
-Hide PK, FK and audit columns, constraint rows and constraint badges on the module diagram. Keep their physical definitions available in the table editor. A module header shows the table name without its schema qualifier, then the lowercase local mnemonic in square brackets, for example `crm_customer [cus]`. Namespace-only modules display only the header and diagram controls. Independent key filters and optional filtering of other technical columns and data types remain part of the planned configurable display. Display only the optional FK suffix as the relationship label. Use orthogonal routing, manual route adjustment and persisted positions and routes.
+The module header shows the table name. The footer shows the local lowercase mnemonic on the left and the **L** icon on the right when a language extension exists. The footer replaces column pagination for MDM modules. Catalog symbols remain in the header or in folded catalog rows. Follow the [standard legend](../../../standard-app/platform/docs/data-model/RELATIONSHIP_NOTATION.md) for relationship symbols and role labels.
+
+### CHECK and EXCLUDE constraints
+
+The editor numbers `CHECK` and `EXCLUDE` together for each module, starting at 1 in constraint-name order. A column's badges appear at the right of its row. If the editor hides an FK column, the badges appear beside the relationship symbol where the table holds the constraint. A folded Descriptive link shows its badges on the inline row. The minimum table width includes the badges.
+
+Click **Constraints** to collapse or expand the list under the columns. The badges stay visible while the list is collapsed. Hover over a badge or list entry to highlight the constraint everywhere it appears in the module and see its SQL definition. Hold **Ctrl** and click a badge or list entry to open the existing editor. **Delete** removes an existing constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo.
+
+The editor derives column references from the PostgreSQL expression tree, explicit exclusion columns and the exclusion predicate. The standard `.dbm` stores the physical constraints. The editor derives the numbers when it loads the model.
 
 See [relationship-notation.md](relationship-notation.md) for the agreed monochrome notation, symbol placement and orientation.
 
@@ -143,7 +151,7 @@ A dictionary or enum with only standard columns and a Descriptive link to its di
 
 Use **Delete** from a folded catalog row's context menu, as with a column. **Ctrl** + **Shift** + click selects several rows for deletion. Deleting the last folded Descriptive link removes the catalog and its language extension in the same undoable edit, provided any other dependencies have been removed. The edit removes their keys, indexes, owned sequences, grants and derived relationship lines. Deleting a Descriptive line from an expanded catalog keeps the table. When a structural change gives a folded catalog or language extension a new path, the editor updates its physical names according to the same naming rules.
 
-Module titles align to the left. The **L** in a data-bearing module header or in a folded catalog row shows whether it has a language extension. Hold **Ctrl** and click **L** to create the `_l` table or edit its selected text fields. Use **Remove language extension** in that dialog to delete the table. Undo restores the table and its fields. Language extensions and their relationship lines stay off the diagram.
+Module titles align to the left. Choose **New → Language extension** from the module's context menu to create its `_l` table. Hold **Ctrl** and click **L** in the footer to edit its selected text fields. The **L** in a folded catalog row also opens the creation or editing form. Use **Remove language extension** in that dialog to delete the table. Undo restores the table and its fields. Language extensions and their relationship lines stay off the diagram.
 
 The register and namespace headers carry ledger and folder icons, respectively. Namespace-only modules display the folder icon by itself.
 

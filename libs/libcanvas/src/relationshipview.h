@@ -107,6 +107,8 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		QGraphicsPathItem *mdm_symbols = nullptr;
 		QGraphicsPathItem *mdm_filled_symbol = nullptr;
 		QGraphicsSimpleTextItem *mdm_role_label = nullptr;
+		class MdmConstraintMarkers *mdm_constraint_markers = nullptr;
+		QLineF mdm_constraint_endpoint;
 		QPointer<BaseTableView> mdm_display_target;
 		QPointF mdm_endpoints[2];
 		std::optional<QPointF> mdm_optionality_point;
@@ -277,6 +279,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 		};
 
 		bool configureMdmNotation(const LineGeometry &geometry);
+		void configureConstraintMarkers();
 
 		//! \brief Removes from the group and destroys the items beyond the first "count" ones of the vector
 		template<class T>

@@ -21,10 +21,14 @@
 
 #include <QtTest/QtTest>
 #include <QTableWidget>
+#include <QPlainTextEdit>
+#include <QToolTip>
+#include "mdmconstraints.h"
 #include <QTabWidget>
 #include <QTimer>
 #include <QPointer>
 #include <QGraphicsSceneMouseEvent>
+#include <QGraphicsSceneHelpEvent>
 #include <QComboBox>
 #include <QButtonGroup>
 #include <QCheckBox>
@@ -58,6 +62,7 @@
 #include "trigger.h"
 #include "index.h"
 #include "function.h"
+#include "operator.h"
 #include "defaultlanguages.h"
 #include "relationship.h"
 #include "relationshipview.h"
@@ -129,6 +134,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void createsRootAndNestedModulesFromToolbar();
 		void createsMdmColumnsWithTypeParameters();
 		void createsAndPersistsDefaultRoot();
+		void showsAndEditsMdmConstraints();
 		void connectsAndRewiresExistingMdmModules();
 		void drawsMembershipEndpointDuringTableDrag();
 		void mdmRoutingMovesAcrossTableSidesWithFewestBends();
@@ -5922,6 +5928,254 @@ catch(Exception &error)
 	QFAIL(qPrintable(error.getExceptionsText()));
 }
 
+void ModelWidgetTest::showsAndEditsMdmConstraints() try
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	auto *operations = widget.getOperationList();
+	model->createSystemObjects(true);
+	auto *schema = model->getObject("public", ObjectType::Schema);
+	const auto column = [](Table *table, const QString &name, const QString &type) {
+		auto *field = new Column;
+		field->setName(name);
+		field->setType(PgSqlType::parseString(type));
+		table->addColumn(field);
+		return field;
+	};
+	const auto module = [&](const QString &name, const QString &key_name, const QPointF &position) {
+		auto *table = new Table;
+		table->setSchema(schema);
+		table->setName(name);
+		table->setPosition(position);
+		auto *pk = new Constraint;
+		pk->setName(key_name);
+		pk->setConstraintType(ConstraintType::PrimaryKey);
+		pk->addColumn(column(table, key_name, "integer"), Constraint::SourceCols);
+		table->addConstraint(pk);
+		model->addTable(table);
+		return table;
+	};
+	auto *range_overlap = new Function;
+	range_overlap->setSchema(schema);
+	range_overlap->setName("booking_range_overlap");
+	range_overlap->setLanguage(model->getObject("sql", ObjectType::Language));
+	range_overlap->setReturnType(PgSqlType("boolean"));
+	range_overlap->addParameter(Parameter("lhs", PgSqlType("int4range")));
+	range_overlap->addParameter(Parameter("rhs", PgSqlType("int4range")));
+	range_overlap->setFunctionSource("SELECT lhs && rhs");
+	range_overlap->setSQLDisabled(true);
+	model->addFunction(range_overlap);
+	auto *overlap = new Operator;
+	overlap->setSchema(schema);
+	overlap->setName("&&&");
+	overlap->setArgumentType(PgSqlType("int4range"), Operator::LeftArg);
+	overlap->setArgumentType(PgSqlType("int4range"), Operator::RightArg);
+	overlap->setFunction(range_overlap, Operator::FuncOperator);
+	overlap->setSQLDisabled(true);
+	model->addOperator(overlap);
+
+	auto *booking = module("booking", "bkg_", {100, 100});
+	auto *zone = module("zone", "zon_", {630, 165});
+	auto *amount = column(booking, "amount", "integer");
+	auto *start = column(booking, "startDati", "timestamptz");
+	auto *label = column(booking, "label", "text");
+	auto *period = column(booking, "period", "int4range");
+	auto *season = column(booking, "seasonCode", "integer");
+	auto *lower = column(booking, "lower", "integer");
+	auto *unused = column(booking, "unused", "integer");
+	auto *numeric = column(booking, "numeric", "integer");
+	auto *zone_id = column(booking, "zon_", "integer");
+	auto *fk = new Constraint;
+	fk->setName("bkg_zon_");
+	fk->setConstraintType(ConstraintType::ForeignKey);
+	fk->setReferencedTable(zone);
+	fk->addColumn(zone_id, Constraint::SourceCols);
+	fk->addColumn(zone->getPrimaryKey()->getColumn(0, Constraint::SourceCols), Constraint::ReferencedCols);
+	booking->addConstraint(fk);
+	auto *check = new Constraint;
+	check->setName("bkg_amount_c");
+	check->setConstraintType(ConstraintType::Check);
+	check->setExpression("amount::numeric > 0 AND lower(label) <> 'unused' AND label <> $$unused$$ "
+						 "AND \"startDati\" IS NOT NULL AND zon_ IS NOT NULL /* lower, unused */");
+	booking->addConstraint(check);
+
+	auto *exclude = new Constraint;
+	exclude->setName("bkg_period_x");
+	exclude->setConstraintType(ConstraintType::Exclude);
+	exclude->setIndexType(IndexingType::Gist);
+	ExcludeElement direct, expression;
+	direct.setColumn(period);
+	direct.setOperator(overlap);
+	expression.setExpression("int4range(amount, amount + 1)");
+	expression.setOperator(overlap);
+	exclude->addExcludeElement(direct);
+	exclude->addExcludeElement(expression);
+	exclude->setExpression("coalesce(\"seasonCode\", 0) > 0");
+	booking->addConstraint(exclude);
+	booking->setModified(true);
+	zone->setModified(true);
+	model->updateTableFKRelationships(booking);
+
+	const auto definitions = Mdm::diagramConstraints(booking);
+	QCOMPARE(definitions.size(), size_t(2));
+	QCOMPARE(definitions.at(0).constraint, check);
+	QCOMPARE(definitions.at(0).columns, (QSet<Column *>{amount, label, start, zone_id}));
+	QCOMPARE(definitions.at(1).constraint, exclude);
+	QCOMPARE(definitions.at(1).columns, (QSet<Column *>{amount, period, season}));
+	QVERIFY(!definitions.at(0).columns.contains(lower) && !definitions.at(0).columns.contains(unused) &&
+			!definitions.at(0).columns.contains(numeric));
+
+	widget.resize(1100, 770);
+	widget.show();
+	auto *scene = widget.getScene();
+	auto *viewport = widget.getViewport();
+	scene->setSceneRect(QRectF(0, 0, 1000, 800));
+	viewport->centerOn(405, 300);
+	QCoreApplication::processEvents();
+	auto *view = static_cast<TableView *>(booking->getOverlyingObject());
+	auto *relationship = model->getRelationship(booking, zone, fk);
+	QVERIFY(relationship && relationship->getOverlyingObject());
+	const auto find_badge = [&](Constraint *constraint, const QRectF &region, const QRectF &excluded = {}) -> std::optional<QPoint> {
+		for(double y = region.top(); y <= region.bottom(); y += 2)
+			for(double x = region.left(); x <= region.right(); x += 2)
+			{
+				const auto point = viewport->mapFromScene(QPointF(x, y));
+				const auto scene_position = viewport->mapToScene(point);
+				if(viewport->viewport()->rect().contains(point) && !excluded.contains(scene_position) &&
+						scene->mdmConstraintAt(scene_position) == constraint)
+					return point;
+			}
+		return {};
+	};
+	const auto field_rect = [&]() {
+		for(auto *item : scene->items())
+			if(auto *row = dynamic_cast<TableObjectView *>(item); row && row->getUnderlyingObject() == amount)
+				return row->sceneBoundingRect();
+		return QRectF();
+	};
+	const auto numbers = view->constraintNumbers({amount});
+	QCOMPARE(numbers.size(), size_t(2));
+	QCOMPARE(numbers[0].second, 1);
+	QCOMPARE(numbers[1].second, 2);
+	const auto row = field_rect();
+	QVERIFY(!row.isEmpty());
+	const auto badge_region = QRectF(row.left(), row.top(), view->sceneBoundingRect().right() - row.left(), row.height());
+	const auto first = find_badge(check, badge_region);
+	const auto second = find_badge(exclude, badge_region);
+	QVERIFY(first && second && first->x() < second->x());
+	const auto *line = static_cast<RelationshipView *>(relationship->getOverlyingObject());
+	const auto endpoint = line->getMdmOptionalityPoint();
+	QVERIFY(endpoint);
+	const auto fk_badge = find_badge(check, QRectF(*endpoint - QPointF(42, 42), QSizeF(84, 84)), view->sceneBoundingRect());
+	QVERIFY(fk_badge);
+	QMouseEvent hover(QEvent::MouseMove, *fk_badge, viewport->viewport()->mapToGlobal(*fk_badge),
+					  Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+	QApplication::sendEvent(viewport->viewport(), &hover);
+	QCOMPARE(scene->mdmHoveredConstraint(), check);
+	QGraphicsSceneHelpEvent help(QEvent::GraphicsSceneHelp);
+	help.setWidget(viewport->viewport());
+	help.setScenePos(viewport->mapToScene(*fk_badge));
+	help.setScreenPos(viewport->viewport()->mapToGlobal(*fk_badge));
+	QApplication::sendEvent(scene, &help);
+	QVERIFY(QToolTip::text().contains("bkg_amount_c") && QToolTip::text().contains("CHECK") &&
+			QToolTip::text().contains("amount::numeric"));
+	QToolTip::hideText();
+
+	QGraphicsSimpleTextItem *heading = nullptr;
+	for(auto *item : scene->items())
+		if(auto *text = dynamic_cast<QGraphicsSimpleTextItem *>(item); text && text->text().endsWith("Constraints"))
+			heading = text;
+	QVERIFY(heading);
+	QVERIFY(find_badge(exclude, QRectF(view->sceneBoundingRect().left(), heading->sceneBoundingRect().bottom(),
+									view->sceneBoundingRect().width(), view->sceneBoundingRect().height() / 4)));
+	const auto height = view->boundingRect().height();
+	const auto heading_pos = viewport->mapFromScene(heading->sceneBoundingRect().center());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, heading_pos);
+	QVERIFY(view->boundingRect().height() < height);
+	QVERIFY(find_badge(check, badge_region));
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, viewport->mapFromScene(heading->sceneBoundingRect().center()));
+	QCOMPARE(view->boundingRect().height(), height);
+
+	bool edited = false;
+	QTimer::singleShot(0, &widget, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		const auto close = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->QDialog::reject(); });
+		auto *name = form->findChild<QLineEdit *>("name_edt");
+		auto *expr = form->findChild<QPlainTextEdit *>("expression_txt");
+		QVERIFY(name && expr);
+		QCOMPARE(name->text(), check->getName());
+		name->setText("bkg_z_c");
+		expr->setPlainText("amount > 0");
+		form->findChild<QPushButton *>("accept_btn")->click();
+		edited = form->result() == QDialog::Accepted;
+	});
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *first);
+	QVERIFY(edited);
+	QCOMPARE(view->constraintNumbers({amount}).front().first, exclude);
+	QVERIFY(view->constraintNumbers({zone_id}).empty());
+	operations->undoOperation();
+	QCOMPARE(view->constraintNumbers({amount}).front().first, check);
+	operations->redoOperation();
+	QCOMPARE(view->constraintNumbers({amount}).front().first, exclude);
+
+	const auto exclusion_row = find_badge(exclude, QRectF(view->sceneBoundingRect().left(), heading->sceneBoundingRect().bottom(),
+														view->sceneBoundingRect().width(), view->sceneBoundingRect().height() / 3));
+	QVERIFY(exclusion_row);
+	bool deleted = false;
+	QTimer::singleShot(0, &widget, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		const auto close = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->QDialog::reject(); });
+		auto *button = form->findChild<QPushButton *>("mdm_delete_constraint");
+		QVERIFY(button && button->isVisible() && button->isEnabled());
+		QTimer::singleShot(0, form, [form]() {
+			if(auto *confirmation = qobject_cast<QDialog *>(QApplication::activeModalWidget()); confirmation && confirmation != form)
+				confirmation->reject();
+		});
+		button->click();
+		QCOMPARE(booking->getConstraint(exclude->getName()), exclude);
+		QTimer::singleShot(0, form, [form]() {
+			if(auto *confirmation = qobject_cast<QDialog *>(QApplication::activeModalWidget()); confirmation && confirmation != form)
+				confirmation->accept();
+		});
+		button->click();
+		deleted = form->result() == QDialog::Accepted;
+	});
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, *exclusion_row);
+	QVERIFY(deleted);
+	QCOMPARE(view->diagramConstraintCount(), 1);
+	QVERIFY(!booking->getConstraint(exclude->getName()));
+	operations->undoOperation();
+	QCOMPARE(view->diagramConstraintCount(), 2);
+	QCOMPARE(booking->getConstraint(exclude->getName()), exclude);
+	operations->redoOperation();
+	QCOMPARE(view->diagramConstraintCount(), 1);
+	operations->undoOperation();
+
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto path = directory.filePath("constraints.dbm");
+	const auto sql = model->getSourceCode(SchemaParser::SqlCode);
+	QVERIFY(sql.contains("EXCLUDE") && sql.contains("WHERE") && sql.contains("coalesce(\"seasonCode\", 0) > 0"));
+	widget.saveModel(path);
+	verifyUpstreamMdmExport(path, true);
+	ModelWidget loaded;
+	loaded.getDatabaseModel()->createSystemObjects(false);
+	loaded.loadModel(path);
+	auto *saved = loaded.getDatabaseModel()->getTable("public.booking");
+	QVERIFY(saved);
+	const auto restored = Mdm::diagramConstraints(saved);
+	QCOMPARE(restored.size(), size_t(2));
+	QVERIFY(restored.front().columns.contains(saved->getColumn("seasonCode")));
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
+}
+
 void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 {
 	ModelWidget widget;
@@ -5972,6 +6226,14 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	auto *employee = create_table("per_employee", "peremp_", {280, 150});
 	auto *address = create_table("peremp_address", "perempadr_", {540, 150});
 	auto *ledger = create_table("ledger", "led_", {540, 370});
+	// Give both anchors room to translate along the test's vertical segment.
+	for(auto *table : {company, employee})
+	{
+		auto layout = table->getDiagramLayout();
+		layout.table_size = QSizeF(220, 1);
+		table->setDiagramLayout(layout);
+		table->setModified(true);
+	}
 	auto *former_fk = create_fk(employee, person, "peremp1__", "per__", true);
 	create_fk(address, employee, "perempadr1__", "peremp__", true);
 	auto *billing = create_fk(ledger, address, "led_perempadr_billing", "perempadr_billing", false);
@@ -7155,6 +7417,16 @@ try
 		return click_control(table, [table](const QPointF &point) { return table->catalogControlAt(point).catalog == table; });
 	};
 	const auto click_translation = [&]() {
+		if(!Mdm::languageExtensionOf(owner))
+		{
+			if(!QMetaObject::invokeMethod(&widget, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, owner)))
+				return false;
+			auto *action = widget.findChild<QAction *>("mdm_language_extension");
+			if(!action)
+				return false;
+			action->trigger();
+			return true;
+		}
 		return click_control(owner_view, [owner_view](const QPointF &point) { return owner_view->translationControlAt(point); });
 	};
 	QString deletion_error;
@@ -7219,7 +7491,7 @@ try
 	const auto header_translation = find_control(dictionary_view, [&](const QPointF &point) {
 		return dictionary_view->translationControlAt(point);
 	});
-	QVERIFY(header_catalog && header_translation && header_catalog->x() < header_translation->x());
+	QVERIFY(header_catalog && !header_translation);
 	auto *extra = add_column(enumeration, "customValue", "integer");
 	scene->refreshModuleMemberships();
 	QVERIFY(!enum_view->isCatalogFoldable());
@@ -7262,6 +7534,11 @@ try
 	QVERIFY(choose_translations(click_translation, {}, {"title"}));
 	auto *extension = Mdm::languageExtensionOf(owner);
 	QVERIFY(extension && extension->getColumn("title") && extension->getColumn("title")->isNotNull());
+	const auto footer_translation = find_control(owner_view, [&](const QPointF &point) {
+		return owner_view->translationControlAt(point);
+	});
+	QVERIFY(footer_translation);
+	QVERIFY(viewport->mapToScene(*footer_translation).y() > owner_view->sceneBoundingRect().center().y());
 	auto *extension_view = static_cast<TableView *>(extension->getOverlyingObject());
 	QVERIFY(!extension_view->isVisible());
 	for(auto *relationship : scene->getRelationshipViews())

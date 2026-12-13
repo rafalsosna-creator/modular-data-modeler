@@ -20,6 +20,8 @@
 */
 
 #include "relationshipview.h"
+#include "mdmconstraintmarkers.h"
+#include "tableview.h"
 #include "mdm.h"
 #include <QScopedValueRollback>
 #include "relationship.h"
@@ -968,7 +970,11 @@ void RelationshipView::configureLine()
 	}
 
 	if(!isLineUpdateNeeded())
+	{
+		if(!configuring_line && BaseGraphicObject::isUpdatesEnabled())
+			configureConstraintMarkers();
 		return;
+	}
 
 	updateTablesHashes();
 	syncPlaceholderConnection();
@@ -978,6 +984,14 @@ void RelationshipView::configureLine()
 
 	mdm_route_active = bool(Mdm::describeLink(getUnderlyingObject()));
 	LineGeometry geom = computeLineGeometry();
+	mdm_constraint_endpoint = {};
+	if(geom.points.size() > 1)
+		for(auto it = std::next(geom.points.cbegin()); it != geom.points.cend(); ++it)
+			if(*it != geom.points.front())
+			{
+				mdm_constraint_endpoint = QLineF(geom.points.front(), *it);
+				break;
+			}
 
 	//Configuring the relationship line, its connectors, end circles and curves
 	QPen pen = getLinePen();
@@ -992,6 +1006,7 @@ void RelationshipView::configureLine()
 		configureCrowsFootDescriptors();
 		configureLabels();
 	}
+	configureConstraintMarkers();
 
 	this->configureProtectedIcon();
 
@@ -1094,6 +1109,7 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 	mdm_endpoints[BaseRelationship::DstTable] = at_target ? QPointF(at_target->dx(), at_target->dy()) : geometry.p_central[1];
 	if(at_fk)
 	{
+		mdm_constraint_endpoint = QLineF(at_fk->map(QPointF(0, 0)), at_fk->map(QPointF(length, 0)));
 		QPainterPath kind;
 		kind.moveTo(0, -half_width);
 		kind.lineTo(length, 0);
@@ -1188,6 +1204,36 @@ bool RelationshipView::mdmRoleLabelAt(const QPointF &scene_position) const
 {
 	return mdm_role_label && mdm_role_label->isVisible() &&
 			mdm_role_label->boundingRect().contains(mdm_role_label->mapFromScene(scene_position));
+}
+
+void RelationshipView::configureConstraintMarkers()
+{
+	std::vector<MdmConstraintMarkers::Marker> markers;
+	auto *key = getUnderlyingObject()->getReferenceForeignKey();
+	auto *owner = qobject_cast<TableView *>(tables[BaseRelationship::SrcTable]);
+	if(key && owner && owner->diagramConstraintCount() > 0 && !mdm_constraint_endpoint.isNull() &&
+			key->getParentTable() == owner->getUnderlyingObject())
+	{
+		const auto numbers = owner->constraintNumbers(key->getColumns(Constraint::SourceCols));
+		const double size = MdmConstraintMarkers::diameter(owner->diagramConstraintCount());
+		const double gap = MdmConstraintMarkers::spacing();
+		const auto origin = mdm_constraint_endpoint.p1();
+		const auto along = mdm_constraint_endpoint.unitVector().p2() - origin;
+		auto normal = std::abs(along.x()) >= std::abs(along.y()) ? QPointF(0, 1) : QPointF(1, 0);
+		if(mdm_role_label && mdm_role_label->isVisible() && QPointF::dotProduct(normal, mdm_role_label->pos() - origin) > 0)
+			normal = -normal;
+		double forward = size / 2 + gap;
+		for(const auto &[constraint, number] : numbers)
+		{
+			const auto center = origin + along * forward + normal * (size / 2 + 2 * gap);
+			markers.push_back({constraint, number, QRectF(center - QPointF(size, size) / 2, QSizeF(size, size)), {}});
+			forward += size + gap;
+		}
+	}
+	if(!mdm_constraint_markers && !markers.empty())
+		mdm_constraint_markers = new MdmConstraintMarkers(this);
+	if(mdm_constraint_markers)
+		mdm_constraint_markers->setMarkers(std::move(markers));
 }
 
 void RelationshipView::swapIdentifierTables()
