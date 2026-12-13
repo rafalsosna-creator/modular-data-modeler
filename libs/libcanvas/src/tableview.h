@@ -93,6 +93,9 @@ class __libcanvas TableView: public BaseTableView {
 
 	private slots:
 		void configureObject() override;
+
+	signals:
+		void s_constraintNumbersChanged();
 };
 
 #endif

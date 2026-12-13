@@ -5992,6 +5992,10 @@ catch(Exception &error)
 
 void ModelWidgetTest::showsAndEditsMdmConstraints() try
 {
+	const bool saved_placeholders = BaseObjectView::isPlaceholderEnabled();
+	const auto restore_placeholders = qScopeGuard([&]() { BaseObjectView::setPlaceholderEnabled(saved_placeholders); });
+	BaseObjectView::setPlaceholderEnabled(false);
+
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
 	auto *operations = widget.getOperationList();
@@ -6283,6 +6287,54 @@ void ModelWidgetTest::showsAndEditsMdmConstraints() try
 	const auto restored = Mdm::diagramConstraints(saved);
 	QCOMPARE(restored.size(), size_t(2));
 	QVERIFY(restored.front().columns.contains(saved->getColumn("seasonCode")));
+
+	auto layout = booking->getDiagramLayout();
+	layout.table_size = view->boundingRect().size() + QSizeF(0, 100);
+	booking->setDiagramLayout(layout);
+	booking->setModified(true);
+	const auto table_size = view->boundingRect().size();
+	const auto fk_endpoint = line->getMdmOptionalityPoint();
+	QVERIFY(fk_endpoint);
+	const QRectF fk_region(*fk_endpoint - QPointF(64, 64), QSizeF(128, 128));
+	const auto relationship_badge = [&](Constraint *constraint) {
+		return find_badge(constraint, fk_region, view->sceneBoundingRect());
+	};
+	const auto add_constraint = [&](Constraint *constraint) {
+		booking->addConstraint(constraint);
+		operations->registerObject(constraint, Operation::ObjCreated, -1, booking);
+		booking->setModified(true);
+	};
+	auto *unique = new Constraint;
+	unique->setName("bkg_zone_u");
+	unique->setConstraintType(ConstraintType::Unique);
+	unique->addColumn(zone_id, Constraint::SourceCols);
+	add_constraint(unique);
+	QCOMPARE(view->boundingRect().size(), table_size);
+	const auto first_slot = relationship_badge(unique);
+	QVERIFY(first_slot);
+
+	auto *fk_check = new Constraint;
+	fk_check->setName("bkg_zonePresent_c");
+	fk_check->setConstraintType(ConstraintType::Check);
+	fk_check->setExpression("zon_ IS NOT NULL");
+	add_constraint(fk_check);
+	QCOMPARE(view->boundingRect().size(), table_size);
+	QCOMPARE(relationship_badge(fk_check), first_slot);
+	const auto second_slot = relationship_badge(unique);
+	QVERIFY(second_slot && second_slot != first_slot);
+
+	operations->registerObject(fk_check, Operation::ObjRemoved, booking->getObjectIndex(fk_check), booking);
+	booking->removeObject(fk_check);
+	booking->setModified(true);
+	QCOMPARE(view->boundingRect().size(), table_size);
+	QCOMPARE(relationship_badge(unique), first_slot);
+	QVERIFY(!relationship_badge(fk_check));
+	operations->undoOperation();
+	QCOMPARE(relationship_badge(fk_check), first_slot);
+	QCOMPARE(relationship_badge(unique), second_slot);
+	operations->redoOperation();
+	QCOMPARE(relationship_badge(unique), first_slot);
+	QVERIFY(!relationship_badge(fk_check));
 }
 catch(Exception &error)
 {

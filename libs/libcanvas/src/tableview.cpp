@@ -25,6 +25,7 @@
 #include "mdmconstraintmarkers.h"
 #include "mdmdiagramglyphs.h"
 #include "utilsns.h"
+#include <algorithm>
 
 class MdmModuleFooter : public RoundedRectItem
 {
@@ -259,8 +260,14 @@ void TableView::configureObject()
 
 	curr_hash_code = table->getHashCode();
 	auto *module = dynamic_cast<Table *>(table);
-	const bool had_constraints = !diagram_constraints.empty();
-	diagram_constraints = Mdm::diagramConstraints(module);
+	auto constraints = Mdm::diagramConstraints(module);
+	const bool numbers_changed = !std::equal(diagram_constraints.cbegin(), diagram_constraints.cend(),
+			constraints.cbegin(), constraints.cend(), [](const auto &previous, const auto &current) {
+		return previous.constraint == current.constraint && previous.columns == current.columns;
+	});
+	diagram_constraints = std::move(constraints);
+	if(numbers_changed)
+		emit s_constraintNumbersChanged();
 
 	/* If the table isn't visible we abort the current configuration
 	 * and mark its geometry update as pending so in the next call to
@@ -268,8 +275,6 @@ void TableView::configureObject()
 	if(!this->isVisible())
 	{
 		pending_geom_update = true;
-		if(had_constraints || !diagram_constraints.empty())
-			requestRelationshipsUpdate();
 		return;
 	}
 

@@ -875,6 +875,8 @@ void RelationshipView::connectTables()
 
 		connect(table, &BaseTableView::s_objectDimensionChanged, this, &RelationshipView::configureLine);
 	}
+	if(auto *owner = qobject_cast<TableView *>(tables[BaseRelationship::SrcTable]))
+		connect(owner, &TableView::s_constraintNumbersChanged, this, &RelationshipView::configureConstraintMarkers);
 }
 
 void RelationshipView::configureObject()
