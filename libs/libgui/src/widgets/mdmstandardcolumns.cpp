@@ -131,7 +131,7 @@ void addColumnGroup(DatabaseModel *model, Table *table, Mdm::TableKind kind, con
 					table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType() : PgSqlType::parseString(group.type);
 		if(!source && type.isSerialType())
 			type = type.getAliasType();
-		const bool mandatory = source ? source->isNotNull() : not_null.value_or(Mdm::isRequiredDictionaryColumn(kind, name));
+		const bool mandatory = !source && not_null.value_or(Mdm::isRequiredDictionaryColumn(kind, name));
 		auto *column = addColumn(table, name, type, mandatory, source ? source->getCollation() : nullptr, operations);
 		if(kind == Mdm::TableKind::Dictionary && name == "ordinal")
 			addUnique(model, table, mnemonic + QStringLiteral("_ordinal_u"), {column}, operations);
@@ -442,12 +442,13 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 				if(name.size() > BaseObject::ObjectNameMaxLength || table->getConstraint(name) || relationNameExists(model, table->getSchema(), name))
 					return tr("The generated index name %1 is invalid or already in use in the schema.").arg(name);
 			}
-			if(group.effectivity && not_null)
+			const auto required = group.translated_from ? std::optional<bool>{false} : group.effectivity ? not_null : std::nullopt;
+			if(required)
 			{
 				auto *column = table->getColumn(group.names.front());
-				if(column && column->isNotNull() != *not_null &&
+				if(column && column->isNotNull() != *required &&
 						(column->isProtected() || column->isAddedByRelationship() ||
-						 (!*not_null && (column->isIdentity() ||
+						 (!*required && (column->isIdentity() ||
 											 table->isConstraintRefColumn(column, ConstraintType::PrimaryKey)))))
 					return tr("Column %1 cannot change its nullability.").arg(column->getName());
 			}
@@ -518,15 +519,16 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 			if(enabled)
 			{
 				const auto &name = group.names.front();
-				auto *column = group.effectivity ? table->getColumn(name) : nullptr;
-				if(column && not_null && column->isNotNull() != *not_null)
+				const auto required = group.translated_from ? std::optional<bool>{false} : group.effectivity ? not_null : std::nullopt;
+				auto *column = required ? table->getColumn(name) : nullptr;
+				if(!column)
+					addColumnGroup(model, table, kind, mnemonic, group, operations, not_null);
+				else if(column->isNotNull() != *required)
 				{
 					operations->registerObject(column, Operation::ObjModified, -1, table);
-					column->setNotNull(*not_null);
+					column->setNotNull(*required);
 					table->resetHashCode();
 				}
-				else
-					addColumnGroup(model, table, kind, mnemonic, group, operations, not_null);
 			}
 		if(use_effectivity)
 			syncEffectivityConstraint(model, operations, table, true);
@@ -593,6 +595,13 @@ bool Mdm::isTranslatableColumn(Table *owner, Column *column)
 	return type.getDimension() == 0 && type.isCharacterType() &&
 			!owner->isConstraintRefColumn(column, ConstraintType::PrimaryKey) &&
 			!owner->isConstraintRefColumn(column, ConstraintType::ForeignKey);
+}
+
+Column *Mdm::translatedMainColumn(Table *extension, const QString &name)
+{
+	auto *owner = translationOwner(extension);
+	auto *column = owner ? owner->getColumn(name) : nullptr;
+	return isTranslatableColumn(owner, column) ? column : nullptr;
 }
 
 std::unique_ptr<Table> Mdm::makeDefaultRoot(DatabaseModel *model, BaseObject *schema, const QString &name,
@@ -665,7 +674,7 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 			auto *source = translation_owner->getColumn(name);
 			if(!isTranslatableColumn(translation_owner, source))
 				throw std::runtime_error(tr("The selected column %1 is no longer available for translation.").arg(name).toUtf8().constData());
-			addColumn(table, source->getName(), source->getType(), source->isNotNull(), source->getCollation());
+			addColumn(table, source->getName(), source->getType(), false, source->getCollation());
 		}
 	}
 	if(kind == TableKind::Dictionary)

@@ -335,8 +335,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				if(!isTranslatableColumn(owner, column))
 					continue;
 				const auto type = column->getType().getTypeSql();
-				auto *entry = new QListWidgetItem(QStringLiteral("%1 (%2%3)").arg(column->getName(), type,
-																 column->isNotNull() ? QStringLiteral(" NOT NULL") : QString()), &translated_columns);
+				auto *entry = new QListWidgetItem(QStringLiteral("%1 (%2)").arg(column->getName(), type), &translated_columns);
 				entry->setData(Qt::UserRole, column->getName());
 				entry->setCheckState(extension && extension->getColumn(column->getName()) ? Qt::Checked : Qt::Unchecked);
 			}
@@ -545,7 +544,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				{
 					const auto &name = group.names.front();
 					const bool selected = selected_columns.contains(name);
-					if(selected != bool(extension->getColumn(name)))
+					auto *existing = extension->getColumn(name);
+					if(selected != bool(existing) || (selected && existing && existing->isNotNull()))
 						changes.push_back({std::move(group), selected});
 				}
 				const auto description_text = diagram_description.toPlainText();

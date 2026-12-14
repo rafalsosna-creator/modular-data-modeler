@@ -1125,8 +1125,10 @@ void TableWidget::applyConfiguration()
 		{
 			const bool included = setting.checkbox->isChecked();
 			const auto not_null = included && setting.not_null ? std::optional<bool>(setting.not_null->isChecked()) : std::nullopt;
+			auto *translated = included && setting.group.translated_from ?
+								 static_cast<Table *>(this->object)->getColumn(setting.group.names.front()) : nullptr;
 			if(setting.checkbox->checkState() != setting.initial_state ||
-					(not_null && *not_null != setting.initially_not_null))
+					(not_null && *not_null != setting.initially_not_null) || (translated && translated->isNotNull()))
 				standard_changes.push_back({setting.group, included, not_null});
 			period_changed |= setting.group.effectivity && setting.checkbox->checkState() != setting.initial_state;
 			if(setting.group.effectivity && included)

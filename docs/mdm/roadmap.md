@@ -27,7 +27,7 @@ Use the [Standard App modeling method](../../../standard-app/platform/docs/data-
 - Standard pgModeler can read the physical model; test whether graphical indirection and membership routes can be retained without changing its file format.
 - Existing positions and manually edited routes survive save/reopen and relevant model updates; document unavoidable limitations.
 - Moving a structural parent propagates path changes to descendants, their language extensions and dependent keys.
-- Table type selects a standard PK type and column template. The register template contains creation audit, with last-change audit initially disabled. Translation checkboxes start clear and preserve selected fields' SQL types and nullability.
+- Table type selects a standard PK type and column template. The register template contains creation audit, with last-change audit initially disabled. Translation checkboxes start clear and preserve selected fields' SQL types. Translated fields are nullable.
 
 ## Open decisions and risks
 Verify the editor's generated names, templates and technical-column display against the Standard App specification. Confirm the editor's handling of unsupported composite relationships. Validate direct-child Descriptive classification and multiple parallel structural candidates. Determine compatible persistence of explicitly approved path exceptions and graphical endpoint overrides when inference is insufficient. Verify exact glyph dimensions and routing behavior against the notation specification. Orientation and symbol order are agreed. Validate source and compilation before estimating implementation effort. Prefer focused direct modifications.

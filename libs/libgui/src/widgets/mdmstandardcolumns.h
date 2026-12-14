@@ -65,6 +65,7 @@ std::unique_ptr<Table> makeDefaultRoot(DatabaseModel *model, BaseObject *schema,
 std::unique_ptr<Table> makeRootMirror(DatabaseModel *model, BaseObject *schema, Table *root);
 std::unique_ptr<Index> makeForeignKeyIndex(const QString &name, Column *column);
 bool isTranslatableColumn(Table *owner, Column *column);
+Column *translatedMainColumn(Table *extension, const QString &name);
 void addStandardColumns(DatabaseModel *model, Table *table, TableKind kind, const QString &mnemonic,
 						const ColumnOptions &options, Table *translation_owner, const QStringList &translated_columns);
 

@@ -18,7 +18,7 @@ In **New module**, select a root in **Namespace** when creating a data-bearing m
 
 The editor derives a module's identity and hierarchy from the physical table name and declared primary key.
 
-Use the optional **Description** field in the table or column form to record diagram notes. Saving the `.dbm` stores the notes alongside the diagram layout and restores them on reopen. SQL export and structural comparison use the physical definition. Use the advanced editors to edit SQL comments.
+Use **Description** below the mnemonic in the MDM table form or below **Optional** in the MDM column form to record diagram notes. Saving the `.dbm` stores the notes alongside the diagram layout and restores them on reopen. SQL export and structural comparison use the physical definition. Use the advanced editors to edit SQL comments.
 
 Choose a relationship kind before connecting endpoints. The editor preselects **Mandatory** for Ownership and Descriptive and leaves it clear for Reference. When editing an existing FK, the form shows its current nullability. Enter a role when it is needed. Use **Ownership outside path** to keep namespace selection independent of the owner. Module membership has no FK fields. Use the advanced native editors for other physical settings.
 
@@ -65,7 +65,7 @@ New dictionaries preselect `description`, `ordinal` and `activeFlag`. The editor
 
 Business and dictionary modules can use `effectiveDate` and `expiryDate` or `effectiveDati` and `expiryDati`. Choose one family and include its columns independently. Set **NOT NULL** beside any included column in the module form or the **Standard columns** tab. With one bound, **UNIQUE** is on by default and creates `<id>_<columnName>_u` on that column alone. With both bounds, **No overlap** is on by default for a new pair. It adds the GiST constraint `<id>_effectivnes_e` and partitions the comparison by every physical Ownership FK, including outside-path owners. With no owners, the check applies across the table. Adding, removing or rewiring an ownership relationship updates the generated constraint. Changing the selected bounds removes the standard constraint for the previous selection and applies the option for the new selection. The generated `daterange` includes both dates. The generated `tstzrange` includes the start and excludes the end. See the [effectivity standard](../../../standard-app/platform/docs/data-model/DATA_TYPES.md#effectivity-windows-and-date-fields).
 
-For **Translation**, select the main table and choose its text fields. The list starts clear. The editor currently uses `varchar(35)` for `languageCode` and copies the selected fields' type, length, collation and nullability. See the [language extension standard](../../../standard-app/platform/docs/data-model/MULTILINGUAL_DATA.md) for the generated structure.
+For **Translation**, select the main table and choose its text fields. The list starts clear. The editor uses `varchar(35)` for `languageCode` and copies the selected fields' type, length and collation. Translated text columns are nullable, including when their main fields are required. Applying edits to an existing language extension makes its selected translated columns nullable. These edits can be undone. See the [language extension standard](../../../standard-app/platform/docs/data-model/MULTILINGUAL_DATA.md) for the generated structure.
 
 Click the table name to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
 

@@ -22,6 +22,7 @@
 #include <QtTest/QtTest>
 #include <QTableWidget>
 #include <QPlainTextEdit>
+#include <QFormLayout>
 #include <QPushButton>
 #include <QSettings>
 #include <QTreeWidget>
@@ -5217,6 +5218,17 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(module_button->isEnabled());
 	QCoreApplication::processEvents();
 
+	const auto descriptionFollows = [](QDialog *form, const char *description, const char *previous) {
+		auto *layout = qobject_cast<QFormLayout *>(form->layout());
+		if(!layout)
+			return false;
+		int prior_row = -1, description_row = -1;
+		QFormLayout::ItemRole role;
+		layout->getWidgetPosition(form->findChild<QWidget *>(previous), &prior_row, &role);
+		layout->getWidgetPosition(form->findChild<QPlainTextEdit *>(description), &description_row, &role);
+		return prior_row >= 0 && description_row == prior_row + 1;
+	};
+
 	using Mdm::TableKind;
 	struct Scenario { QString name, mnemonic, path, table, key, key_type; TableKind kind; unsigned columns; };
 	const Scenario scenarios[] = {
@@ -5230,7 +5242,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	};
 	for(const auto &scenario : scenarios)
 	{
-		bool path_found = false, foreign_key_visible = true;
+		bool path_found = false, foreign_key_visible = true, description_below_mnemonic = false;
 		bool effectivity_defaults_correct = true;
 		QString preview, error, key_type;
 		int default_kind = -1, kind_count = 0;
@@ -5240,6 +5252,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 				return;
 			form->findChild<QLineEdit *>("mdm_module_name")->setText(scenario.name);
 			form->findChild<QLineEdit *>("mdm_module_mnemonic")->setText(scenario.mnemonic);
+			description_below_mnemonic = descriptionFollows(form, "mdm_table_description", "mdm_module_mnemonic");
 			auto *purpose = form->findChild<QButtonGroup *>("mdm_module_purpose");
 			default_kind = purpose->checkedId();
 			kind_count = purpose->buttons().size();
@@ -5308,6 +5321,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		});
 		QTest::mouseClick(module_button, Qt::LeftButton);
 		QVERIFY(path_found);
+		QVERIFY(description_below_mnemonic);
 		QVERIFY2(error.isEmpty(), qPrintable(error));
 		QVERIFY(!foreign_key_visible);
 		QVERIFY(effectivity_defaults_correct);
@@ -5409,13 +5423,14 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	};
 	add_column("shortLabel", "varchar(51)");
 	add_column("priority", "integer");
-	bool quick_form_found = false, quick_default_optional = false;
+	bool quick_form_found = false, quick_default_optional = false, description_below_optional = false;
 	QTimer::singleShot(0, &window, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		if(!form || form->objectName() != "mdm_column_form")
 			return;
 		quick_form_found = true;
 		quick_default_optional = form->findChild<QCheckBox *>("mdm_column_optional")->isChecked();
+		description_below_optional = descriptionFollows(form, "mdm_column_description", "mdm_column_optional");
 		form->findChild<QLineEdit *>("mdm_column_name")->setText("notePreview");
 		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
 		if(form->result() != QDialog::Accepted)
@@ -5424,6 +5439,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	widget->showObjectForm(ObjectType::Column, nullptr, dictionary);
 	QVERIFY(quick_form_found);
 	QVERIFY(quick_default_optional);
+	QVERIFY(description_below_optional);
 	QVERIFY(dictionary->getColumn("notePreview"));
 	QVERIFY(!dictionary->getColumn("notePreview")->isNotNull());
 	bool defaults_unchecked = true;
@@ -5462,7 +5478,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QCOMPARE(Mdm::translationOwner(extension), dictionary);
 	QCOMPARE(extension->getPrimaryKey()->getName(), QStringLiteral("sts_l_"));
 	check_column(extension, "sts__", "integer", true);
-	check_column(extension, "name", "varchar(120)", true);
+	check_column(dictionary, "name", "varchar(120)", true);
+	check_column(extension, "name", "varchar(120)", false);
 	QCOMPARE(extension->getColumn("shortLabel")->isNotNull(), false);
 	QCOMPARE(extension->getColumn("shortLabel")->getType().getLength(), 51u);
 	QVERIFY(!extension->getColumn("description"));
@@ -5572,6 +5589,16 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(dictionary, "activeFlag", "boolean", true);
 	QCOMPARE(static_cast<TableView *>(dictionary->getOverlyingObject())->diagramConstraintCount(), 0);
 
+	// Simulate a model saved by a version which copied NOT NULL from the main table.
+	extension->getColumn("name")->setNotNull(true);
+	edit_standard_columns(extension, {});
+	check_column(extension, "name", "varchar(120)", false);
+	check_column(dictionary, "name", "varchar(120)", true);
+	widget->getOperationList()->undoOperation();
+	check_column(extension, "name", "varchar(120)", true);
+	widget->getOperationList()->redoOperation();
+	check_column(extension, "name", "varchar(120)", false);
+
 	edit_standard_columns(extension, {{"name", false}, {"description", true}});
 	QVERIFY(!extension->getColumn("name"));
 	check_column(extension, "description", "varchar(2000)", false);
@@ -5597,8 +5624,13 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(restored_extension, "description", "varchar(2000)", false);
 	check_column(restored_extension, "languageCode", "varchar(35)", true);
 	widget->getOperationList()->undoOperation();
-	check_column(extension, "name", "varchar(120)", true);
+	check_column(extension, "name", "varchar(120)", false);
 	QVERIFY(!extension->getColumn("description"));
+	edit_standard_columns(extension, {{"name", false}});
+	QVERIFY(!extension->getColumn("name"));
+	edit_standard_columns(extension, {{"name", true}});
+	check_column(extension, "name", "varchar(120)", false);
+	check_column(dictionary, "name", "varchar(120)", true);
 
 	auto *user = new Table;
 	user->setName("std_user");
@@ -8298,7 +8330,7 @@ try
 
 	QVERIFY(choose_translations(click_translation, {}, {"title"}));
 	auto *extension = Mdm::languageExtensionOf(owner);
-	QVERIFY(extension && extension->getColumn("title") && extension->getColumn("title")->isNotNull());
+	QVERIFY(extension && extension->getColumn("title") && !extension->getColumn("title")->isNotNull());
 	QCOMPARE(extension->getDiagramDescription(), QStringLiteral("Translated fields"));
 	const auto footer_translation = find_control(owner_view, [&](const QPointF &point) {
 		return owner_view->translationControlAt(point);
@@ -8314,6 +8346,13 @@ try
 	QVERIFY(!Mdm::languageExtensionOf(owner));
 	operations->redoOperation();
 	QVERIFY(Mdm::languageExtensionOf(owner));
+	extension->getColumn("title")->setNotNull(true);
+	QVERIFY(choose_translations(click_translation, {"title"}, {"title"}));
+	QVERIFY(!extension->getColumn("title")->isNotNull());
+	operations->undoOperation();
+	QVERIFY(extension->getColumn("title")->isNotNull());
+	operations->redoOperation();
+	QVERIFY(!extension->getColumn("title")->isNotNull());
 	QVERIFY(choose_translations(click_translation, {"title"}, {"summary"}));
 	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
 	QVERIFY(!extension->getColumn("title"));

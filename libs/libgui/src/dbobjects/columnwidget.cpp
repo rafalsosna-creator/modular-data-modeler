@@ -95,20 +95,24 @@ void ColumnWidget::configureDataType(PgSqlType type)
 void ColumnWidget::updateDictionaryColumnFields()
 {
 	const auto name = name_edt->text().trimmed();
-	const bool required = Mdm::isRequiredDictionaryColumn(Mdm::standardColumnKind(dynamic_cast<Table *>(table)), name);
+	auto *module = dynamic_cast<Table *>(table);
+	const bool translated = Mdm::translatedMainColumn(module, name) ||
+							(object && Mdm::translatedMainColumn(module, object->getName()));
+	const bool required = Mdm::isRequiredDictionaryColumn(Mdm::standardColumnKind(module), name);
 	const bool active_flag = required && name == "activeFlag";
 	if(active_flag)
 	{
 		if(data_type->isEnabled())
 			configureDataType(PgSqlType("boolean"));
-		expression_rb->setChecked(true);
 	}
+	if(active_flag || (translated && identity_rb->isChecked()))
+		expression_rb->setChecked(true);
 	data_type->setEnabled(!active_flag);
 	sequence_rb->setEnabled(!active_flag);
-	identity_rb->setEnabled(!active_flag);
-	if(required)
-		notnull_chk->setChecked(true);
-	notnull_chk->setEnabled(!required && !identity_rb->isChecked() && !generated_chk->isChecked());
+	identity_rb->setEnabled(!active_flag && !translated);
+	if(required || translated)
+		notnull_chk->setChecked(required && !translated);
+	notnull_chk->setEnabled(!translated && !required && !identity_rb->isChecked() && !generated_chk->isChecked());
 }
 
 void ColumnWidget::setAttributes(DatabaseModel *model, OperationList *op_list, BaseObject *parent_obj, Column *column)
@@ -215,11 +219,12 @@ void ColumnWidget::applyConfiguration()
 		}
 		const bool required = Mdm::isRequiredDictionaryColumn(kind, name);
 		const bool active_flag = required && name == "activeFlag";
-		column->setNotNull(required || notnull_chk->isChecked());
+		const bool translated = Mdm::translatedMainColumn(module, name) || Mdm::translatedMainColumn(module, column->getName());
+		column->setNotNull(!translated && (required || notnull_chk->isChecked()));
 		column->setGenerated(generated_chk->isChecked());
 		column->setType(active_flag ? PgSqlType("boolean") : effectivity_type.isEmpty() ? data_type->getPgSQLType() : PgSqlType(effectivity_type));
 
-		if(active_flag || expression_rb->isChecked())
+		if(active_flag || expression_rb->isChecked() || (translated && identity_rb->isChecked()))
 			column->setDefaultValue(def_value_txt->toPlainText());
 		else if(sequence_rb->isChecked())
 			column->setSequence(sequence_sel->getSelectedObject());

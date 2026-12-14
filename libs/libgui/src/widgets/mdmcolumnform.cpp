@@ -52,12 +52,8 @@ bool fixedColumnDefinition(Table *table, const QString &name)
 Column *mainColumn(Column *column)
 {
 	auto *table = static_cast<Table *>(column->getParentTable());
-	if(auto *main = Mdm::translationOwner(table))
-	{
-		auto *source = main->getColumn(column->getName());
-		if(Mdm::isTranslatableColumn(main, source))
-			return source;
-	}
+	if(auto *source = Mdm::translatedMainColumn(table, column->getName()))
+		return source;
 	return column;
 }
 
@@ -95,7 +91,7 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 			auto *extension = static_cast<Table *>(object);
 			if(Mdm::translationOwner(extension) == table)
 			{
-				if(auto *copy = extension->getColumn(column->getName()))
+				if(auto *copy = extension->getColumn(column->getName()); copy && (rename || change_type || copy->isNotNull()))
 					affected.push_back(copy);
 			}
 		}
@@ -110,7 +106,7 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 				field->isProtected() || field->isAddedByRelationship())
 			return tr("This column or one of its translations is protected.");
 		const bool primary_key = owner->isConstraintRefColumn(field, ConstraintType::PrimaryKey);
-		if(!definition.mandatory && (field->isIdentity() || primary_key))
+		if(!(field == column && definition.mandatory) && (field->isIdentity() || primary_key))
 			return tr("A primary key or identity column cannot be optional.");
 		if((rename || change_type) && (primary_key || owner->isConstraintRefColumn(field, ConstraintType::ForeignKey)))
 			return tr("Edit the key or relationship to change this column's name or type.");
@@ -143,8 +139,9 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 				field->setName(definition.name);
 			if(change_type)
 				field->setType(definition.type);
-			if(field->isNotNull() != definition.mandatory)
-				field->setNotNull(definition.mandatory);
+			const bool mandatory = field == column && definition.mandatory;
+			if(field->isNotNull() != mandatory)
+				field->setNotNull(mandatory);
 			owner->resetHashCode();
 			owner->setModified(true);
 			model->updateViewsReferencingTable(owner);
