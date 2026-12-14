@@ -15,6 +15,11 @@ Use **Root modules** in the diagram properties to add, rename or remove hidden n
 In **New module**, select a root in **Namespace** when creating a data-bearing module without another parent. Select **No root module** to give the new module an empty path and make it a root of its own. The diagram remembers the last choice and restores it when reopening the `.dbm`. An ordinary top-level `_m` keeps its own hierarchy. Click the table name to change or clear the root of a top-level data-bearing module. The editor updates its descendants and their keys in the same edit.
 
 ## Authoring
+
+The editor derives a module's identity and hierarchy from the physical table name and declared primary key.
+
+Use the optional **Description** field in the table or column form to record diagram notes. Saving the `.dbm` stores the notes alongside the diagram layout and restores them on reopen. SQL export and structural comparison use the physical definition. Use the advanced editors to edit SQL comments.
+
 Choose a relationship kind before connecting endpoints. The editor preselects **Mandatory** for Ownership and Descriptive and leaves it clear for Reference. When editing an existing FK, the form shows its current nullability. Enter a role when it is needed. Use **Ownership outside path** to keep namespace selection independent of the owner. Module membership has no FK fields. Use the advanced native editors for other physical settings.
 
 ### Create a module by dragging a relationship
@@ -64,6 +69,33 @@ For **Translation**, select the main table and choose its text fields. The list 
 
 Click the table name to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
 
+### Work with External tables
+
+Choose **External** on the diagram toolbar next to **New module**. An External table represents a table deployed and maintained by its owner. The diagram keeps a local definition with a single column that serves as its primary key.
+
+In **Manual**, select the PostgreSQL schema, enter the local camelCase **Name** and provide a **Mnemonic** that matches `[a-z][a-z0-9]{2}`. Leave **Path** empty or enter a sequence of complete three-character mnemonics. The path can refer to a parent outside the diagram. Local root-module changes and renames leave the External table's path and key intact. Choose a **Type** to set the suffix and the PK type.
+
+| Type | Suffix | PK type |
+| --- | --- | --- |
+| Business | None | `bigint` |
+| Dictionary | `_d` | `integer` |
+| Enum | `_e` | `smallint` |
+| Register | `_r` | `bigint` |
+
+The form names the key `<path><mnemonic>_` and previews the physical definition. Use **Description** and **Primary key description** to document the table and key in the diagram.
+
+In **Import from DBM**, browse for a `.dbm` or enter its path and choose **Read source**. You can reopen a recent source from the file selector. Reading a file successfully adds it to the External import history even if you close the form without importing a table.
+
+The list derives the hierarchy from physical table names and declared primary keys. It shows each parent before its descendants and sorts siblings by local name. Labels use the physical name and mnemonic, such as `std_user [usr]`. Namespace tables (`_m`) remain visible for navigation and language extensions (`_l`) are omitted. A row is unavailable for import when it represents a namespace, is marked **Imported**, conflicts with an existing qualified name or fails MDM validation. The status shows the reason for an invalid definition. An eligible table declares a single-column primary key as its first column, with the expected name and type.
+
+Import copies the qualified table name, the PK column definition and the diagram descriptions of the table and key. Additional source columns, relationships and indexes stay in the source model. If the schema is missing locally, the editor creates an empty schema entry to retain the qualified name. Import leaves the source file untouched.
+
+Use **Open source diagram** from the imported External table's context menu to open or activate the source tab and locate the original table. The local definition is a snapshot. Closing the source tab or losing access to the file leaves the snapshot and its FKs available. The `.dbm` metadata stores the qualified source table name and a path relative to the local file when both files are on the same drive on Windows.
+
+Use an External table as the target of **Reference** or **Ownership outside path**. The local table holds the FK column, constraint and dedicated index. Outside-path Ownership uses `ON DELETE CASCADE`. Changing the External table's **Path**, **Name**, **Mnemonic** or **Type** detaches the source and recomputes dependent local FK column names and types, constraint names and index names. The kind, role and mandatory setting are retained. The change is one undoable operation. A conflict leaves the previous definition in place. Description edits keep the source link and the existing key definitions.
+
+SQL export includes the local FKs and indexes and omits the External table's DDL. Apply the owner's migrations before deploying dependent FKs. End-to-end schema comparison requires a build that includes the comparison module.
+
 ### Add a column
 
 Use **New → Column** from a data-bearing module's context menu. Enter a camelCase name, choose a standard PostgreSQL type and set **Optional**. The default type is `varchar`, with an optional maximum length in characters. For `numeric` you can set precision and scale. Type directly in the empty parameter fields. Leave the length or precision blank for an unrestricted type. `time` and `timestamptz` use the standard's default precision. Use **Advanced** for settings such as a default expression. You can also add columns from the table editor's **Columns** tab.
@@ -82,9 +114,9 @@ When a catalog hides its standard columns, the associated standard constraints a
 
 The list sits below the columns and starts with a divider. For standard MDM names, it displays the camelCase component between the module ID and the type suffix. At the right, `C`, `E` or `U` identifies the kind. A recognized preset label appears immediately before that letter. The tooltip shows the full physical name, constraint type and SQL definition. Click a number or list entry to open the existing editor. **Delete** removes a constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo.
 
-Double-click an empty area of the header or body to open the table editor. Right-click a column or constraint to open its menu and preserve the current selection. Right-click the table header or canvas to open the selection's menu. With an empty selection, right-click the table header or body to open the table menu. Dragging an unselected table moves it without selecting the table or drawing a selection rectangle.
+Double-click an empty area of the header or body to open the table editor. Right-click a column, constraint, folded catalog row or relationship line to open the clicked item's menu and preserve the current selection. The menu actions target the clicked item even when another object is selected. Right-click the table header or canvas to open the selection's menu. With an empty selection, right-click the table header or body to open the table menu. Dragging an unselected table moves it without selecting the table or drawing a selection rectangle.
 
-Use **Ctrl**+click to toggle a column, folded catalog row, physical FK line or constraint in the selection. For a constraint, use its row or its number inside the table. A plain click on a module or relationship leaves it unselected. To build a constraint, select columns and FK lines from one module, then use **New → Unique (UK)**, **Check** or **Exclude** in the selection's context menu. The dialog previews the full name as you type its camelCase label. Drag the selected columns to order them for a unique key.
+Click the **Module membership** line marked with an open square to select it. Use **Ctrl**+click to toggle a membership line, column, folded catalog row, physical FK line or constraint in the selection. For a constraint, use its row or its number inside the table. To build a constraint, select columns and FK lines from one module, then use **New → Unique (UK)**, **Check** or **Exclude** in the selection's context menu. The dialog previews the full name as you type its camelCase label. Drag the selected columns to order them for a unique key.
 
 CHECK presets cover at most one, exactly one, all or none, and at least one non-null value. **Valid period** compares two `date` or two `timestamptz` columns. For a standard effective/expiry pair, the editor uses the effective field as the lower bound. For other names it uses selection order. **Custom** opens the native expression editor with the selected column names separated by commas.
 
@@ -108,6 +140,6 @@ Automatic routing avoids tables and looks for free anchors and paths alongside e
 
 When dragging the whole line, both anchors move relative to their starting positions. Anchors use a fixed clearance from rounded corners regardless of the table's size.
 
-Manual sizes, anchors and routes can be undone and redone. Saving records the visible Membership and FK routes, including automatic routes. Reopening restores their geometry while both endpoints are unchanged. Moving a table or requesting a reroute updates the affected routes. The DBM stores the extra layout in an XML comment without adding schema attributes or SQL objects. Standard pgModeler can open the model and may omit the extra layout when saving it.
+Manual sizes, anchors and routes can be undone and redone. Saving records the visible Membership and FK routes, including automatic routes. Reopening restores their geometry while both endpoints are unchanged. Moving a table or requesting a reroute updates the affected routes. The DBM stores the extra layout, diagram descriptions and External source links in an XML comment. The physical definition uses the standard DBM format. Standard pgModeler can open the model and may omit the diagram metadata when saving it.
 
 For application model versioning and deployment, follow the [Standard App modeling and migration workflow](../../../standard-app/platform/docs/data-model/MODELING_AND_MIGRATIONS.md).
