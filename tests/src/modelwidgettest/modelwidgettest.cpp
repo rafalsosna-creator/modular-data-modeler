@@ -97,8 +97,6 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 
 	private slots:
 		void schemaAndItsTablesShareTheSameScene();
-		void importsAndEditsExternalWithDependentKeys();
-		void createsManualExternalAndPreservesItsPath();
 		void differentSchemasGetDifferentScenes();
 		void discardingAndRecreatingRelationshipViewSurvivesModelClose();
 		void relocatingTablesTogetherPreservesTheirRelationship();
@@ -186,6 +184,9 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void formsOfPreAllocatedObjectsCancelOnlyWhenClosed();
 		void cancelingTheFormOfAnExistingTableRevertsItsChanges_data();
 		void cancelingTheFormOfAnExistingTableRevertsItsChanges();
+		void importsAndEditsExternalWithDependentKeys();
+		void createsManualExternalAndPreservesItsPath();
+		void targetsClickedRelationshipWithoutReplacingSelection();
 };
 
 void ModelWidgetTest::schemaAndItsTablesShareTheSameScene()
@@ -9232,6 +9233,93 @@ void ModelWidgetTest::createsManualExternalAndPreservesItsPath() try
 	QVERIFY(model->getTable("public.cusatr_externalItem1_d"));
 }
 
+catch(Exception &failure)
+{
+	QFAIL(qPrintable(failure.getExceptionsText()));
+}
+
+void ModelWidgetTest::targetsClickedRelationshipWithoutReplacingSelection() try
+{
+	ModelWidget widget;
+	widget.resize(1000, 770);
+	widget.show();
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	auto *group = addExternalTestModule(model, "group_m", "grp_", "integer", {80, 110});
+	auto *member = addExternalTestModule(model, "grp_member", "grpmem_", "bigint", {480, 110});
+	auto *local = addExternalTestModule(model, "ticket", "tic_", "bigint", {80, 330});
+	auto *target = addExternalTestModule(model, "customer", "cus_", "bigint", {480, 330});
+	QTimer::singleShot(0, &widget, []() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		const auto close = qScopeGuard([&]() { if(form && form->isVisible()) form->reject(); });
+		QVERIFY(form);
+		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+	});
+	QVERIFY(Mdm::connectModules(&widget, model, widget.getOperationList(), Mdm::Kind::Reference, local, target));
+	auto *fk = local->getConstraint("tic_cus_");
+	QVERIFY(fk);
+	auto *line = model->getRelationship(local, target, fk);
+	QVERIFY(line);
+	auto *line_view = dynamic_cast<RelationshipView *>(line->getOverlyingObject());
+	auto *member_view = dynamic_cast<BaseTableView *>(member->getOverlyingObject());
+	auto *group_view = dynamic_cast<BaseTableView *>(group->getOverlyingObject());
+	QVERIFY(line_view && member_view && group_view);
+	auto *scene = widget.getScene();
+	const auto viewport = widget.findChild<QGraphicsView *>();
+	QVERIFY(viewport);
+	viewport->centerOn(320, 220);
+	const auto middle = [](const std::vector<QPointF> &points) {
+		QLineF longest;
+		for(size_t idx = 1; idx < points.size(); ++idx)
+		{
+			const QLineF segment(points[idx - 1], points[idx]);
+			if(segment.length() > longest.length())
+				longest = segment;
+		}
+		return longest.center();
+	};
+	QTRY_VERIFY(scene->moduleMembershipRoute(member_view).size() >= 2);
+	QTRY_VERIFY(line_view->getDiagramRoute().size() >= 2);
+	const auto membership = viewport->mapFromScene(middle(scene->moduleMembershipRoute(member_view)));
+	const auto physical = viewport->mapFromScene(middle(line_view->getDiagramRoute()));
+	QVERIFY(viewport->viewport()->rect().contains(membership));
+	QVERIFY(viewport->viewport()->rect().contains(physical));
+	auto *membership_item = scene->moduleMembershipItem(member_view);
+	QVERIFY(membership_item);
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, membership);
+	QVERIFY(membership_item->isSelected());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, physical);
+	QVERIFY(line_view->isSelected());
+	QVERIFY(!membership_item->isSelected());
+
+	line_view->setSelected(false);
+	group_view->setSelected(true);
+	QTRY_COMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{group}));
+	bool physical_menu = false, membership_menu = false, prior_selection = false;
+	QTimer inspect;
+	QObject::connect(&inspect, &QTimer::timeout, &widget, [&]() {
+		auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+		if(!menu)
+			return;
+		prior_selection = group_view->isSelected() && !line_view->isSelected();
+		if(menu->objectName() == "mdm_membership_menu")
+			membership_menu = true;
+		else
+			for(auto *action : menu->actions())
+				if(action->data().value<void *>() == static_cast<BaseObject *>(line))
+					physical_menu = true;
+		menu->hide();
+	});
+	inspect.start(10);
+	QTest::mouseClick(viewport->viewport(), Qt::RightButton, Qt::NoModifier, physical);
+	QTRY_VERIFY(physical_menu);
+	QVERIFY(prior_selection);
+	QTRY_COMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{group}));
+	QTest::mouseClick(viewport->viewport(), Qt::RightButton, Qt::NoModifier, membership);
+	QTRY_VERIFY(membership_menu);
+	QVERIFY(prior_selection && !membership_item->isSelected());
+	QVERIFY(group_view->isSelected());
+}
 catch(Exception &failure)
 {
 	QFAIL(qPrintable(failure.getExceptionsText()));

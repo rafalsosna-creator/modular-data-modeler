@@ -1064,6 +1064,10 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 		}
 		if(evt_scene == scene && handleDiagramDrag(event->type(), m_event))
 			return true;
+		if(diagram_click && !scene->isRelationshipLineVisible() && event->type() == QEvent::GraphicsSceneMousePress &&
+				m_event->button() == Qt::LeftButton && (m_event->modifiers() == Qt::NoModifier || m_event->modifiers() == Qt::ControlModifier) &&
+				selectDiagramLink(m_event->scenePos(), m_event->modifiers()))
+			return true;
 		if(evt_scene == scene &&
 				(mdm_drag_kind || (event->type() == QEvent::GraphicsSceneMousePress &&
 			 m_event->modifiers() == Qt::AltModifier)) &&
@@ -1432,6 +1436,68 @@ void ModelWidget::createDiagramConstraint(ConstraintType type)
 	}
 }
 
+bool ModelWidget::selectDiagramLink(const QPointF &position, Qt::KeyboardModifiers modifiers)
+{
+	const auto link = diagramLinkAt(position, 6.0 / viewport->transform().m11());
+	QGraphicsItem *item = link.relationship ? static_cast<QGraphicsItem *>(link.relationship) :
+											 scene->moduleMembershipItem(link.tables[1]);
+	if(!item || !item->isEnabled())
+		return false;
+	if(modifiers.testFlag(Qt::ControlModifier))
+		item->setSelected(!item->isSelected());
+	else if(!item->isSelected())
+	{
+		clearSelectionInAllScenes();
+		item->setSelected(true);
+	}
+	configureObjectSelection();
+	return true;
+}
+
+void ModelWidget::removeMembership(BaseTableView *parent, BaseTableView *child)
+{
+	const auto result = Mdm::disconnectModuleMembership(db_model, op_list, static_cast<Table *>(parent->getUnderlyingObject()),
+														 static_cast<Table *>(child->getUnderlyingObject()));
+	if(!result.isEmpty())
+		Messagebox::alert(result);
+	else
+	{
+		scene->refreshModuleMemberships();
+		setModified(true);
+		emit s_objectManipulated();
+	}
+}
+
+void ModelWidget::showMembershipMenu(BaseTableView *parent, BaseTableView *child, const QPoint &screen_position)
+{
+	const QPointer<ObjectsScene> clicked_scene(scene);
+	const QPointer<BaseTableView> parent_view(parent), child_view(child);
+	QTimer::singleShot(0, this, [this, clicked_scene, parent_view, child_view, screen_position]() {
+		if(!clicked_scene || clicked_scene != scene || !parent_view || !child_view || !scene->moduleMembershipItem(child_view))
+			return;
+		QMenu menu(tr("Module membership"), this);
+		menu.setObjectName(QStringLiteral("mdm_membership_menu"));
+		auto *reset = menu.addAction(tr("Reset route"));
+		auto *remove = menu.addAction(tr("Delete"));
+		auto *owner = static_cast<Table *>(parent_view->getUnderlyingObject());
+		auto *member = static_cast<Table *>(child_view->getUnderlyingObject());
+		const bool editable = !db_model->isProtected() && !member->isProtected() && !member->getSchema()->isProtected();
+		reset->setEnabled(editable && hasSavedDiagramRoute(member));
+		remove->setEnabled(editable && !Mdm::isDefaultRoot(owner));
+		const auto action = menu.exec(screen_position);
+		if(!parent_view || !child_view)
+			return;
+		if(action == reset)
+		{
+			handleObjectModification(member);
+			clearDiagramRoute(member);
+			scene->refreshModuleMemberships();
+		}
+		else if(action == remove)
+			removeMembership(parent_view, child_view);
+	});
+}
+
 bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
 	const bool right_click = type == QEvent::GraphicsSceneMousePress && event->button() == Qt::RightButton;
@@ -1444,12 +1510,22 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 
 	const auto position = event->scenePos();
 	TableView *table = nullptr;
+	RelationshipView *relationship = nullptr;
 	for(auto *item : scene->items(position))
-		if(auto *view = dynamic_cast<TableView *>(item->topLevelItem()); view && view->sceneBoundingRect().contains(position))
+	{
+		auto *top = item->topLevelItem();
+		if(auto *view = dynamic_cast<TableView *>(top); view && view->sceneBoundingRect().contains(position))
 		{
 			table = view;
 			break;
 		}
+		if(right_click)
+			if(auto *view = dynamic_cast<RelationshipView *>(top))
+			{
+				relationship = view;
+				break;
+			}
+	}
 	auto *row = table && !double_click ? table->selectableRowAt(position) : nullptr;
 	if(row && !row->selectableObject())
 		row = nullptr;
@@ -1461,7 +1537,17 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 		return true;
 	}
 
-	if(right_click && !row && std::any_of(scenes.cbegin(), scenes.cend(), [](const ObjectsScene *diagram) {
+	if(right_click && !table && !relationship)
+	{
+		const auto [parent, child] = scene->moduleMembershipAt(position, 6.0 / viewport->transform().m11());
+		if(child)
+		{
+			new_obj_overlay_wgt->hide();
+			showMembershipMenu(parent, child, event->screenPos());
+			return true;
+		}
+	}
+	if(right_click && !table && !relationship && std::any_of(scenes.cbegin(), scenes.cend(), [](const ObjectsScene *diagram) {
 		const auto items = diagram->selectedItems();
 		return std::any_of(items.cbegin(), items.cend(), [](const QGraphicsItem *item) {
 			return dynamic_cast<const BaseObjectView *>(item);
@@ -1476,7 +1562,7 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 		return true;
 	}
 
-	if(!table)
+	if(!table && !relationship)
 		return false;
 	new_obj_overlay_wgt->hide();
 	if(double_click)
@@ -1486,7 +1572,9 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 	}
 	else
 	{
-		auto *target = row ? static_cast<BaseObjectView *>(row) : table;
+		BaseObjectView *target = table ? static_cast<BaseObjectView *>(table) : relationship;
+		if(row)
+			target = row;
 		QTimer::singleShot(0, this, [this, clicked = QPointer<BaseObjectView>(target)]() {
 			if(!clicked || clicked->scene() != scene)
 				return;
@@ -1708,6 +1796,7 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 				emit s_sceneInteracted(scene->adjustSceneRect(true).size());
 			}
 			const bool ending_resize = bool(diagram_resize_edges);
+			const bool select_link = !ending_resize && !diagram_drag_registered;
 			diagram_drag_object.clear();
 			diagram_drag_table.clear();
 			diagram_route_tables = {};
@@ -1719,6 +1808,8 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 				setDiagramResizeCursor({});
 			else
 				viewport->unsetCursor();
+			if(select_link)
+				selectDiagramLink(event->scenePos(), event->modifiers());
 			return true;
 		}
 		if(type != QEvent::GraphicsSceneMouseMove)
@@ -1992,6 +2083,15 @@ void ModelWidget::keyPressEvent(QKeyEvent *event)
 			if(!scene->isMovingObjects())
 				scene->clearSelection();
 		}
+	}
+	else if(event->key() == Qt::Key_Delete && selected_objects.empty())
+	{
+		for(const auto &[parent, child] : scene->moduleMemberships())
+			if(scene->moduleMembershipItem(child)->isSelected())
+			{
+				removeMembership(parent, child);
+				return;
+			}
 	}
 	else if(event->key()==Qt::Key_N)
 	{

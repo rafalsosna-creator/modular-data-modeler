@@ -22,6 +22,7 @@ __libgui bool connectModules(QWidget *parent, DatabaseModel *model, OperationLis
 					std::optional<MembershipEnds> original_membership = {}, bool outside_path_selected = false);
 
 bool disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
+QString disconnectModuleMembership(DatabaseModel *model, OperationList *operations, Table *parent, Table *child);
 QString removeModule(DatabaseModel *model, OperationList *operations, Table *table);
 bool editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table);
 QString removeFoldedCatalogLinks(DatabaseModel *model, OperationList *operations,

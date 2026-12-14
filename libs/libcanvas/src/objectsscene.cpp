@@ -46,9 +46,14 @@ class ModuleMembershipPath : public QGraphicsPathItem
 		QPainterPath route;
 		QRectF square;
 
+		QPen displayPen() const
+		{
+			return isSelected() ? QPen(QApplication::palette().highlight().color(), pen().widthF()) : pen();
+		}
+
 		void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
 		{
-			painter->setPen(pen());
+			painter->setPen(displayPen());
 			painter->setBrush(Qt::NoBrush);
 			painter->drawPath(route);
 		}
@@ -1041,7 +1046,7 @@ void ObjectsScene::drawForeground(QPainter *painter, const QRectF &rect)
 		auto *edge = static_cast<ModuleMembershipPath *>(path);
 		if(rect.intersects(edge->square.adjusted(-2, -2, 2, 2)))
 		{
-			painter->setPen(edge->pen());
+			painter->setPen(edge->displayPen());
 			painter->drawRect(edge->square);
 		}
 	}
@@ -1085,6 +1090,11 @@ QPair<BaseTableView *, BaseTableView *> ObjectsScene::moduleMembershipAt(const Q
 			return {edge->parent, it.key()};
 	}
 	return {};
+}
+
+QGraphicsPathItem *ObjectsScene::moduleMembershipItem(BaseTableView *child) const
+{
+	return membership_paths.value(child);
 }
 
 std::vector<QPointF> ObjectsScene::moduleMembershipRoute(BaseTableView *child) const
@@ -1240,10 +1250,13 @@ void ObjectsScene::updateModuleMemberships()
 		{
 			item = new ModuleMembershipPath;
 			item->setZValue(-50);
+			item->setFlag(QGraphicsItem::ItemIsSelectable);
 			item->setAcceptedMouseButtons(Qt::NoButton);
 			QGraphicsScene::addItem(item);
 		}
 		auto *edge = static_cast<ModuleMembershipPath *>(item);
+		if(edge->parent != parent_view)
+			edge->setSelected(false);
 		edge->parent = parent_view;
 		edge->points = std::move(route.points);
 		edge->route = path;
@@ -1602,8 +1615,7 @@ void ObjectsScene::mousePressEvent(QGraphicsSceneMouseEvent *event)
 	QGraphicsItem* item=this->itemAt(event->scenePos(), QTransform());
 	if(dynamic_cast<ModuleMembershipPath *>(item))
 	{
-		// Membership uses its real shape for painting and scene indexing.
-		// Leaving it out of hit testing keeps clicks on the decoration equivalent to canvas clicks.
+		// The model widget handles membership gestures before native scene dispatch.
 		const auto hits = items(event->scenePos());
 		const auto hit = std::find_if(hits.cbegin(), hits.cend(), [](QGraphicsItem *candidate) {
 			return !dynamic_cast<ModuleMembershipPath *>(candidate);

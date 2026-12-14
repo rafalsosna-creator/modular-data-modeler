@@ -1767,6 +1767,47 @@ QString Mdm::removeFoldedCatalogLinks(DatabaseModel *model, OperationList *opera
 	}
 }
 
+QString Mdm::disconnectModuleMembership(DatabaseModel *model, OperationList *operations, Table *parent, Table *child)
+{
+	try
+	{
+		const auto parent_module = describe(parent), child_module = describe(child);
+		require(!model->isProtected() && parent_module && child_module && parent->getDatabase() == model &&
+				child->getDatabase() == model && parent->getSchema() == child->getSchema() &&
+				child_module->path == parent_module->fullMnemonic(), tr("This membership is no longer available."));
+		ModuleMoves moves;
+		planModuleMove(model, child, nullptr, moves);
+		Renames names;
+		LinkIntents intents;
+		QHash<Constraint *, Table *> retargeted;
+		planNames(model, moves, nullptr, names, intents, retargeted);
+		validateNames(model, moves, names, intents, {}, {});
+		if(moves.isEmpty())
+			return tr("A default root membership is managed in the diagram properties.");
+		const int initial_operation = operations->getCurrentIndex();
+		operations->startOperationChain();
+		try
+		{
+			applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			rollBackRemoval(operations, initial_operation);
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
 bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship)
 {
 	const auto link = describeLink(relationship);

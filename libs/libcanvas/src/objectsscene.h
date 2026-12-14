@@ -48,6 +48,7 @@ class __libcanvas ObjectsScene: public QGraphicsScene {
 		QPair<BaseTableView *, BaseTableView *> moduleMembershipAtEnd(const QPointF &point, double tolerance, bool &at_child);
 		QPair<BaseTableView *, BaseTableView *> moduleMembershipAt(const QPointF &point, double tolerance);
 		std::vector<QPointF> moduleMembershipRoute(BaseTableView *child) const;
+		QGraphicsPathItem *moduleMembershipItem(BaseTableView *child) const;
 		QList<QPair<BaseTableView *, BaseTableView *>> moduleMemberships();
 		void refreshModuleMemberships();
 		enum GridPattern: unsigned {
