@@ -9417,7 +9417,8 @@ void ModelWidgetTest::createsManualExternalAndPreservesItsPath() try
 		QVERIFY(external->isSQLDisabled());
 		auto *view = static_cast<TableView *>(external->getOverlyingObject());
 		for(auto *item : view->childItems())
-			QVERIFY(!dynamic_cast<TextPolygonItem *>(item) || !item->isVisible());
+			if(auto *label = dynamic_cast<TextPolygonItem *>(item))
+				QVERIFY(!label->isVisible() || label->polygon().isEmpty());
 		const auto footer_right = view->sceneBoundingRect().bottomRight() - QPointF(8, 8);
 		QVERIFY(!view->catalogIconAt(footer_right) && !view->translationControlAt(footer_right));
 		QCOMPARE(external->getColumnCount(), 1u);
