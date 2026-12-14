@@ -212,7 +212,6 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	QPlainTextEdit description;
 	description.setObjectName(QStringLiteral("mdm_column_description"));
 	description.setMaximumHeight(64);
-	layout.addRow(tr("Description"), &description);
 	name.setObjectName(QStringLiteral("mdm_column_name"));
 	name.setMaxLength(BaseObject::ObjectNameMaxLength);
 	QCheckBox optional(tr("Optional"));
@@ -259,6 +258,7 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	layout.addRow(precision_label, &precision);
 	layout.addRow(scale_label, &scale);
 	layout.addRow(&optional);
+	layout.addRow(tr("Description"), &description);
 	layout.addRow(&error);
 	const auto show_type_parameters = [&]() {
 		const bool numeric = type.currentText() == "numeric";
@@ -407,7 +407,6 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 	QPlainTextEdit description(source->getDiagramDescription());
 	description.setObjectName(QStringLiteral("mdm_column_description"));
 	description.setMaximumHeight(64);
-	layout.addRow(tr("Description"), &description);
 	name.setMaxLength(BaseObject::ObjectNameMaxLength);
 	name.setObjectName(QStringLiteral("mdm_edit_column_name"));
 	PgSQLTypeWidget type;
@@ -442,6 +441,7 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 	layout.addRow(tr("Name"), &name);
 	layout.addRow(&type);
 	layout.addRow(&optional);
+	layout.addRow(tr("Description"), &description);
 	if(fixed_effectivity)
 		optional.setFocus();
 	else if(field == ColumnField::Name)

@@ -392,8 +392,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	else if(!translation_target)
 		layout.addRow(tr("Starting module"), &source_label);
 	layout.addRow(tr("Module name"), &name);
-	layout.addRow(tr("Description"), &diagram_description);
 	layout.addRow(tr("Local mnemonic"), &mnemonic);
+	layout.addRow(tr("Description"), &diagram_description);
 	layout.addRow(tr("Table type"), &purpose_buttons);
 	layout.setRowVisible(&purpose_buttons, !translation_target);
 	layout.addRow(tr("Table to translate"), &translated_table);

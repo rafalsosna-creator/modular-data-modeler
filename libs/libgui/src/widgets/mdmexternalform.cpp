@@ -331,8 +331,8 @@ bool Mdm::externalTableForm(QWidget *parent, DatabaseModel *model, OperationList
 	fields.addRow(tr("Path"), &path);
 	fields.addRow(tr("Name"), &name);
 	fields.addRow(tr("Mnemonic"), &mnemonic);
-	fields.addRow(tr("Type"), &type);
 	fields.addRow(tr("Description"), &description);
+	fields.addRow(tr("Type"), &type);
 	fields.addRow(tr("Primary key description"), &key_description);
 	QLabel preview;
 	preview.setTextFormat(Qt::PlainText);

@@ -1225,13 +1225,13 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	QPlainTextEdit description(table->getDiagramDescription());
 	description.setObjectName(QStringLiteral("mdm_table_description"));
 	description.setMaximumHeight(64);
-	layout.addRow(tr("Description"), &description);
 	name.setObjectName(QStringLiteral("mdm_identity_name"));
 	mnemonic.setObjectName(QStringLiteral("mdm_identity_mnemonic"));
 	name.setMaxLength(BaseObject::ObjectNameMaxLength);
 	mnemonic.setMaxLength(3);
 	layout.addRow(tr("Module name"), &name);
 	layout.addRow(tr("Mnemonic"), &mnemonic);
+	layout.addRow(tr("Description"), &description);
 	QComboBox root_choice;
 	root_choice.setObjectName(QStringLiteral("mdm_identity_root"));
 	const auto roots = defaultRoots(model);
