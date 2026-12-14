@@ -26,6 +26,7 @@
 #include "mdmchangeregisterdialog.h"
 #include <QDialogButtonBox>
 #include <QPlainTextEdit>
+#include <QTabWidget>
 #include "mdmmoduleform.h"
 #include "mdmexternalform.h"
 #include "mdmcolumnform.h"
@@ -98,6 +99,13 @@ const ExternalTable *linkedExternalSource(const BaseObject *object)
 		return nullptr;
 	const auto &link = *static_cast<const Table *>(object)->getDiagramLayout().external_table;
 	return link.source_file.isEmpty() ? nullptr : &link;
+}
+
+bool isTechnicalDiagramLink(BaseRelationship *relationship)
+{
+	return Mdm::isAuditForeignKey(relationship->getReferenceForeignKey()) ||
+		   Mdm::isLanguageExtension(dynamic_cast<Table *>(relationship->getTable(BaseRelationship::SrcTable))) ||
+		   Mdm::isLanguageExtension(dynamic_cast<Table *>(relationship->getTable(BaseRelationship::DstTable)));
 }
 
 bool isFoldedCatalogLink(BaseRelationship *relationship)
@@ -2448,8 +2456,7 @@ void ModelWidget::handleObjectAddition(BaseObject *object)
 		case ObjectType::BaseRelationship:
 		{
 			BaseRelationship *rel = dynamic_cast<BaseRelationship *>(graph_obj);
-			if(Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::SrcTable))) ||
-					Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::DstTable))))
+			if(isTechnicalDiagramLink(rel))
 				break;
 			BaseTableView *src_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::SrcTable)->getOverlyingObject()),
 										 *dst_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::DstTable)->getOverlyingObject());
@@ -4035,9 +4042,9 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 		setProtected(db_model->isProtected());
 		setModified(false);
 		verifyMdm();
-		if(!mdm_verification.problems.isEmpty())
+		if(!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty())
 			QTimer::singleShot(0, this, [this] {
-				if(isVisible() && !mdm_verification.problems.isEmpty())
+				if(isVisible() && (!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty()))
 					showMdmVerification();
 			});
 
@@ -4928,8 +4935,7 @@ QGraphicsItem *ModelWidget::createGraphicItem(BaseGraphicObject *graph_obj)
 
 void ModelWidget::routeRelationship(BaseRelationship *rel)
 {
-	if(Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::SrcTable))) ||
-			Mdm::isLanguageExtension(dynamic_cast<Table *>(rel->getTable(BaseRelationship::DstTable))))
+	if(isTechnicalDiagramLink(rel))
 		return;
 	BaseTableView *src_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::SrcTable)->getOverlyingObject()),
 								 *dst_view = dynamic_cast<BaseTableView *>(rel->getTable(BaseRelationship::DstTable)->getOverlyingObject());
@@ -7992,7 +7998,7 @@ bool ModelWidget::isModified()
 void ModelWidget::verifyMdm()
 {
 	mdm_verification = Mdm::verify(db_model);
-	if(mdm_verification.repairs)
+	if(!mdm_verification.repairs.isEmpty())
 		setModified(true);
 }
 
@@ -8018,16 +8024,26 @@ void ModelWidget::showMdmVerification()
 	dialog->setAttribute(Qt::WA_DeleteOnClose);
 	dialog->resize(670, 400);
 	auto *layout = new QVBoxLayout(dialog);
-	auto *report = new QPlainTextEdit(dialog);
-	report->setReadOnly(true);
-	layout->addWidget(report);
+	auto *tabs = new QTabWidget(dialog);
+	auto *problems = new QPlainTextEdit(tabs);
+	problems->setObjectName("mdm_verification_problems");
+	problems->setReadOnly(true);
+	auto *repairs = new QPlainTextEdit(tabs);
+	repairs->setObjectName("mdm_verification_repairs");
+	repairs->setReadOnly(true);
+	tabs->addTab(problems, QString());
+	tabs->addTab(repairs, QString());
+	layout->addWidget(tabs);
 	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
 	auto *verify = buttons->addButton(tr("Check again"), QDialogButtonBox::ActionRole);
 	layout->addWidget(buttons);
-	const auto display = [this, report] {
-		const QString summary = tr("Applied repairs: %1 · Remaining problems: %2")
-			.arg(mdm_verification.repairs).arg(mdm_verification.problems.size());
-		report->setPlainText(summary + QStringLiteral("\n\n") + mdm_verification.problems.join('\n'));
+	const auto display = [this, tabs, problems, repairs] {
+		const auto &result = mdm_verification;
+		tabs->setTabText(0, tr("Remaining problems (%1)").arg(result.problems.size()));
+		tabs->setTabText(1, tr("Applied changes (%1)").arg(result.repairs.size()));
+		problems->setPlainText(result.problems.isEmpty() ? tr("No remaining problems.") : result.problems.join('\n'));
+		repairs->setPlainText(result.repairs.isEmpty() ? tr("No changes were applied in the last verification.") :
+													  result.repairs.join('\n'));
 	};
 	connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
 	connect(verify, &QPushButton::clicked, dialog, [this, display] {
@@ -8035,6 +8051,8 @@ void ModelWidget::showMdmVerification()
 		display();
 	});
 	display();
+	if(mdm_verification.problems.isEmpty() && !mdm_verification.repairs.isEmpty())
+		tabs->setCurrentWidget(repairs);
 	dialog->show();
 }
 

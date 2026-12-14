@@ -52,32 +52,40 @@ class Verifier
 	Mdm::Verification result;
 	std::vector<Module> modules;
 	QHash<QString, QList<Target>> targets_by_id;
-	QSet<Table *> updated;
+	QSet<Table *> updated, refresh_foreign_keys;
+	bool primary_key_added = false;
 
 	void problem(Table *table, const QString &message)
 	{
 		result.problems.append(table->getSignature() + QStringLiteral(" — ") + message);
 	}
 
-	void repair(Table *table, BaseObject *object, const std::function<void()> &apply)
+	void repaired(Table *table, const QString &message)
+	{
+		table->resetHashCode();
+		updated.insert(table);
+		result.repairs.append(table->getSignature() + QStringLiteral(" — ") + message);
+	}
+
+	bool repair(Table *table, BaseObject *object, const QString &message, const std::function<void()> &apply)
 	{
 		if(!canEdit(model) || !canEdit(table) || !canEdit(object) ||
 		   (table->getSchema() && !canEdit(table->getSchema()) && !table->getSchema()->isSystemObject()))
 		{
 			problem(table, tr("%1 needs a repair but is protected.").arg(object->getName()));
-			return;
+			return false;
 		}
 
 		try
 		{
 			apply();
-			table->resetHashCode();
-			updated.insert(table);
-			++result.repairs;
+			repaired(table, message);
+			return true;
 		}
 		catch(Exception &error)
 		{
 			problem(table, error.getErrorMessage());
+			return false;
 		}
 	}
 
@@ -86,8 +94,10 @@ class Verifier
 	{
 		if(!nameAvailable(table, name, type))
 			return false;
-		const auto previous = result.repairs;
-		repair(table, table, [&] {
+		const auto description = target ?
+			tr("Added foreign key %1 referencing %2.").arg(name, target->getSignature()) :
+			tr("Added constraint %1 (%2).").arg(name, ~type);
+		const bool added = repair(table, table, description, [&] {
 			auto constraint = std::make_unique<Constraint>();
 			constraint->setName(name);
 			constraint->setConstraintType(type);
@@ -104,7 +114,11 @@ class Verifier
 			table->addConstraint(constraint.get());
 			constraint.release();
 		});
-		return result.repairs > previous;
+		if(added && type == ConstraintType::ForeignKey)
+			refresh_foreign_keys.insert(table);
+		if(added && type == ConstraintType::PrimaryKey)
+			primary_key_added = true;
+		return added;
 	}
 
 	bool nameAvailable(Table *table, const QString &name, ConstraintType type)
@@ -119,8 +133,12 @@ class Verifier
 
 	void renameConstraint(Table *table, Constraint *constraint, const QString &name)
 	{
-		if(constraint->getName() != name && nameAvailable(table, name, constraint->getConstraintType()))
-			repair(table, constraint, [&] { constraint->setName(name); });
+		const auto old_name = constraint->getName();
+		if(old_name == name || !nameAvailable(table, name, constraint->getConstraintType()))
+			return;
+		if(repair(table, constraint, tr("Renamed constraint %1 to %2.").arg(old_name, name),
+				  [&] { constraint->setName(name); }) && constraint->getConstraintType() == ConstraintType::ForeignKey)
+			refresh_foreign_keys.insert(table);
 	}
 
 	void findModule(Table *table)
@@ -196,7 +214,14 @@ class Verifier
 	void requireNotNull(Table *table, Column *column, bool expected)
 	{
 		if(column->isNotNull() != expected)
-			repair(table, column, [&] { column->setNotNull(expected); });
+		{
+			const auto name = column->getName();
+			const auto description = expected ? tr("Made column %1 required.").arg(name) :
+												tr("Made column %1 nullable.").arg(name);
+			if(repair(table, column, description, [&] { column->setNotNull(expected); }) &&
+			   table->isConstraintRefColumn(column, ConstraintType::ForeignKey))
+				refresh_foreign_keys.insert(table);
+		}
 	}
 
 	void standardConstraints(const Module &module)
@@ -362,9 +387,13 @@ class Verifier
 		if(candidates.size() > 1)
 			problem(table, tr("Several indexes match foreign key %1.").arg(name));
 		else if(candidates.size() == 1)
-			repair(table, candidates.front(), [&] { candidates.front()->setName(index_name); });
+		{
+			auto *existing = candidates.front();
+			repair(table, existing, tr("Renamed index %1 to %2.").arg(existing->getName(), index_name),
+				   [&] { existing->setName(index_name); });
+		}
 		else
-			repair(table, key, [&] {
+			repair(table, key, tr("Added index %1 for foreign key %2.").arg(index_name, name), [&] {
 				auto created = Mdm::makeForeignKeyIndex(name, column);
 				table->addIndex(created.get());
 				created.release();
@@ -389,9 +418,10 @@ class Verifier
 		for(auto *object : *table->getObjectList(ObjectType::Column))
 		{
 			auto *column = static_cast<Column *>(object);
-			if(column == source.key)
-				continue;
 			const auto name = column->getName();
+			// The migration workflow derives and checks the audit FKs and their indexes.
+			if(column == source.key || Mdm::isAuditColumn(name))
+				continue;
 			const auto match = pattern.match(name);
 			if(!match.hasMatch())
 				continue;
@@ -453,7 +483,9 @@ class Verifier
 			if(current_action != action)
 			{
 				if(current_action == ActionType::NoAction || current_action == ActionType::Cascade)
-					repair(table, key, [&] { key->setActionType(action, Constraint::DeleteAction); });
+					repair(table, key, tr("Changed ON DELETE for foreign key %1 from %2 to %3.")
+						   .arg(key->getName(), ~current_action, ~ActionType(action)),
+						   [&] { key->setActionType(action, Constraint::DeleteAction); });
 				else
 					problem(table, tr("Review the custom ON DELETE action on foreign key %1.").arg(key->getName()));
 			}
@@ -462,8 +494,8 @@ class Verifier
 		}
 
 		for(auto *key : keys)
-			if(key->getColumnCount(Constraint::SourceCols) != 1 ||
-			   !pattern.match(key->getColumn(0, Constraint::SourceCols)->getName()).hasMatch())
+			if(!Mdm::isAuditForeignKey(key) && (key->getColumnCount(Constraint::SourceCols) != 1 ||
+			   !pattern.match(key->getColumn(0, Constraint::SourceCols)->getName()).hasMatch()))
 				problem(table, tr("Foreign key %1 needs a single source column named using the MDM convention.").arg(key->getName()));
 	}
 
@@ -480,10 +512,12 @@ class Verifier
 		}
 		try
 		{
+			const bool had_btree_gist = model->getExtension("btree_gist");
 			if(canEdit(model) && canEdit(table) && canEdit(constraint) && Mdm::syncEffectivityConstraint(model, nullptr, table))
 			{
-				updated.insert(table);
-				++result.repairs;
+				if(!had_btree_gist && model->getExtension("btree_gist"))
+					repaired(table, tr("Added the btree_gist extension for constraint %1.").arg(name));
+				repaired(table, tr("Updated the ownership columns of effectivity constraint %1.").arg(name));
 			}
 		}
 		catch(Exception &error)
@@ -524,10 +558,14 @@ class Verifier
 		for(auto *key : keys)
 			if(auto *candidate = Mdm::foreignKeyIndex(table, key))
 				dedicated.insert(candidate);
+		auto *created_by = table->getColumn("stdusr_created");
+		auto *changed_by = table->getColumn("stdusr_changed");
 		for(auto *object : *table->getObjectList(ObjectType::Index))
 		{
 			auto *candidate = static_cast<Index *>(object);
-			if(dedicated.contains(candidate))
+			if(dedicated.contains(candidate) ||
+			   (created_by && Mdm::isForeignKeyIndex(candidate, created_by)) ||
+			   (changed_by && Mdm::isForeignKeyIndex(candidate, changed_by)))
 				continue;
 			const auto name = candidate->getName();
 			if(name.endsWith("_f"))
@@ -548,7 +586,8 @@ class Verifier
 			   Mdm::relationNameExists(model, table->getSchema(), expected))
 				problem(table, tr("The custom index name %1 is unavailable.").arg(expected));
 			else
-				repair(table, candidate, [&] { candidate->setName(expected); });
+				repair(table, candidate, tr("Renamed index %1 to %2.").arg(name, expected),
+					   [&] { candidate->setName(expected); });
 		}
 	}
 
@@ -574,19 +613,27 @@ public:
 			customNames(module);
 			effectivity(module.table);
 		}
-		for(auto *table : updated)
+		// Settle table geometry first. Physical index and CHECK changes alone do not need a relationship refresh.
+		const auto &tables = *model->getObjectList(ObjectType::Table);
+		for(auto *object : tables)
+			if(auto *table = static_cast<Table *>(object); updated.contains(table))
+				table->setModified(true);
+
+		for(auto *object : tables)
 		{
+			auto *table = static_cast<Table *>(object);
+			if(!primary_key_added && !refresh_foreign_keys.contains(table))
+				continue;
 			try
 			{
 				model->updateTableFKRelationships(table);
-				table->setModified(true);
 			}
 			catch(Exception &error)
 			{
 				problem(table, error.getErrorMessage());
 			}
 		}
-		if(result.repairs)
+		if(!result.repairs.isEmpty())
 			model->setInvalidated(true);
 		return result;
 	}

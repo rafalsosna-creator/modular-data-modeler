@@ -111,6 +111,13 @@ bool Mdm::isAuditColumn(const QString &name)
 	return name == "stdusr_created" || name == "stdusr_changed" || name == "createdDati" || name == "changedDati";
 }
 
+bool Mdm::isAuditForeignKey(Constraint *key)
+{
+	return key && key->getConstraintType() == ConstraintType::ForeignKey &&
+		   key->getColumnCount(Constraint::SourceCols) == 1 &&
+		   isAuditColumn(key->getColumn(0, Constraint::SourceCols)->getName());
+}
+
 const QStringList &Mdm::effectivityColumns()
 {
 	static const QStringList names {"effectiveDate", "expiryDate", "effectiveDati", "expiryDati"};

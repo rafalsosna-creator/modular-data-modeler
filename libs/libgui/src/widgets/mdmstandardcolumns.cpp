@@ -40,8 +40,8 @@ Column *addColumn(Table *table, const QString &name, PgSqlType type, bool not_nu
 	return column.release();
 }
 
-void addForeignKey(DatabaseModel *model, Table *table, const QString &name, Column *column, Table *target,
-				   Column *target_key, bool cascade, OperationList *operations = nullptr)
+void addTranslationOwnerKey(DatabaseModel *model, Table *table, const QString &name, Column *column,
+							Table *target, Column *target_key)
 {
 	if(name == table->getName() || name == table->getPrimaryKey()->getName() || table->getConstraint(name) ||
 			Mdm::foreignKeyIndexName(name).size() > BaseObject::ObjectNameMaxLength ||
@@ -54,17 +54,12 @@ void addForeignKey(DatabaseModel *model, Table *table, const QString &name, Colu
 	constraint->setReferencedTable(target);
 	constraint->addColumn(column, Constraint::SourceCols);
 	constraint->addColumn(target_key, Constraint::ReferencedCols);
-	if(cascade)
-		constraint->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
+	constraint->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
 	table->addConstraint(constraint.get());
-	if(operations)
-		operations->registerObject(constraint.get(), Operation::ObjCreated, -1, table);
 	constraint.release();
 
 	auto index = Mdm::makeForeignKeyIndex(name, column);
 	table->addIndex(index.get());
-	if(operations)
-		operations->registerObject(index.get(), Operation::ObjCreated, -1, table);
 	index.release();
 }
 
@@ -110,11 +105,7 @@ void addAuditPair(DatabaseModel *model, Table *table, Mdm::TableKind kind, const
 	const auto actor = QStringLiteral("stdusr_") + role;
 	const auto timestamp = role + QStringLiteral("Dati");
 	if(!table->getColumn(actor))
-	{
-		auto *column = addColumn(table, actor, user_type, mandatory, nullptr, operations);
-		if(user_key)
-			addForeignKey(model, table, auditConstraintName(kind, mnemonic, actor), column, user_table, user_key, false, operations);
-	}
+		addColumn(table, actor, user_type, mandatory, nullptr, operations);
 	if(!table->getColumn(timestamp))
 		addColumn(table, timestamp, PgSqlType::parseString(QStringLiteral("timestamp with time zone")), mandatory, nullptr, operations);
 }
@@ -460,14 +451,6 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 			if(group.translated_from && (!owner || owner->getColumn(group.names.front()) != group.translated_from ||
 										!isTranslatableColumn(owner, group.translated_from)))
 				return tr("The selected column %1 is no longer available for translation.").arg(group.names.front());
-			if(audit && !table->getColumn(group.names.front()) && auditUserTable(model, table, kind, mnemonic))
-			{
-				const auto name = auditConstraintName(kind, mnemonic, group.names.front());
-				const auto index_name = foreignKeyIndexName(name);
-				if(index_name.toUtf8().size() > BaseObject::ObjectNameMaxLength || table->getConstraint(name) ||
-						relationNameExists(model, table->getSchema(), index_name))
-					return tr("The generated index name %1 is invalid or already in use in the schema.").arg(index_name);
-			}
 			continue;
 		}
 
@@ -674,7 +657,7 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 		language_type.setLength(35);
 		auto *language = addColumn(table, QStringLiteral("languageCode"), language_type, true);
 		addUnique(model, table, mnemonic + QStringLiteral("_l_language_u"), {owner_key, language});
-		addForeignKey(model, table, translationForeignKeyName(mnemonic, owner_key->getName()), owner_key, translation_owner, target_key, true);
+		addTranslationOwnerKey(model, table, translationForeignKeyName(mnemonic, owner_key->getName()), owner_key, translation_owner, target_key);
 		for(const auto &name : translated_columns)
 		{
 			auto *source = translation_owner->getColumn(name);

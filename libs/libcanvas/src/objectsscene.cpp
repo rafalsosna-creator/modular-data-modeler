@@ -1121,7 +1121,8 @@ void ObjectsScene::updateFoldedCatalogs()
 		auto *relation = view->getUnderlyingObject();
 		auto *owner = dynamic_cast<Table *>(relation->getTable(BaseRelationship::SrcTable));
 		auto *catalog = dynamic_cast<Table *>(relation->getTable(BaseRelationship::DstTable));
-		if(Mdm::isLanguageExtension(owner) || Mdm::isLanguageExtension(catalog))
+		if(Mdm::isAuditForeignKey(relation->getReferenceForeignKey()) ||
+		   Mdm::isLanguageExtension(owner) || Mdm::isLanguageExtension(catalog))
 		{
 			hidden_links.insert(view);
 			continue;

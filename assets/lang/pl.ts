@@ -7668,6 +7668,7 @@ Komunikat zwrócony przez SZBD: `%1&apos;</translation>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>MDM verification</source><translation>Weryfikacja MDM</translation></message>
     <message><source>The source diagram is unavailable. %1</source><translation>Diagram źródłowy jest niedostępny. %1</translation></message>
     <message><source>The source diagram no longer contains %1.</source><translation>Diagram źródłowy nie zawiera już tabeli %1.</translation></message>
     <message>
@@ -9625,6 +9626,12 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>ModelWidget</name>
+    <message><source>MDM verification</source><translation>Weryfikacja MDM</translation></message>
+    <message><source>Check again</source><translation>Sprawdź ponownie</translation></message>
+    <message><source>Remaining problems (%1)</source><translation>Pozostałe problemy (%1)</translation></message>
+    <message><source>Applied changes (%1)</source><translation>Wykonane zmiany (%1)</translation></message>
+    <message><source>No remaining problems.</source><translation>Brak pozostałych problemów.</translation></message>
+    <message><source>No changes were applied in the last verification.</source><translation>Ostatnia weryfikacja nie wprowadziła zmian.</translation></message>
     <message><source>Open source diagram</source><translation>Otwórz diagram źródłowy</translation></message>
     <message><source>Reset route</source><translation>Przywróć automatyczny przebieg</translation></message>
     <message><source>The External form manages this primary key.</source><translation>Tym kluczem głównym można zarządzać w formularzu External.</translation></message>
@@ -15706,5 +15713,18 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     <message><source>The physical table or primary key name exceeds PostgreSQL's identifier length.</source><translation>Nazwa fizyczna tabeli lub klucza głównego przekracza limit długości identyfikatora w PostgreSQL.</translation></message>
     <message><source>Choose an existing .dbm file.</source><translation>Wybierz istniejący plik .dbm.</translation></message>
     <message><source>Select a table available for import.</source><translation>Wybierz tabelę dostępną do importu.</translation></message>
+</context>
+<context>
+    <name>MdmVerification</name>
+    <message><source>Added foreign key %1 referencing %2.</source><translation>Dodano klucz obcy %1 wskazujący %2.</translation></message>
+    <message><source>Added constraint %1 (%2).</source><translation>Dodano ograniczenie %1 (%2).</translation></message>
+    <message><source>Renamed constraint %1 to %2.</source><translation>Zmieniono nazwę ograniczenia %1 na %2.</translation></message>
+    <message><source>Made column %1 required.</source><translation>Kolumna %1 jest teraz wymagana.</translation></message>
+    <message><source>Made column %1 nullable.</source><translation>Kolumna %1 dopuszcza teraz NULL.</translation></message>
+    <message><source>Renamed index %1 to %2.</source><translation>Zmieniono nazwę indeksu %1 na %2.</translation></message>
+    <message><source>Added index %1 for foreign key %2.</source><translation>Dodano indeks %1 dla klucza obcego %2.</translation></message>
+    <message><source>Changed ON DELETE for foreign key %1 from %2 to %3.</source><translation>Zmieniono ON DELETE klucza obcego %1 z %2 na %3.</translation></message>
+    <message><source>Added the btree_gist extension for constraint %1.</source><translation>Dodano rozszerzenie btree_gist dla ograniczenia %1.</translation></message>
+    <message><source>Updated the ownership columns of effectivity constraint %1.</source><translation>Zaktualizowano kolumny własności w ograniczeniu obowiązywania %1.</translation></message>
 </context>
 </TS>

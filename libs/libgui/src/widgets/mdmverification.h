@@ -10,7 +10,7 @@ namespace Mdm
 {
 struct Verification
 {
-	int repairs = 0;
+	QStringList repairs;
 	QStringList problems;
 };
 

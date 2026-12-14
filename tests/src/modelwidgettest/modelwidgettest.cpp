@@ -5653,8 +5653,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	edit_standard_columns(history, {{"stdusr_changed", true}});
 	check_column(history, "stdusr_changed", "integer", false);
 	check_column(history, "changedDati", "timestamp with time zone", false);
-	QVERIFY(history->getConstraint("his_stdusr_changed"));
-	QVERIFY(history->getIndex("his_stdusr_changed_f"));
+	QVERIFY(!history->getConstraint("his_stdusr_changed"));
+	QVERIFY(!history->getIndex("his_stdusr_changed_f"));
 	edit_standard_columns(history, {{"stdusr_changed", false}});
 	QVERIFY(!history->getConstraint("his_stdusr_changed"));
 	QVERIFY(!history->getIndex("his_stdusr_changed_f"));
@@ -5662,8 +5662,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(!history->getColumn("changedDati"));
 	check_column(history, "createdDati", "timestamp with time zone", true);
 	widget->getOperationList()->undoOperation();
-	QVERIFY(history->getConstraint("his_stdusr_changed"));
-	QVERIFY(history->getIndex("his_stdusr_changed_f"));
+	QVERIFY(!history->getConstraint("his_stdusr_changed"));
+	QVERIFY(!history->getIndex("his_stdusr_changed_f"));
 	widget->setModified(false);
 }
 
@@ -8418,14 +8418,15 @@ try
 		QCOMPARE(table->getColumn(0)->getName(), primary);
 		QCOMPARE(table->getPrimaryKey()->getName(), primary);
 		QVERIFY(table->getConstraint(mnemonic + "_l_language_u"));
-		for(const auto &column : {mnemonic + "__", QStringLiteral("stdusr_created"), QStringLiteral("stdusr_changed")})
+		auto *owner_fk = table->getConstraint(Mdm::translationForeignKeyName(mnemonic, mnemonic + "__"));
+		QVERIFY(owner_fk && Mdm::foreignKeyIndex(table, owner_fk));
+		QVERIFY(model->getRelationship(table, owner_fk->getReferencedTable(), owner_fk));
+		for(const auto &column : {QStringLiteral("stdusr_created"), QStringLiteral("stdusr_changed")})
 		{
-			const auto name = Mdm::translationForeignKeyName(mnemonic, column);
-			auto *fk = table->getConstraint(name);
-			QVERIFY(fk && Mdm::foreignKeyIndex(table, fk));
-			QVERIFY(model->getRelationship(table, fk->getReferencedTable(), fk));
+			QVERIFY(table->getColumn(column));
+			QVERIFY(!table->getConstraint(Mdm::translationForeignKeyName(mnemonic, column)));
 		}
-		QCOMPARE(table->getObjectList(ObjectType::Index)->size(), size_t(3));
+		QCOMPARE(table->getObjectList(ObjectType::Index)->size(), size_t(1));
 	};
 	check_extension_keys(extension, "doc");
 	check_extension_keys(catalog_extension, "docsts");
@@ -9598,6 +9599,17 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		owner->addConstraint(check);
 		add_table("namespace_m", "nsp_", "integer");
 		auto *dictionary = add_table("category_d", "cat_", "integer");
+		auto *account = add_table("std_user", "stdusr_", "bigint");
+		auto *existing = add_table("account", "acc_", "bigint");
+		const auto add_primary = [](Table *table) {
+			auto *primary = new Constraint;
+			primary->setName(table->getColumn(0u)->getName());
+			primary->setConstraintType(ConstraintType::PrimaryKey);
+			primary->addColumn(table->getColumn(0u), Constraint::SourceCols);
+			table->addConstraint(primary);
+		};
+		add_primary(account);
+		add_primary(existing);
 		auto *translation = add_table("category_l", "cat_l_", "bigint");
 		const auto add_column = [](Table *table, const QString &name, const QString &type, bool required) {
 			auto *column = new Column;
@@ -9607,6 +9619,20 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 			table->addColumn(column);
 		};
 		add_column(dictionary, "name", "varchar(120)", true);
+		add_column(existing, "stdusr_created", "bigint", true);
+		add_column(existing, "stdusr_changed", "bigint", false);
+		add_column(existing, "createdDati", "timestamptz", true);
+		add_column(existing, "changedDati", "timestamptz", false);
+		auto *declared_audit = new Constraint;
+		declared_audit->setName("audit_created");
+		declared_audit->setConstraintType(ConstraintType::ForeignKey);
+		declared_audit->setReferencedTable(account);
+		declared_audit->addColumn(existing->getColumn("stdusr_created"), Constraint::SourceCols);
+		declared_audit->addColumn(account->getColumn(0u), Constraint::ReferencedCols);
+		existing->addConstraint(declared_audit);
+		model.updateTableFKRelationships(existing);
+		add_column(owner, "stdusr_created", "bigint", true);
+		add_column(owner, "stdusr_approver", "bigint", true);
 		add_column(translation, "cat__", "integer", false);
 		add_column(translation, "languageCode", "varchar(35)", false);
 		add_column(translation, "name", "varchar(120)", true);
@@ -9639,14 +9665,50 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(language->getColumn("createdDati")->isNotNull());
 		QVERIFY(!language->getColumn("changedDati")->isNotNull());
 		QVERIFY(Mdm::translationOwner(language) == verified->getTable("public.category_d"));
-		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(2));
+		auto *existing_table = verified->getTable("public.account");
+		QVERIFY(existing_table);
+		std::vector<Constraint *> existing_keys;
+		existing_table->getForeignKeys(existing_keys);
+		QCOMPARE(existing_keys.size(), size_t(1));
+		QCOMPARE(existing_keys.front()->getName(), QString("audit_created"));
+		QVERIFY(!existing_table->getIndex("acc_stdusr_created_f"));
+		QVERIFY(!existing_table->getIndex("acc_stdusr_changed_f"));
+		QVERIFY(!invoice->getConstraint("inv_stdusr_created"));
+		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(4));
+		auto *user = verified->getTable("public.std_user");
+		QVERIFY(user);
+		auto *audit_link = verified->getRelationship(existing_table, user, existing_keys.front());
+		QVERIFY(audit_link);
+		QVERIFY(!audit_link->getOverlyingObject());
+		auto *existing_view = dynamic_cast<BaseTableView *>(existing_table->getOverlyingObject());
+		QVERIFY(existing_view);
+		QCOMPARE(existing_view->getHiddenRelsCount(), 0);
+		QCOMPARE(existing_view->getExternalRelsCount(), 0);
+		auto *approver_fk = invoice->getConstraint("inv_stdusr_approver");
+		QVERIFY(approver_fk);
+		auto *approver_link = verified->getRelationship(invoice, user, approver_fk);
+		QVERIFY(approver_link);
+		auto *approver_view = dynamic_cast<RelationshipView *>(approver_link->getOverlyingObject());
+		QVERIFY(approver_view && approver_view->isVisible());
 
 		widget.showMdmVerification();
 		auto *dialog = widget.findChild<QDialog *>("mdm_verification_dialog");
 		QVERIFY(dialog);
 		QVERIFY(!dialog->isModal());
-		auto *report = dialog->findChild<QPlainTextEdit *>();
+		auto *tabs = dialog->findChild<QTabWidget *>();
+		QVERIFY(tabs);
+		QCOMPARE(tabs->count(), 2);
+		auto *report = tabs->findChild<QPlainTextEdit *>("mdm_verification_problems");
+		auto *repairs = tabs->findChild<QPlainTextEdit *>("mdm_verification_repairs");
 		QVERIFY(report && report->toPlainText().contains("language codes"));
+		QVERIFY(repairs && repairs->toPlainText().contains(fk_name));
+		QVERIFY(repairs->toPlainText().contains("inv_customer_i"));
+		QVERIFY(repairs->toPlainText().contains("inv_valid_c"));
+		QVERIFY(repairs->toPlainText().contains("Made column name nullable"));
+		QVERIFY(repairs->toPlainText().contains("inv_stdusr_approver"));
+		QVERIFY(!repairs->toPlainText().contains("stdusr_created"));
+		QVERIFY(!repairs->toPlainText().contains("stdusr_changed"));
+		tabs->setCurrentWidget(repairs);
 		widget.showMdmVerification();
 		QCOMPARE(widget.findChildren<QDialog *>("mdm_verification_dialog").size(), 1);
 		widget.setModified(false);
@@ -9656,7 +9718,10 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 			if(buttons->buttonRole(button) == QDialogButtonBox::ActionRole)
 				button->click();
 		QVERIFY(!widget.isModified());
-		QVERIFY(report->toPlainText().contains("Applied repairs: 0"));
+		QCOMPARE(tabs->currentWidget(), repairs);
+		QVERIFY(tabs->tabText(1).contains("(0)"));
+		QVERIFY(repairs->toPlainText().contains("No changes were applied"));
+		QVERIFY(report->toPlainText().contains("language codes"));
 		dialog->close();
 
 		DatabaseModel original;
