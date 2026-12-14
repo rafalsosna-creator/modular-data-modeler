@@ -147,7 +147,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		form.setWindowTitle(kind ? tr("New module through %1").arg(kinds.at(static_cast<int>(*kind))) : tr("New module"));
 	QFormLayout layout(&form);
 	QLineEdit name, mnemonic, role;
-	QPlainTextEdit diagram_description;
+	QPlainTextEdit diagram_description(extension ? extension->getDiagramDescription() : QString());
 	diagram_description.setObjectName(QStringLiteral("mdm_table_description"));
 	diagram_description.setMaximumHeight(64);
 	name.setObjectName(QStringLiteral("mdm_module_name"));
@@ -548,12 +548,22 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 					if(selected != bool(extension->getColumn(name)))
 						changes.push_back({std::move(group), selected});
 				}
-				if(!changes.empty())
+				const auto description_text = diagram_description.toPlainText();
+				const bool change_description = description_text != extension->getDiagramDescription();
+				if(!changes.empty() || change_description)
 				{
 					operations->startOperationChain();
 					const auto finish = qScopeGuard([&]() { operations->finishOperationChain(); });
-					const auto result = updateOptionalColumns(model, operations, extension, TableKind::Translation, changes);
-					require(result.isEmpty(), result);
+					if(!changes.empty())
+					{
+						const auto result = updateOptionalColumns(model, operations, extension, TableKind::Translation, changes);
+						require(result.isEmpty(), result);
+					}
+					if(change_description)
+					{
+						operations->registerObject(extension, Operation::ObjModified);
+						extension->setDiagramDescription(description_text);
+					}
 					extension->setModified(true);
 					changed = true;
 				}

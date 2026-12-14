@@ -1066,7 +1066,7 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 			return true;
 		if(diagram_click && !scene->isRelationshipLineVisible() && event->type() == QEvent::GraphicsSceneMousePress &&
 				m_event->button() == Qt::LeftButton && (m_event->modifiers() == Qt::NoModifier || m_event->modifiers() == Qt::ControlModifier) &&
-				selectDiagramLink(m_event->scenePos(), m_event->modifiers()))
+				selectModuleMembership(m_event->scenePos(), m_event->modifiers()))
 			return true;
 		if(evt_scene == scene &&
 				(mdm_drag_kind || (event->type() == QEvent::GraphicsSceneMousePress &&
@@ -1436,11 +1436,12 @@ void ModelWidget::createDiagramConstraint(ConstraintType type)
 	}
 }
 
-bool ModelWidget::selectDiagramLink(const QPointF &position, Qt::KeyboardModifiers modifiers)
+bool ModelWidget::selectModuleMembership(const QPointF &position, Qt::KeyboardModifiers modifiers)
 {
 	const auto link = diagramLinkAt(position, 6.0 / viewport->transform().m11());
-	QGraphicsItem *item = link.relationship ? static_cast<QGraphicsItem *>(link.relationship) :
-											 scene->moduleMembershipItem(link.tables[1]);
+	if(link.relationship)
+		return false;
+	auto *item = scene->moduleMembershipItem(link.tables[1]);
 	if(!item || !item->isEnabled())
 		return false;
 	if(modifiers.testFlag(Qt::ControlModifier))
@@ -1547,7 +1548,7 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 			return true;
 		}
 	}
-	if(right_click && !table && !relationship && std::any_of(scenes.cbegin(), scenes.cend(), [](const ObjectsScene *diagram) {
+	if(right_click && !row && !relationship && std::any_of(scenes.cbegin(), scenes.cend(), [](const ObjectsScene *diagram) {
 		const auto items = diagram->selectedItems();
 		return std::any_of(items.cbegin(), items.cend(), [](const QGraphicsItem *item) {
 			return dynamic_cast<const BaseObjectView *>(item);
@@ -1809,7 +1810,7 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 			else
 				viewport->unsetCursor();
 			if(select_link)
-				selectDiagramLink(event->scenePos(), event->modifiers());
+				selectModuleMembership(event->scenePos(), event->modifiers());
 			return true;
 		}
 		if(type != QEvent::GraphicsSceneMouseMove)

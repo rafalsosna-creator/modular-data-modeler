@@ -8204,6 +8204,9 @@ try
 					checked << name;
 				item->setCheckState(after.contains(name) ? Qt::Checked : Qt::Unchecked);
 			}
+			if(!remove)
+				form->findChild<QPlainTextEdit *>("mdm_table_description")->setPlainText(
+										after.contains("summary") ? "Translated summary" : "Translated fields");
 			auto *button = remove ? form->findChild<QPushButton *>("mdm_remove_language_extension") :
 								   form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
 			if(button)
@@ -8296,6 +8299,7 @@ try
 	QVERIFY(choose_translations(click_translation, {}, {"title"}));
 	auto *extension = Mdm::languageExtensionOf(owner);
 	QVERIFY(extension && extension->getColumn("title") && extension->getColumn("title")->isNotNull());
+	QCOMPARE(extension->getDiagramDescription(), QStringLiteral("Translated fields"));
 	const auto footer_translation = find_control(owner_view, [&](const QPointF &point) {
 		return owner_view->translationControlAt(point);
 	});
@@ -8314,10 +8318,13 @@ try
 	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
 	QVERIFY(!extension->getColumn("title"));
 	QVERIFY(extension->getColumn("summary") && !extension->getColumn("summary")->isNotNull());
+	QCOMPARE(extension->getDiagramDescription(), QStringLiteral("Translated summary"));
 	operations->undoOperation();
 	QVERIFY(extension->getColumn("title") && !extension->getColumn("summary"));
+	QCOMPARE(extension->getDiagramDescription(), QStringLiteral("Translated fields"));
 	operations->redoOperation();
 	QVERIFY(extension->getColumn("summary") && !extension->getColumn("title"));
+	QCOMPARE(extension->getDiagramDescription(), QStringLiteral("Translated summary"));
 
 	auto *catalog_extension = Mdm::languageExtensionOf(dictionary);
 	QVERIFY(catalog_extension);
@@ -9090,6 +9097,32 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 	QVERIFY(reference && ownership && local->getIndex(reference->getName()) && dependent->getIndex(ownership->getName()));
 	QCOMPARE(ownership->getActionType(Constraint::DeleteAction).getTypeId(), ActionType::Cascade);
 
+	auto *translation = addExternalTestModule(model, "device_l", "dev_l_");
+	const auto add_translation_key = [&](Table *target, const QString &name) {
+		auto *target_key = target->getColumn(0);
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(target_key->getType());
+		translation->addColumn(column);
+		auto *fk = new Constraint;
+		fk->setName(Mdm::translationForeignKeyName("dev", name));
+		fk->setConstraintType(ConstraintType::ForeignKey);
+		fk->setReferencedTable(target);
+		fk->addColumn(column, Constraint::SourceCols);
+		fk->addColumn(target_key, Constraint::ReferencedCols);
+		translation->addConstraint(fk);
+		auto *index = new Index;
+		index->setName(fk->getName());
+		index->setIndexingType(IndexingType::Btree);
+		index->addIndexElement(column, nullptr, nullptr, false, false, false);
+		translation->addIndex(index);
+		return fk;
+	};
+	add_translation_key(local, "dev__");
+	auto *translation_fk = add_translation_key(external, "stdusr_created");
+	model->updateTableFKRelationships(translation);
+	QCOMPARE(Mdm::translationOwner(translation), local);
+
 	const auto sql = model->getSourceCode(SchemaParser::SqlCode);
 	QVERIFY(sql.contains("FOREIGN KEY") && sql.contains("dev_stdusr_reporter") && sql.contains("tic_stdusr__owner"));
 	QVERIFY(sql.contains("CREATE INDEX dev_stdusr_reporter") && sql.contains("CREATE INDEX tic_stdusr__owner"));
@@ -9171,6 +9204,9 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 		QVERIFY(dependent->getColumn("new__owner")->getType().isExactTo(PgSqlType("integer")));
 		QCOMPARE(Mdm::describeForeignKey(ownership)->kind, Mdm::Kind::Ownership);
 		QVERIFY(Mdm::describeForeignKey(ownership)->mandatory);
+		QCOMPARE(translation->getConstraint(Mdm::translationForeignKeyName("dev", "new_created")), translation_fk);
+		QVERIFY(translation->getIndex(translation_fk->getName()));
+		QVERIFY(translation->getColumn("new_created")->getType().isExactTo(PgSqlType("integer")));
 	};
 	verify_edit();
 	operations->undoOperation();
@@ -9180,6 +9216,8 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 	QCOMPARE(local->getConstraint("dev_stdusr_reporter"), reference);
 	QVERIFY(local->getColumn("stdusr_reporter")->getType().isExactTo(PgSqlType("bigint")));
 	QCOMPARE(dependent->getConstraint("tic_stdusr__owner"), ownership);
+	QCOMPARE(translation->getConstraint(Mdm::translationForeignKeyName("dev", "stdusr_created")), translation_fk);
+	QVERIFY(translation->getColumn("stdusr_created")->getType().isExactTo(PgSqlType("bigint")));
 	operations->redoOperation();
 	verify_edit();
 }
@@ -9288,11 +9326,8 @@ void ModelWidgetTest::targetsClickedRelationshipWithoutReplacingSelection() try
 	QVERIFY(membership_item);
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, membership);
 	QVERIFY(membership_item->isSelected());
-	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, physical);
-	QVERIFY(line_view->isSelected());
+	scene->clearSelection();
 	QVERIFY(!membership_item->isSelected());
-
-	line_view->setSelected(false);
 	group_view->setSelected(true);
 	QTRY_COMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{group}));
 	bool physical_menu = false, membership_menu = false, prior_selection = false;

@@ -326,7 +326,7 @@ class __libgui ModelWidget: public QWidget {
 		RelationshipView *diagramOptionalityAt(const QPointF &position);
 		DiagramField diagramFieldAt(const QPointF &position);
 		bool handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
-		bool selectDiagramLink(const QPointF &position, Qt::KeyboardModifiers modifiers);
+		bool selectModuleMembership(const QPointF &position, Qt::KeyboardModifiers modifiers);
 		void showMembershipMenu(BaseTableView *parent, BaseTableView *child, const QPoint &screen_position);
 		void removeMembership(BaseTableView *parent, BaseTableView *child);
 		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);

@@ -1388,8 +1388,11 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 					continue;
 				const auto link = describeForeignKey(fk);
 				auto *owner = dynamic_cast<Table *>(fk->getParentTable());
-				require(link && owner && !isExternal(owner) && names.contains(fk) &&
-						(link->kind == Kind::Reference || (link->kind == Kind::Ownership && !link->in_path)),
+				const bool translation_reference = owner && translationOwner(owner) &&
+						fk->getColumnCount(Constraint::SourceCols) == 1 && fk->getColumnCount(Constraint::ReferencedCols) == 1 &&
+						fk->getColumn(0, Constraint::ReferencedCols) == key;
+				const bool supported_link = link && (link->kind == Kind::Reference || (link->kind == Kind::Ownership && !link->in_path));
+				require(owner && !isExternal(owner) && names.contains(fk) && (supported_link || translation_reference),
 						tr("The foreign key %1 is incompatible with this External edit.").arg(fk->getName()));
 				auto *column = fk->getColumn(0, Constraint::SourceCols);
 				require(foreignKeyIndex(owner, fk), tr("The foreign key %1 needs its dedicated index.").arg(fk->getName()));
