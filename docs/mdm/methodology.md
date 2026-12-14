@@ -8,6 +8,22 @@ The [physical naming convention](../../../standard-app/platform/docs/data-model/
 
 The [roadmap](roadmap.md) tracks behavior that needs to be brought into line with the standard. Older models may encode a detached Descriptive selection using an `@d:` FK-column alias. Standard App classifies ordinary FKs to catalogs outside the immediate path as Reference.
 
+## Verify an MDM diagram
+
+Opening a diagram runs MDM verification on tables identified by their physical key columns. In a hand-authored table, put the conventional key column first and use the exact key types and table name for the module kind. The editor adds a missing single-column PK and derives missing physical FKs from convention-named columns when each target is unambiguous. The resulting constraints create the diagram relationships. An explicit namespace endpoint still depends on the modeled relationship intent.
+
+The pass repairs names and standard constraints where the definition is clear. It reuses an equivalent simple FK index when exactly one qualifies, including an index previously named with `_i`. The dedicated index uses `<fkConstraintName>_f`. Unresolved collisions, ambiguous definitions and checks that need domain input stay in the report. An existing standard effectivity exclusion is synchronized with its Ownership FKs. The choice to enable a new effectivity exclusion or single-bound UNIQUE stays in the design.
+
+The verification report opens when the diagram has unresolved issues. Open **Edit → MDM verification** at any time to see the last report for that diagram. **Check again** repeats the same pass. Repairs apply in memory without an undo entry. Save the diagram to persist them. In an `_l` table, every translated field is nullable. The owner key, language code and creation audit pair remain required, and the change audit pair remains nullable. Review the configured language-code CHECK and any custom referential actions in the report.
+
+## Record migration intent
+
+Use **Edit → Change register** while working in `changes.dbm`. The editor tracks table and column changes from the draft's starting state and keeps each changed table's original column sequence. Tracked operations cover table and column additions, removals and renames, plus column type, type parameters, NOT NULL and custom UNIQUE, CHECK and EXCLUDE. New columns follow the surviving original columns.
+
+Select an operation and choose **Edit instruction** to explain any data conversion, backfill, cleanup or dependency. **Add instruction** creates a free entry even when the schema has no changes. Use **Move up** and **Move down** to arrange changes and free instructions together. **Show inactive** reveals canceled or temporarily suspended operations kept with the draft. Select a table deletion and choose **Restore table** to restore its saved definition and nested changes when its name and dependencies are available.
+
+Save the draft with its register. Archive the exact tested draft before using **Clear register** in the revision being promoted. This action uses the current diagram as the new migration baseline. Follow the [migration authoring and archival workflow](../../../standard-app/platform/docs/data-model/MODELING_AND_MIGRATIONS.md#migration-authoring-and-archival).
+
 ## Root modules
 
 Use **Root modules** in the diagram properties to add, rename or remove hidden namespace roots by name and mnemonic. The first root configured for a diagram takes existing data-bearing modules without a parent. Adding further roots leaves those modules in place. If a module uses a root from another PostgreSQL schema, the editor creates a hidden `_m` with the same name and mnemonic in the module's schema. Membership adds no foreign key. Renaming a root updates the paths and keys of its descendants. Removing a root moves its direct children to the top level. These edits can be undone.

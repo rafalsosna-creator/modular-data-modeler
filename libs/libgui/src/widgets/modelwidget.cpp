@@ -4035,6 +4035,11 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 		setProtected(db_model->isProtected());
 		setModified(false);
 		verifyMdm();
+		if(!mdm_verification.problems.isEmpty())
+			QTimer::singleShot(0, this, [this] {
+				if(isVisible() && !mdm_verification.problems.isEmpty())
+					showMdmVerification();
+			});
 
 		#ifdef PGMODELER_DEBUG
 			quint64 end = QDateTime::currentMSecsSinceEpoch();
@@ -7998,28 +8003,39 @@ void ModelWidget::showMdmChangeRegister()
 
 void ModelWidget::showMdmVerification()
 {
-	QDialog dialog(this);
-	dialog.setWindowTitle(tr("MDM verification"));
-	dialog.resize(670, 400);
-	auto *layout = new QVBoxLayout(&dialog);
-	auto *report = new QPlainTextEdit(&dialog);
+	const auto dialog_name = QStringLiteral("mdm_verification_dialog");
+	if(auto *existing = findChild<QDialog *>(dialog_name))
+	{
+		existing->showNormal();
+		existing->raise();
+		existing->activateWindow();
+		return;
+	}
+
+	auto *dialog = new QDialog(this);
+	dialog->setObjectName(dialog_name);
+	dialog->setWindowTitle(tr("MDM verification"));
+	dialog->setAttribute(Qt::WA_DeleteOnClose);
+	dialog->resize(670, 400);
+	auto *layout = new QVBoxLayout(dialog);
+	auto *report = new QPlainTextEdit(dialog);
 	report->setReadOnly(true);
 	layout->addWidget(report);
-	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, dialog);
 	auto *verify = buttons->addButton(tr("Check again"), QDialogButtonBox::ActionRole);
 	layout->addWidget(buttons);
-	const auto display = [&] {
+	const auto display = [this, report] {
 		const QString summary = tr("Applied repairs: %1 · Remaining problems: %2")
 			.arg(mdm_verification.repairs).arg(mdm_verification.problems.size());
 		report->setPlainText(summary + QStringLiteral("\n\n") + mdm_verification.problems.join('\n'));
 	};
-	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-	connect(verify, &QPushButton::clicked, &dialog, [&] {
+	connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+	connect(verify, &QPushButton::clicked, dialog, [this, display] {
 		verifyMdm();
 		display();
 	});
 	display();
-	dialog.exec();
+	dialog->show();
 }
 
 DatabaseModel *ModelWidget::getDatabaseModel()

@@ -9641,9 +9641,23 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(Mdm::translationOwner(language) == verified->getTable("public.category_d"));
 		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(2));
 
+		widget.showMdmVerification();
+		auto *dialog = widget.findChild<QDialog *>("mdm_verification_dialog");
+		QVERIFY(dialog);
+		QVERIFY(!dialog->isModal());
+		auto *report = dialog->findChild<QPlainTextEdit *>();
+		QVERIFY(report && report->toPlainText().contains("language codes"));
+		widget.showMdmVerification();
+		QCOMPARE(widget.findChildren<QDialog *>("mdm_verification_dialog").size(), 1);
 		widget.setModified(false);
-		widget.verifyMdm();
+		auto *buttons = dialog->findChild<QDialogButtonBox *>();
+		QVERIFY(buttons);
+		for(auto *button : buttons->buttons())
+			if(buttons->buttonRole(button) == QDialogButtonBox::ActionRole)
+				button->click();
 		QVERIFY(!widget.isModified());
+		QVERIFY(report->toPlainText().contains("Applied repairs: 0"));
+		dialog->close();
 
 		DatabaseModel original;
 		original.createSystemObjects(false);
