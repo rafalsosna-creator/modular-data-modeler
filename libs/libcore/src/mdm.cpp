@@ -248,16 +248,31 @@ QString Mdm::translationForeignKeyName(const QString &owner_mnemonic, const QStr
 	return foreignKeyConstraintName(owner_mnemonic, column_name).insert(owner_mnemonic.size(), QStringLiteral("_l"));
 }
 
+QString Mdm::foreignKeyIndexName(const QString &constraint_name)
+{
+	return constraint_name + QStringLiteral("_f");
+}
+
+bool Mdm::isForeignKeyIndex(Index *index, Column *column)
+{
+	if(!index || index->isSQLDisabled() || index->getIndexingType() != IndexingType::Btree ||
+	   !index->getPredicate().isEmpty() || index->getIndexAttribute(Index::Unique) ||
+	   index->getIndexElementCount() != 1 || !index->getColumns().empty())
+		return false;
+
+	auto element = index->getIndexElement(0);
+	return element.getColumn() == column && element.getExpression().isEmpty() &&
+		   !element.getCollation() && !element.getOperatorClass() &&
+		   (!element.isSortingEnabled() ||
+		    (element.getSortingAttribute(Element::AscOrder) && !element.getSortingAttribute(Element::NullsFirst)));
+}
+
 Index *Mdm::foreignKeyIndex(Table *owner, Constraint *foreign_key)
 {
 	if(foreign_key->getColumnCount(Constraint::SourceCols) != 1)
 		return nullptr;
-	auto *index = owner->getIndex(foreign_key->getName());
-	if(index && index->getIndexingType() == IndexingType::Btree && index->getPredicate().isEmpty() &&
-			!index->getIndexAttribute(Index::Unique) && index->getIndexElementCount() == 1 &&
-			index->getIndexElement(0).getColumn() == foreign_key->getColumn(0, Constraint::SourceCols))
-		return index;
-	return nullptr;
+	auto *index = owner->getIndex(foreignKeyIndexName(foreign_key->getName()));
+	return isForeignKeyIndex(index, foreign_key->getColumn(0, Constraint::SourceCols)) ? index : nullptr;
 }
 
 void Mdm::recordLinkIntent(Column *column, bool outside_path, const QString &namespace_target)

@@ -38,6 +38,7 @@ Additionally, this class, saves, loads and generates the XML/SQL definition of a
 #include <QSet>
 #include <QMap>
 #include <functional>
+#include <memory>
 #include "baseobject.h"
 #include "table.h"
 #include "function.h"
@@ -73,6 +74,7 @@ Additionally, this class, saves, loads and generates the XML/SQL definition of a
 #include "operation.h"
 
 class ModelWidget;
+namespace Mdm { class ChangeRegister; }
 
 class __libcore DatabaseModel:  public QObject, public BaseObject {
 	Q_OBJECT
@@ -162,6 +164,7 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 		static unsigned dbmodel_id;
 
 		XmlParser xmlparser;
+		std::unique_ptr<Mdm::ChangeRegister> change_register;
 
 		//! \brief Stores the layers names and active layer to write them on XML code
 		QStringList layers,
@@ -999,6 +1002,7 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 
 		\note: This is not the better approach and certainly will be changed in future releases */
 		XmlParser *getXMLParser();
+		Mdm::ChangeRegister &getChangeRegister();
 
 		//! \brief Returns the ALTER definition between the current model and the provided one
 		QString getAlterCode(BaseObject *object) final;

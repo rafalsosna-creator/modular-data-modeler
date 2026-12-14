@@ -51,7 +51,7 @@ bool hasEffectivityPair(const QStringList &names);
 void configureEffectivityOptions(const std::vector<QCheckBox *> &columns, QCheckBox *unique, QCheckBox *no_overlap,
 								 bool editable = true);
 Constraint *standardEffectivityUnique(Table *table, const QString &column_name);
-void syncEffectivityConstraint(DatabaseModel *model, OperationList *operations, Table *table, bool create = false);
+bool syncEffectivityConstraint(DatabaseModel *model, OperationList *operations, Table *table, bool create = false);
 bool removeStandardConstraintForColumn(OperationList *operations, Column *column);
 std::vector<OptionalColumnGroup> optionalColumnGroups(TableKind kind, Table *translation_owner = nullptr);
 QString updateOptionalColumns(DatabaseModel *model, OperationList *operations, Table *table, TableKind kind,

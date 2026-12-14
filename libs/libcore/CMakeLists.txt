@@ -70,6 +70,7 @@ pgm_add_library(core
     src/pgsqltypes/usertypeconfig.h
     src/physicaltable.cpp src/physicaltable.h
     src/mdm.cpp src/mdm.h
+    src/mdmchangeregister.cpp src/mdmchangeregister.h
     src/mdmconstraints.cpp src/mdmconstraints.h
     src/mdmsystemoperators.cpp src/mdmsystemoperators.h
     src/policy.cpp src/policy.h

@@ -677,8 +677,11 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				require(constraint_name.size() <= BaseObject::ObjectNameMaxLength,
 						tr("The generated foreign key constraint name is longer than PostgreSQL allows. Choose a shorter suffix."));
 				require(!owner->getObject(constraint_name, ObjectType::Constraint), tr("The generated constraint name already exists."));
-				require(constraint_name != physical_name && constraint_name != primary_name && !owner->getIndex(constraint_name) &&
-						!relationNameExists(model, owner->getSchema(), constraint_name), tr("The generated foreign key index name is already in use."));
+				const auto index_name = foreignKeyIndexName(constraint_name);
+				require(index_name != physical_name && index_name != primary_name &&
+						index_name.toUtf8().size() <= BaseObject::ObjectNameMaxLength &&
+						!relationNameExists(model, owner->getSchema(), index_name),
+						tr("The generated foreign key index name is invalid or already in use."));
 				column = std::make_unique<Column>();
 				column->setName(fk_name);
 				auto type = target_module->key->getType();

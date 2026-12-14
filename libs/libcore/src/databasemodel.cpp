@@ -25,6 +25,7 @@
 #include "coreutilsns.h"
 #include "defaultlanguages.h"
 #include "mdm.h"
+#include "mdmchangeregister.h"
 #include "mdmsystemoperators.h"
 #include <QtDebug>
 #include <QDir>
@@ -269,7 +270,7 @@ void applyDiagramLayout(DatabaseModel *model, const QString &filename, const QJs
 
 unsigned DatabaseModel::dbmodel_id {2000};
 
-DatabaseModel::DatabaseModel()
+DatabaseModel::DatabaseModel() : change_register(std::make_unique<Mdm::ChangeRegister>(this))
 {
 	this->model_wgt=nullptr;
 	object_id=DatabaseModel::dbmodel_id++;
@@ -1300,6 +1301,7 @@ void DatabaseModel::removeTable(Table *table, int obj_idx)
 				detached_foreign_key = true;
 			}
 		}
+		change_register->rememberRemoval(table);
 		__removeObject(table, obj_idx);
 		if(mdm_table)
 		{
@@ -3923,6 +3925,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 	if(filename.isEmpty())
 		return;
 
+	QString change_register_source;
 	BaseGraphicObject::setUpdatesEnabled(false);
 	this->discard_scene_idx = discard_scene_idx;
 	QScopedValueRollback<bool> defer_names(defer_mdm_fk_names, true);
@@ -3956,6 +3959,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 		//Loads the file validating it against the root DTD
 		xmlparser.loadXMLFile(filename);
 		const auto diagram_layout = readDiagramLayout(xmlparser.getXMLBuffer());
+		change_register_source = xmlparser.getXMLBuffer();
 
 		//Gets the basic model information
 		xmlparser.getElementAttributes(attribs);
@@ -4242,6 +4246,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 		defer_mdm_fk_names = false;
 		synchronizeMdmFkNames();
 		Mdm::ensureSystemOperators(this);
+		change_register->load(filename, change_register_source);
 
 		BaseGraphicObject::setUpdatesEnabled(true);
 		setObjectsModified();
@@ -9032,6 +9037,11 @@ std::vector<BaseObject *> DatabaseModel::getCreationOrder(BaseObject *object, bo
 	return created_objs;
 }
 
+Mdm::ChangeRegister &DatabaseModel::getChangeRegister()
+{
+	return *change_register;
+}
+
 void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file,
 							 const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
 {
@@ -9039,13 +9049,18 @@ void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType de
 	{
 		if(!cancel_saving)
 		{
+			if(def_type == SchemaParser::XmlCode)
+			{
+				change_register->enable(filename);
+				change_register->refresh(true);
+			}
 			auto contents = getSourceCode(def_type).toUtf8();
 			if(def_type == SchemaParser::XmlCode)
 			{
 				// Older pgModeler releases assume the model root is the document's last node.
 				const auto root = contents.indexOf("<dbmodel");
 				if(root >= 0)
-					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes));
+					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes) + change_register->save());
 			}
 			UtilsNs::saveFile(filename, contents);
 

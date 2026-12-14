@@ -1307,13 +1307,13 @@ void MainWindow::addModel(const QString &filename, int model_idx)
 		models_tbw->setVisible(true);
 
 		setCurrentModel();
-		model_wgt->setModified(false);
-		model_wgt->db_model->setInvalidated(false);
+		if(!model_wgt->isModified())
+			model_wgt->db_model->setInvalidated(false);
 
 		if(start_timers)
 			stopSaveTimers(false);
 
-		action_save_model->setEnabled(false);
+		action_save_model->setEnabled(model_wgt->isModified());
 
 		if(filename.isEmpty() && action_align_grid->isChecked())
 			current_model->alignObjectsToGrid();
@@ -1512,6 +1512,9 @@ void MainWindow::setCurrentModel(int idx)
 		edit_menu->addAction(current_model->action_paste);
 		edit_menu->addAction(current_model->action_remove);
 		edit_menu->addAction(current_model->action_cascade_del);
+		edit_menu->addSeparator();
+		edit_menu->addAction(tr("MDM verification"), current_model, &ModelWidget::showMdmVerification);
+		edit_menu->addAction(tr("Change register"), current_model, &ModelWidget::showMdmChangeRegister);
 
 		connect(current_model, &ModelWidget::s_modelModified, model_nav_wgt, &ModelNavigationWidget::setCurrentModelModified, Qt::UniqueConnection);
 

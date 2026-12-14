@@ -21,6 +21,8 @@
 
 #include <QtTest/QtTest>
 #include "databasemodel.h"
+#include "mdmchangeregister.h"
+#include <QTemporaryDir>
 #include "table.h"
 #include "pgmodelerunittest.h"
 
@@ -35,6 +37,7 @@ class DatabaseModelTest: public QObject, public PgModelerUnitTest {
 		void loadObjectsMetadata();
 		void saveSplitSQLDefinition();
 		void getObjectIndexTreatsRemovedObjectsAsOutsideTheModel();
+		void migrationRegisterPersistsIntentAndRestoresTables();
 };
 
 void DatabaseModelTest::saveObjectsMetadata()
@@ -137,6 +140,137 @@ void DatabaseModelTest::getObjectIndexTreatsRemovedObjectsAsOutsideTheModel()
 	catch(Exception &e)
 	{
 		QFAIL(e.getExceptionsText().toStdString().c_str());
+	}
+}
+
+void DatabaseModelTest::migrationRegisterPersistsIntentAndRestoresTables()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("changes.dbm");
+	const auto archive = directory.filePath("changes-000000000017.dbm");
+
+	const auto add_column = [](Table *table, const QString &name, const QString &type) {
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(PgSqlType::parseString(type));
+		table->addColumn(column);
+		return column;
+	};
+	const auto add_table = [](DatabaseModel &model, const QString &name) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model.getSchema("public"));
+		model.addTable(table);
+		return table;
+	};
+	const auto ids = [](Mdm::ChangeRegister &reg, const QString &kind, bool inactive = false) {
+		QStringList result;
+		for(const auto &entry : reg.entries(inactive))
+			if(entry.kind == kind)
+				result.append(entry.id);
+		return result;
+	};
+
+	try
+	{
+		DatabaseModel model;
+		model.createSystemObjects(true);
+		auto *table = add_table(model, "invoice");
+		auto *first = add_column(table, "label", "varchar(32)");
+		auto *second = add_column(table, "amount", "integer");
+		model.saveModel(filename, SchemaParser::XmlCode);
+		auto &reg = model.getChangeRegister();
+		QVERIFY(reg.isEnabled());
+
+		table->setName("invoiceDraft");
+		first->setName("title");
+		add_column(table, "tail", "text");
+		table->removeObject(second);
+		delete second;
+		auto *replaced = add_column(table, "amount", "numeric(10,2)");
+		replaced->setNotNull(true);
+		auto *unique = new Constraint;
+		unique->setName("inv_title_u");
+		unique->setConstraintType(ConstraintType::Unique);
+		unique->addColumn(first, Constraint::SourceCols);
+		table->addConstraint(unique);
+
+		QVERIFY(reg.refresh(true));
+		QCOMPARE(table->getColumn(1u)->getName(), QString("amount"));
+		QCOMPARE(table->getColumn(2u)->getName(), QString("tail"));
+		QVERIFY(ids(reg, "delete-column").isEmpty());
+		QCOMPARE(ids(reg, "add-column").size(), 1);
+		QCOMPARE(ids(reg, "add-constraint").size(), 1);
+		QCOMPARE(ids(reg, "change-not-null").size(), 1);
+		QCOMPARE(ids(reg, "change-type").size(), 1);
+		const auto type = ids(reg, "change-type").front();
+		const QString note = "Convert existing amounts.\n-- Keep SQL comment text.";
+		reg.setInstruction(type, note);
+		const auto instruction = reg.addInstruction("Normalize old records first.");
+		reg.move(instruction, reg.entries(false).front().id);
+		QCOMPARE(reg.entries(false).front().id, instruction);
+
+		model.removeTable(table);
+		reg.refresh();
+		const auto deletion = ids(reg, "delete-table").value(0);
+		QVERIFY(!deletion.isEmpty());
+		QVERIFY(ids(reg, "change-type").isEmpty());
+		QCOMPARE(ids(reg, "change-type", true).front(), type);
+		auto *replacement = add_table(model, "invoiceDraft");
+		add_column(replacement, "other", "integer");
+		reg.refresh();
+		QCOMPARE(ids(reg, "add-table").size(), 1);
+		model.saveModel(archive, SchemaParser::XmlCode);
+
+		DatabaseModel reopened;
+		reopened.createSystemObjects(false);
+		reopened.loadModel(archive);
+		auto &saved = reopened.getChangeRegister();
+		saved.refresh();
+		QCOMPARE(saved.entries(false).front().id, instruction);
+		QCOMPARE(ids(saved, "delete-table").value(0), deletion);
+		try
+		{
+			saved.restoreTable(deletion);
+			QFAIL("Restoring a table must detect an occupied name.");
+		}
+		catch(Exception &error)
+		{
+			QCOMPARE(error.getErrorCode(), ErrorCode::AsgDuplicatedObject);
+		}
+		auto *other = reopened.getTable("public.invoiceDraft");
+		QVERIFY(other);
+		reopened.removeTable(other);
+		saved.refresh();
+		QVERIFY(ids(saved, "add-table").isEmpty());
+		auto *restored = saved.restoreTable(deletion);
+		QVERIFY(restored);
+		QCOMPARE(restored->getColumn(0u)->getName(), QString("title"));
+		QCOMPARE(restored->getColumn(1u)->getName(), QString("amount"));
+		QVERIFY(restored->getConstraint("inv_title_u"));
+		QVERIFY(ids(saved, "delete-table").isEmpty());
+		QCOMPARE(ids(saved, "change-type").value(0), type);
+		for(const auto &entry : saved.entries(false))
+			if(entry.id == type)
+				QCOMPARE(entry.instruction, note);
+
+		auto *restored_amount = restored->getColumn("amount");
+		restored_amount->setType(PgSqlType("integer"));
+		restored_amount->setNotNull(false);
+		saved.refresh();
+		QVERIFY(ids(saved, "change-type").isEmpty());
+		QCOMPARE(ids(saved, "change-type", true).value(0), type);
+		restored_amount->setType(PgSqlType::parseString("numeric(12,2)"));
+		saved.refresh();
+		QCOMPARE(ids(saved, "change-type").value(0), type);
+		saved.clear();
+		QVERIFY(saved.entries(true).isEmpty());
+		QVERIFY(saved.save().isEmpty());
+	}
+	catch(Exception &error)
+	{
+		QFAIL(qPrintable(error.getExceptionsText()));
 	}
 }
 

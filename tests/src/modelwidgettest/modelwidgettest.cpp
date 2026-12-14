@@ -100,6 +100,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 
 	private slots:
 		void schemaAndItsTablesShareTheSameScene();
+		void mdmVerificationRepairsAnOpenedModel();
 		void differentSchemasGetDifferentScenes();
 		void discardingAndRecreatingRelationshipViewSurvivesModelClose();
 		void relocatingTablesTogetherPreservesTheirRelationship();
@@ -5488,7 +5489,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(extension, "languageCode", "varchar(35)", true);
 	QVERIFY(!extension->getColumn("changedDati")->isNotNull());
 	QVERIFY(extension->getConstraint("sts_l_language_u"));
-	QVERIFY(extension->getIndex("sts_l0__"));
+	QVERIFY(extension->getIndex("sts_l0___f"));
 
 	const auto edit_standard_columns = [&](Table *table, const std::initializer_list<std::pair<QString, bool>> &options) {
 		bool found = false;
@@ -5653,16 +5654,16 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(history, "stdusr_changed", "integer", false);
 	check_column(history, "changedDati", "timestamp with time zone", false);
 	QVERIFY(history->getConstraint("his_stdusr_changed"));
-	QVERIFY(history->getIndex("his_stdusr_changed"));
+	QVERIFY(history->getIndex("his_stdusr_changed_f"));
 	edit_standard_columns(history, {{"stdusr_changed", false}});
 	QVERIFY(!history->getConstraint("his_stdusr_changed"));
-	QVERIFY(!history->getIndex("his_stdusr_changed"));
+	QVERIFY(!history->getIndex("his_stdusr_changed_f"));
 	QVERIFY(!history->getColumn("stdusr_changed"));
 	QVERIFY(!history->getColumn("changedDati"));
 	check_column(history, "createdDati", "timestamp with time zone", true);
 	widget->getOperationList()->undoOperation();
 	QVERIFY(history->getConstraint("his_stdusr_changed"));
-	QVERIFY(history->getIndex("his_stdusr_changed"));
+	QVERIFY(history->getIndex("his_stdusr_changed_f"));
 	widget->setModified(false);
 }
 
@@ -5898,7 +5899,7 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	reference->addColumn(customer->getPrimaryKey()->getColumn(0, Constraint::SourceCols), Constraint::ReferencedCols);
 	product->addConstraint(reference);
 	auto *reference_index = new Index;
-	reference_index->setName(reference->getName());
+	reference_index->setName(Mdm::foreignKeyIndexName(reference->getName()));
 	reference_index->setIndexingType(IndexingType(IndexingType::Btree));
 	reference_index->addIndexElement(reference_column, nullptr, nullptr, false, true, false);
 	product->addIndex(reference_index);
@@ -5916,7 +5917,7 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	QVERIFY(model->getTable("public.catalog_m"));
 	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 1u);
 	QCOMPARE(reference->getName(), QStringLiteral("catprd_appcus_customer"));
-	QVERIFY(product->getIndex("catprd_appcus_customer"));
+	QVERIFY(product->getIndex("catprd_appcus_customer_f"));
 	QVERIFY(reference->getReferencedTable() == customer);
 
 	auto *operations = widget.getOperationList();
@@ -6000,7 +6001,7 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	QCOMPARE(Mdm::defaultRoot(model, schema)->getName(), QStringLiteral("suite_m"));
 	QCOMPARE(customer->getName(), QStringLiteral("ste_customer"));
 	QVERIFY(model->getTable("billing.ste_invoice"));
-	QVERIFY(product->getIndex("catprd_stecus_customer"));
+	QVERIFY(product->getIndex("catprd_stecus_customer_f"));
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
 	const auto file = directory.filePath("default-root.dbm");
@@ -6045,11 +6046,11 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 	edit_customer_root("ste", QStringLiteral(""));
 	QCOMPARE(model->getTable("public.customer"), customer);
 	QVERIFY(model->getTable("public.cus_account_m"));
-	QVERIFY(product->getIndex("catprd_cus_customer"));
+	QVERIFY(product->getIndex("catprd_cus_customer_f"));
 	QCOMPARE(customer->getPrimaryKey()->getName(), QStringLiteral("cus_"));
 	operations->undoOperation();
 	QCOMPARE(model->getTable("public.ste_customer"), customer);
-	QVERIFY(product->getIndex("catprd_stecus_customer"));
+	QVERIFY(product->getIndex("catprd_stecus_customer_f"));
 	operations->redoOperation();
 	QCOMPARE(model->getTable("public.customer"), customer);
 
@@ -7016,7 +7017,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QCOMPARE(employee->getName(), QStringLiteral("com_employee"));
 	QCOMPARE(address->getPrimaryKey()->getName(), QStringLiteral("comempadr_"));
 	QCOMPARE(billing->getName(), QStringLiteral("led_comempadr_billing"));
-	QVERIFY(ledger->getIndex("led_comempadr_billing"));
+	QVERIFY(ledger->getIndex("led_comempadr_billing_f"));
 	QCOMPARE(billing->getColumn(0, Constraint::SourceCols)->getName(), QStringLiteral("comempadr_billing"));
 	const auto former = Mdm::describeLink(model->getRelationship(employee, former_fk->getReferencedTable(), former_fk));
 	QVERIFY(former && former->kind == Mdm::Kind::Ownership && !former->in_path);
@@ -7024,7 +7025,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 
 	auto *fk = employee->getConstraint("comemp1__");
 	QVERIFY(fk);
-	QVERIFY(employee->getIndex("comemp1__"));
+	QVERIFY(employee->getIndex("comemp1___f"));
 	auto *relationship = model->getRelationship(employee, company, fk);
 	QVERIFY(relationship);
 	QCOMPARE(relationship->getName(), fk->getName());
@@ -7191,12 +7192,12 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(found_form);
 	QVERIFY2(error.isEmpty(), qPrintable(error));
 	QCOMPARE(fk->getReferencedTable(), static_cast<BaseTable *>(vendor));
-	QVERIFY(employee->getIndex("venemp1__"));
-	QVERIFY(!employee->getIndex("comemp1__"));
+	QVERIFY(employee->getIndex("venemp1___f"));
+	QVERIFY(!employee->getIndex("comemp1___f"));
 	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("venemp_"));
 	QCOMPARE(address->getPrimaryKey()->getName(), QStringLiteral("venempadr_"));
 	QCOMPARE(billing->getName(), QStringLiteral("led_venempadr_billing"));
-	QVERIFY(ledger->getIndex("led_venempadr_billing"));
+	QVERIFY(ledger->getIndex("led_venempadr_billing_f"));
 	widget.getOperationList()->undoOperation();
 	QCOMPARE(fk->getReferencedTable(), static_cast<BaseTable *>(company));
 	QCOMPARE(address->getPrimaryKey()->getName(), QStringLiteral("comempadr_"));
@@ -7252,14 +7253,14 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QTest::mouseMove(viewport->viewport(), empty);
 	QTest::mouseRelease(viewport->viewport(), Qt::LeftButton, Qt::AltModifier, empty);
 	QVERIFY(!employee->getColumn("ven__"));
-	QVERIFY(!employee->getIndex("venemp1__"));
+	QVERIFY(!employee->getIndex("venemp1___f"));
 	QVERIFY(!employee->getConstraint("one_link_u"));
 	QCOMPARE(employee->getConstraint("link_and_owner_u")->getColumnCount(Constraint::SourceCols), 1u);
 	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("emp_"));
 	QCOMPARE(Mdm::standardEffectivityConstraint(employee), employee_effectivity);
 	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{former_column}));
 	QCOMPARE(billing->getName(), QStringLiteral("led_empadr_billing"));
-	QVERIFY(ledger->getIndex("led_empadr_billing"));
+	QVERIFY(ledger->getIndex("led_empadr_billing_f"));
 	widget.getOperationList()->undoOperation();
 	QVERIFY(employee->getColumn("ven__"));
 	QVERIFY(employee->getConstraint("one_link_u"));
@@ -7310,7 +7311,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(found_label);
 	QCOMPARE(self_fk->getName(), QStringLiteral("com0__secondary"));
 	QVERIFY(company->getColumn("com__secondary"));
-	QVERIFY(company->getIndex("com0__secondary"));
+	QVERIFY(company->getIndex("com0__secondary_f"));
 	QCOMPARE(Mdm::describeLink(self_relationship)->role, QStringLiteral("secondary"));
 
 	auto *status = create_table("per_status_d", "persts_", {570, 0});
@@ -7434,7 +7435,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QCOMPARE(model->getTable("public.contactPerson"), person);
 	QCOMPARE(person->getPrimaryKey()->getName(), QString("psn_"));
 	QCOMPARE(model->getTable("public.psn_status_d"), status);
-	QVERIFY(person->getConstraint("psn0sts_") && person->getIndex("psn0sts_"));
+	QVERIFY(person->getConstraint("psn0sts_") && person->getIndex("psn0sts__f"));
 	QVERIFY(model->getRelationship("psn0sts_"));
 	QVERIFY(!model->getRelationship("per0sts_"));
 	const auto renamed_link = describe_fk(original_description);
@@ -7442,7 +7443,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	widget.getOperationList()->undoOperation();
 	QCOMPARE(model->getTable("public.person"), person);
 	QCOMPARE(model->getTable("public.per_status_d"), status);
-	QVERIFY(person->getConstraint("per0sts_") && person->getIndex("per0sts_"));
+	QVERIFY(person->getConstraint("per0sts_") && person->getIndex("per0sts__f"));
 	QVERIFY(model->getRelationship("per0sts_"));
 	QVERIFY(!model->getRelationship("psn0sts_"));
 	widget.getOperationList()->redoOperation();
@@ -7476,14 +7477,14 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY2(dialogs == 1, qPrintable(deletion_error));
 	QVERIFY(!model->getTable("public.contactPerson"));
 	QVERIFY(!model->getRelationship("psn0sts_") && !model->getRelationship("ven_psn_contact"));
-	QVERIFY(!vendor->getConstraint("ven_psn_contact") && !vendor->getIndex("ven_psn_contact") && !vendor->getColumn("psn_contact"));
+	QVERIFY(!vendor->getConstraint("ven_psn_contact") && !vendor->getIndex("ven_psn_contact_f") && !vendor->getColumn("psn_contact"));
 	QCOMPARE(model->getTable("public.status_d"), status);
 	widget.getOperationList()->undoOperation();
 	QCOMPARE(model->getTable("public.contactPerson"), person);
 	QCOMPARE(model->getTable("public.psn_status_d"), status);
 	QVERIFY(model->getRelationship("psn0sts_") && model->getRelationship("ven_psn_contact"));
 	QCOMPARE(vendor->getConstraint("ven_psn_contact"), incoming);
-	QVERIFY(vendor->getIndex("ven_psn_contact") && vendor->getColumn("psn_contact"));
+	QVERIFY(vendor->getIndex("ven_psn_contact_f") && vendor->getColumn("psn_contact"));
 	widget.getOperationList()->redoOperation();
 	QVERIFY(!model->getTable("public.contactPerson"));
 	QVERIFY(!model->getRelationship("psn0sts_") && !model->getRelationship("ven_psn_contact"));
@@ -8128,7 +8129,7 @@ try
 			fk->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
 		owner->addConstraint(fk);
 		auto *index = new Index;
-		index->setName(fk->getName());
+		index->setName(Mdm::foreignKeyIndexName(fk->getName()));
 		index->setIndexingType(IndexingType(IndexingType::Btree));
 		index->addIndexElement(column, nullptr, nullptr, false, true, false);
 		owner->addIndex(index);
@@ -8407,7 +8408,7 @@ try
 	QCOMPARE(model->getTable("public.document_l"), extension);
 	QVERIFY(!dictionary_view->isVisible());
 	QCOMPARE(dictionary->getPrimaryKey()->getName(), QStringLiteral("docsts_"));
-	QVERIFY(dictionary->getIndex(audit->getReferenceForeignKey()->getName()));
+	QVERIFY(dictionary->getIndex(Mdm::foreignKeyIndexName(audit->getReferenceForeignKey()->getName())));
 	QCOMPARE(catalog_sequence->getName(), QStringLiteral("docsts_s"));
 	QCOMPARE(owner_sequence->getName(), QStringLiteral("doc_l_s"));
 	QCOMPARE(catalog_extension_sequence->getName(), QStringLiteral("docsts_l_s"));
@@ -8603,7 +8604,7 @@ try
 	QVERIFY(select_row("status.current"));
 	QCOMPARE(delete_selection(), 1);
 	QVERIFY(!owner->getColumn("docsts_current"));
-	QVERIFY(!owner->getConstraint(current_fk_name) && !owner->getIndex(current_fk_name));
+	QVERIFY(!owner->getConstraint(current_fk_name) && !owner->getIndex(Mdm::foreignKeyIndexName(current_fk_name)));
 	QVERIFY(!owner->getConstraint("doc_current_u"));
 	QVERIFY(owner->getColumn("docsts_backup"));
 	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
@@ -9157,7 +9158,7 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 	QCOMPARE(external->getColumnCount(), 1u);
 	auto *reference = local->getConstraint("dev_stdusr_reporter");
 	auto *ownership = dependent->getConstraint("tic_stdusr__owner");
-	QVERIFY(reference && ownership && local->getIndex(reference->getName()) && dependent->getIndex(ownership->getName()));
+	QVERIFY(reference && ownership && local->getIndex(Mdm::foreignKeyIndexName(reference->getName())) && dependent->getIndex(Mdm::foreignKeyIndexName(ownership->getName())));
 	QCOMPARE(ownership->getActionType(Constraint::DeleteAction).getTypeId(), ActionType::Cascade);
 
 	auto *translation = addExternalTestModule(model, "device_l", "dev_l_");
@@ -9175,7 +9176,7 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 		fk->addColumn(target_key, Constraint::ReferencedCols);
 		translation->addConstraint(fk);
 		auto *index = new Index;
-		index->setName(fk->getName());
+		index->setName(Mdm::foreignKeyIndexName(fk->getName()));
 		index->setIndexingType(IndexingType::Btree);
 		index->addIndexElement(column, nullptr, nullptr, false, false, false);
 		translation->addIndex(index);
@@ -9188,7 +9189,7 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 
 	const auto sql = model->getSourceCode(SchemaParser::SqlCode);
 	QVERIFY(sql.contains("FOREIGN KEY") && sql.contains("dev_stdusr_reporter") && sql.contains("tic_stdusr__owner"));
-	QVERIFY(sql.contains("CREATE INDEX dev_stdusr_reporter") && sql.contains("CREATE INDEX tic_stdusr__owner"));
+	QVERIFY(sql.contains("CREATE INDEX dev_stdusr_reporter_f") && sql.contains("CREATE INDEX tic_stdusr__owner_f"));
 	QVERIFY(!sql.contains("CREATE TABLE public.std_user") && !sql.contains("Owner diagram") && !sql.contains("COMMENT ON COLUMN"));
 	model->setGenDisabledObjsCode(true);
 	QVERIFY(!model->getSourceCode(SchemaParser::SqlCode).contains("CREATE TABLE public.std_user"));
@@ -9384,17 +9385,17 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 		QCOMPARE(external->getColumn(0)->getName(), QStringLiteral("new_"));
 		QVERIFY(external->getColumn(0)->getType().isExactTo(PgSqlType("integer")));
 		QCOMPARE(local->getConstraint("dev_new_reporter"), reference);
-		QVERIFY(local->getIndex(reference->getName()));
+		QVERIFY(local->getIndex(Mdm::foreignKeyIndexName(reference->getName())));
 		QVERIFY(local->getColumn("new_reporter")->getType().isExactTo(PgSqlType("integer")));
 		QCOMPARE(Mdm::describeForeignKey(reference)->role, QStringLiteral("reporter"));
 		QVERIFY(!Mdm::describeForeignKey(reference)->mandatory);
 		QCOMPARE(dependent->getConstraint("tic_new__owner"), ownership);
-		QVERIFY(dependent->getIndex(ownership->getName()));
+		QVERIFY(dependent->getIndex(Mdm::foreignKeyIndexName(ownership->getName())));
 		QVERIFY(dependent->getColumn("new__owner")->getType().isExactTo(PgSqlType("integer")));
 		QCOMPARE(Mdm::describeForeignKey(ownership)->kind, Mdm::Kind::Ownership);
 		QVERIFY(Mdm::describeForeignKey(ownership)->mandatory);
 		QCOMPARE(translation->getConstraint(Mdm::translationForeignKeyName("dev", "new_created")), translation_fk);
-		QVERIFY(translation->getIndex(translation_fk->getName()));
+		QVERIFY(translation->getIndex(Mdm::foreignKeyIndexName(translation_fk->getName())));
 		QVERIFY(translation->getColumn("new_created")->getType().isExactTo(PgSqlType("integer")));
 	};
 	verify_edit();
@@ -9555,6 +9556,106 @@ void ModelWidgetTest::targetsClickedRelationshipWithoutReplacingSelection() try
 catch(Exception &failure)
 {
 	QFAIL(qPrintable(failure.getExceptionsText()));
+}
+
+void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("current.dbm");
+
+	try
+	{
+		DatabaseModel model;
+		model.createSystemObjects(true);
+		auto *schema = model.getSchema("public");
+		const auto add_table = [&](const QString &name, const QString &key_name, const QString &type) {
+			auto *table = new Table;
+			table->setName(name);
+			table->setSchema(schema);
+			auto *key = new Column;
+			key->setName(key_name);
+			key->setType(PgSqlType(type));
+			table->addColumn(key);
+			model.addTable(table);
+			return table;
+		};
+		auto *owner = add_table("invoice", "inv_", "bigint");
+		add_table("customer", "cus_", "bigint");
+		auto *column = new Column;
+		column->setName("cus__");
+		column->setType(PgSqlType("bigint"));
+		owner->addColumn(column);
+		auto *old_index = new Index;
+		old_index->setName("inv_customer_i");
+		old_index->setIndexingType(IndexingType::Btree);
+		old_index->addIndexElement(column, nullptr, nullptr, false, true, false);
+		owner->addIndex(old_index);
+		auto *check = new Constraint;
+		check->setName("valid");
+		check->setConstraintType(ConstraintType::Check);
+		check->setExpression("true");
+		owner->addConstraint(check);
+		add_table("namespace_m", "nsp_", "integer");
+		auto *dictionary = add_table("category_d", "cat_", "integer");
+		auto *translation = add_table("category_l", "cat_l_", "bigint");
+		const auto add_column = [](Table *table, const QString &name, const QString &type, bool required) {
+			auto *column = new Column;
+			column->setName(name);
+			column->setType(PgSqlType::parseString(type));
+			column->setNotNull(required);
+			table->addColumn(column);
+		};
+		add_column(dictionary, "name", "varchar(120)", true);
+		add_column(translation, "cat__", "integer", false);
+		add_column(translation, "languageCode", "varchar(35)", false);
+		add_column(translation, "name", "varchar(120)", true);
+		add_column(translation, "createdDati", "timestamptz", false);
+		add_column(translation, "changedDati", "timestamptz", true);
+		model.saveModel(filename, SchemaParser::XmlCode);
+
+		ModelWidget widget;
+		widget.getDatabaseModel()->createSystemObjects(false);
+		widget.loadModel(filename);
+		auto *verified = widget.getDatabaseModel();
+		auto *invoice = verified->getTable("public.invoice");
+		QVERIFY(invoice);
+		QVERIFY(widget.isModified());
+		QCOMPARE(invoice->getPrimaryKey()->getName(), QString("inv_"));
+		QVERIFY(invoice->getConstraint("inv_valid_c"));
+		QVERIFY(verified->getTable("public.namespace_m")->getConstraint("nsp_empty_c"));
+		const auto fk_name = Mdm::foreignKeyConstraintName("inv", "cus__");
+		auto *key = invoice->getConstraint(fk_name);
+		QVERIFY(key);
+		QVERIFY(key->getActionType(Constraint::DeleteAction) == ActionType::Cascade);
+		QVERIFY(Mdm::foreignKeyIndex(invoice, key));
+		QVERIFY(!invoice->getIndex("inv_customer_i"));
+		auto *language = verified->getTable("public.category_l");
+		QVERIFY(language);
+		QVERIFY(language->getConstraint("cat_l_language_u"));
+		QVERIFY(language->getColumn("cat__")->isNotNull());
+		QVERIFY(language->getColumn("languageCode")->isNotNull());
+		QVERIFY(!language->getColumn("name")->isNotNull());
+		QVERIFY(language->getColumn("createdDati")->isNotNull());
+		QVERIFY(!language->getColumn("changedDati")->isNotNull());
+		QVERIFY(Mdm::translationOwner(language) == verified->getTable("public.category_d"));
+		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(2));
+
+		widget.setModified(false);
+		widget.verifyMdm();
+		QVERIFY(!widget.isModified());
+
+		DatabaseModel original;
+		original.createSystemObjects(false);
+		original.loadModel(filename);
+		auto *original_invoice = original.getTable("public.invoice");
+		QVERIFY(!original_invoice->getPrimaryKey());
+		QVERIFY(original_invoice->getIndex("inv_customer_i"));
+	}
+	catch(Exception &error)
+	{
+		QFAIL(qPrintable(error.getExceptionsText()));
+	}
 }
 
 QTEST_MAIN(ModelWidgetTest)

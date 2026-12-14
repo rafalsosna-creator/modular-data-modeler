@@ -22,6 +22,10 @@
 #include "baseform.h"
 #include "modelwidget.h"
 #include "mdmstandardcolumns.h"
+#include "mdmchangeregister.h"
+#include "mdmchangeregisterdialog.h"
+#include <QDialogButtonBox>
+#include <QPlainTextEdit>
 #include "mdmmoduleform.h"
 #include "mdmexternalform.h"
 #include "mdmcolumnform.h"
@@ -923,6 +927,21 @@ ModelWidget::~ModelWidget()
 void ModelWidget::setModified(bool value)
 {
 	this->modified = value;
+	if(value && db_model && db_model->getChangeRegister().isEnabled() && !change_register_update_pending)
+	{
+		change_register_update_pending = true;
+		QTimer::singleShot(0, this, [this] {
+			change_register_update_pending = false;
+			try
+			{
+				db_model->getChangeRegister().refresh();
+			}
+			catch(Exception &)
+			{
+				// An explicit register open or save will surface incomplete object definitions.
+			}
+		});
+	}
 	emit s_modelModified(value);
 }
 
@@ -4015,6 +4034,7 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 		task_prog_wgt.close();
 		setProtected(db_model->isProtected());
 		setModified(false);
+		verifyMdm();
 
 		#ifdef PGMODELER_DEBUG
 			quint64 end = QDateTime::currentMSecsSinceEpoch();
@@ -7962,6 +7982,44 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 bool ModelWidget::isModified()
 {
 	return modified;
+}
+
+void ModelWidget::verifyMdm()
+{
+	mdm_verification = Mdm::verify(db_model);
+	if(mdm_verification.repairs)
+		setModified(true);
+}
+
+void ModelWidget::showMdmChangeRegister()
+{
+	Mdm::showChangeRegister(this);
+}
+
+void ModelWidget::showMdmVerification()
+{
+	QDialog dialog(this);
+	dialog.setWindowTitle(tr("MDM verification"));
+	dialog.resize(670, 400);
+	auto *layout = new QVBoxLayout(&dialog);
+	auto *report = new QPlainTextEdit(&dialog);
+	report->setReadOnly(true);
+	layout->addWidget(report);
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+	auto *verify = buttons->addButton(tr("Check again"), QDialogButtonBox::ActionRole);
+	layout->addWidget(buttons);
+	const auto display = [&] {
+		const QString summary = tr("Applied repairs: %1 · Remaining problems: %2")
+			.arg(mdm_verification.repairs).arg(mdm_verification.problems.size());
+		report->setPlainText(summary + QStringLiteral("\n\n") + mdm_verification.problems.join('\n'));
+	};
+	connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+	connect(verify, &QPushButton::clicked, &dialog, [&] {
+		verifyMdm();
+		display();
+	});
+	display();
+	dialog.exec();
 }
 
 DatabaseModel *ModelWidget::getDatabaseModel()

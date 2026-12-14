@@ -28,6 +28,8 @@
 #ifndef MODEL_WIDGET_H
 #define MODEL_WIDGET_H
 
+#include "mdmverification.h"
+
 #include <QMenu>
 #include <QPointer>
 #include "mdm.h"
@@ -692,7 +694,15 @@ class __libgui ModelWidget: public QWidget {
 		bool isModified();
 
 		//! \brief Returns the reference database model
+	private:
+		Mdm::Verification mdm_verification;
+		bool change_register_update_pending = false;
+
+	public:
 		DatabaseModel *getDatabaseModel();
+		void verifyMdm();
+		void showMdmVerification();
+		void showMdmChangeRegister();
 
 		//! \brief Returns the currently active object scene used by the model
 		ObjectsScene *getScene();

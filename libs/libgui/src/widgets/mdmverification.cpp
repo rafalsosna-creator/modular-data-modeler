@@ -1,0 +1,599 @@
+/* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
+#include "mdmverification.h"
+#include "databasemodel.h"
+#include "mdmconstraints.h"
+#include "mdmstandardcolumns.h"
+#include <algorithm>
+#include <QCoreApplication>
+#include <QRegularExpression>
+#include <functional>
+#include <memory>
+
+namespace
+{
+QString tr(const char *text)
+{
+	return QCoreApplication::translate("MdmVerification", text);
+}
+
+using Columns = std::vector<Column *>;
+using Target = std::pair<Table *, Column *>;
+
+struct Module
+{
+	Table *table;
+	Column *key;
+	QString id;
+	bool translation;
+};
+
+bool canEdit(BaseObject *object)
+{
+	return !object->isProtected() && !object->isSystemObject();
+}
+
+QString keyType(Table *table)
+{
+	const QString name = table->getName();
+	if(name.endsWith("_m") || name.endsWith("_d"))
+		return Mdm::primaryKeyType(Mdm::TableKind::Dictionary);
+	return Mdm::primaryKeyType(name.endsWith("_e") ? Mdm::TableKind::Enum : Mdm::TableKind::Business);
+}
+
+PgSqlType referenceType(Column *key)
+{
+	auto type = key->getType();
+	return type.isSerialType() ? type.getAliasType() : type;
+}
+
+class Verifier
+{
+	DatabaseModel *model;
+	Mdm::Verification result;
+	std::vector<Module> modules;
+	QHash<QString, QList<Target>> targets_by_id;
+	QSet<Table *> updated;
+
+	void problem(Table *table, const QString &message)
+	{
+		result.problems.append(table->getSignature() + QStringLiteral(" — ") + message);
+	}
+
+	void repair(Table *table, BaseObject *object, const std::function<void()> &apply)
+	{
+		if(!canEdit(model) || !canEdit(table) || !canEdit(object) ||
+		   (table->getSchema() && !canEdit(table->getSchema()) && !table->getSchema()->isSystemObject()))
+		{
+			problem(table, tr("%1 needs a repair but is protected.").arg(object->getName()));
+			return;
+		}
+
+		try
+		{
+			apply();
+			table->resetHashCode();
+			updated.insert(table);
+			++result.repairs;
+		}
+		catch(Exception &error)
+		{
+			problem(table, error.getErrorMessage());
+		}
+	}
+
+	bool addConstraint(Table *table, const QString &name, ConstraintType type, const Columns &columns,
+					   Table *target = nullptr, Column *target_key = nullptr, const QString &expression = {})
+	{
+		if(!nameAvailable(table, name, type))
+			return false;
+		const auto previous = result.repairs;
+		repair(table, table, [&] {
+			auto constraint = std::make_unique<Constraint>();
+			constraint->setName(name);
+			constraint->setConstraintType(type);
+			constraint->addColumns(columns, Constraint::SourceCols);
+			if(type == ConstraintType::Check)
+				constraint->setExpression(expression);
+			if(target)
+			{
+				constraint->setReferencedTable(target);
+				constraint->addColumn(target_key, Constraint::ReferencedCols);
+				if(columns.front()->getName().startsWith(target_key->getName() + '_'))
+					constraint->setActionType(ActionType::Cascade, Constraint::DeleteAction);
+			}
+			table->addConstraint(constraint.get());
+			constraint.release();
+		});
+		return result.repairs > previous;
+	}
+
+	bool nameAvailable(Table *table, const QString &name, ConstraintType type)
+	{
+		if(name.toUtf8().size() <= BaseObject::ObjectNameMaxLength && !table->getConstraint(name) &&
+		   ((type == ConstraintType::ForeignKey || type == ConstraintType::Check) ||
+		    !Mdm::relationNameExists(model, table->getSchema(), name)))
+			return true;
+		problem(table, tr("The name %1 is already in use or exceeds PostgreSQL’s length limit.").arg(name));
+		return false;
+	}
+
+	void renameConstraint(Table *table, Constraint *constraint, const QString &name)
+	{
+		if(constraint->getName() != name && nameAvailable(table, name, constraint->getConstraintType()))
+			repair(table, constraint, [&] { constraint->setName(name); });
+	}
+
+	void findModule(Table *table)
+	{
+		if(Mdm::isExternal(table) || !table->getColumnCount())
+			return;
+		const bool translation = Mdm::isLanguageExtension(table);
+		static const QRegularExpression key_pattern(QStringLiteral("^((?:[a-z][a-z0-9]{2})+?)(?:_l)?_$"));
+		auto *primary = table->getPrimaryKey();
+		auto *key = table->getColumn(0u);
+		auto name = key->getName();
+		auto match = key_pattern.match(name);
+		if(!match.hasMatch() && primary && primary->getColumnCount(Constraint::SourceCols) == 1)
+		{
+			key = primary->getColumn(0, Constraint::SourceCols);
+			name = key->getName();
+			match = key_pattern.match(name);
+		}
+		if(!match.hasMatch() || translation != name.endsWith("_l_"))
+			return;
+
+		const QString id = match.captured(1);
+		const QString path = id.chopped(3);
+		const QString table_name = table->getName();
+		if(!path.isEmpty() && !table_name.startsWith(path + '_'))
+		{
+			problem(table, tr("The table path does not match the first key column %1.").arg(name));
+			return;
+		}
+
+		if(key != table->getColumn(0u))
+			problem(table, tr("The primary key column %1 must be first.").arg(name));
+		if(!referenceType(key).isExactTo(PgSqlType(keyType(table))) ||
+		   (Mdm::isNamespace(table) && (key->getType().isSerialType() || key->isIdentity())))
+			problem(table, tr("The key column %1 needs the standard %2 type and allocation.").arg(name, keyType(table)));
+		if(!primary)
+		{
+			addConstraint(table, name, ConstraintType::PrimaryKey, {key});
+			primary = table->getPrimaryKey();
+		}
+		else if(primary->getColumns(Constraint::SourceCols) == Columns{key} && !primary->isSQLDisabled())
+			renameConstraint(table, primary, name);
+		else
+		{
+			problem(table, tr("The primary key must be active and use only %1.").arg(name));
+			return;
+		}
+		if(primary)
+			modules.push_back({table, key, id, translation});
+	}
+
+	void ensureUnique(Table *table, const QString &name, const Columns &columns)
+	{
+		std::vector<Constraint *> equivalent;
+		for(auto *object : *table->getObjectList(ObjectType::Constraint))
+		{
+			auto *constraint = static_cast<Constraint *>(object);
+			if(constraint->getConstraintType() != ConstraintType::Unique ||
+			   constraint->isSQLDisabled() || constraint->getColumns(Constraint::SourceCols) != columns)
+				continue;
+			if(constraint->getName() == name)
+				return;
+			equivalent.push_back(constraint);
+		}
+		if(equivalent.size() == 1)
+			renameConstraint(table, equivalent.front(), name);
+		else if(equivalent.empty())
+			addConstraint(table, name, ConstraintType::Unique, columns);
+		else
+			problem(table, tr("Several unique constraints match %1.").arg(name));
+	}
+
+	void requireNotNull(Table *table, Column *column, bool expected)
+	{
+		if(column->isNotNull() != expected)
+			repair(table, column, [&] { column->setNotNull(expected); });
+	}
+
+	void standardConstraints(const Module &module)
+	{
+		auto *table = module.table;
+		const auto &id = module.id;
+		if(Mdm::isNamespace(table))
+		{
+			if(table->getColumnCount() != 1)
+				problem(table, tr("A namespace can only contain its primary key column."));
+			const auto name = id + QStringLiteral("_empty_c");
+			const auto isEmptyCheck = [](Constraint *constraint) {
+				return constraint->getConstraintType() == ConstraintType::Check && !constraint->isSQLDisabled() &&
+					   constraint->getExpression().trimmed().compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0;
+			};
+			if(auto *constraint = table->getConstraint(name); constraint && isEmptyCheck(constraint))
+				return;
+			std::vector<Constraint *> checks;
+			for(auto *object : *table->getObjectList(ObjectType::Constraint))
+			{
+				auto *check = static_cast<Constraint *>(object);
+				if(isEmptyCheck(check))
+					checks.push_back(check);
+			}
+			if(checks.size() == 1)
+				renameConstraint(table, checks.front(), name);
+			else if(checks.empty())
+				addConstraint(table, name, ConstraintType::Check, {}, nullptr, nullptr, QStringLiteral("false"));
+			else
+				problem(table, tr("Several CHECK constraints match %1.").arg(name));
+			return;
+		}
+
+		if(table->getName().endsWith("_d"))
+		{
+			for(const auto &column_name : {QStringLiteral("name"), QStringLiteral("ordinal")})
+				if(auto *column = table->getColumn(column_name))
+				{
+					requireNotNull(table, column, true);
+					ensureUnique(table, id + '_' + column_name + QStringLiteral("_u"), {column});
+				}
+			if(!table->getColumn("name"))
+				problem(table, tr("The dictionary needs a name column."));
+			if(auto *column = table->getColumn("activeFlag"))
+				requireNotNull(table, column, true);
+		}
+
+		if(table->getName().endsWith("_e"))
+		{
+			if(!table->getColumn("label"))
+				problem(table, tr("The enum needs a label column."));
+			for(auto *object : *table->getObjectList(ObjectType::Column))
+				if(Mdm::isAuditColumn(object->getName()))
+					problem(table, tr("Enum tables do not use audit column %1.").arg(object->getName()));
+			return;
+		}
+
+		auditColumns(module);
+		if(!module.translation)
+			return;
+
+		Table *owner = nullptr;
+		for(const auto &[target, key] : targets_by_id.value(id))
+			if(!Mdm::isExternal(target) && !Mdm::isNamespace(target) && target->getSchema() == table->getSchema() &&
+			   Mdm::translationTableName(target->getName()) == table->getName())
+			{
+				if(owner)
+				{
+					problem(table, tr("Several main tables match this translation table."));
+					return;
+				}
+				owner = target;
+			}
+		if(!owner)
+		{
+			problem(table, tr("The corresponding main table with module ID %1 is missing.").arg(id));
+			return;
+		}
+		auto *owner_key = table->getColumn(id + QStringLiteral("__"));
+		auto *language = table->getColumn("languageCode");
+		if(owner_key && language)
+		{
+			requireNotNull(table, owner_key, true);
+			requireNotNull(table, language, true);
+			ensureUnique(table, id + QStringLiteral("_l_language_u"), {owner_key, language});
+			auto type = language->getType();
+			if(type.getTypeName(false) != QStringLiteral("character varying") && type.getTypeName(false) != QStringLiteral("varchar"))
+				problem(table, tr("The languageCode column must use varchar."));
+			const auto has_language_check = [](TableObject *object) {
+				auto *check = static_cast<Constraint *>(object);
+				return check->getConstraintType() == ConstraintType::Check && !check->isSQLDisabled() &&
+					   check->getExpression().contains(QStringLiteral("languageCode"));
+			};
+			const auto &constraints = *table->getObjectList(ObjectType::Constraint);
+			if(std::none_of(constraints.begin(), constraints.end(), has_language_check))
+				problem(table, tr("Add a CHECK for the configured non-main language codes."));
+		}
+		else
+			problem(table, tr("The translation table needs both the owner key and languageCode."));
+
+		for(auto *object : *table->getObjectList(ObjectType::Column))
+		{
+			auto *column = static_cast<Column *>(object);
+			const auto name = column->getName();
+			if(column == module.key || column == owner_key || column == language || Mdm::isAuditColumn(name))
+				continue;
+			if(auto *original = owner->getColumn(name); Mdm::isTranslatableColumn(owner, original))
+			{
+				requireNotNull(table, column, false);
+				if(!column->getType().isExactTo(original->getType()))
+					problem(table, tr("Translated column %1 must match the main column’s type and parameters.").arg(name));
+			}
+			else
+				problem(table, tr("Column %1 has no translatable main column.").arg(name));
+		}
+	}
+
+	void auditColumns(const Module &module)
+	{
+		auto *table = module.table;
+		if(table->getName() == QStringLiteral("std_device") || table->getName() == QStringLiteral("stdusr_session"))
+			return;
+		for(const auto &role : {QStringLiteral("created"), QStringLiteral("changed")})
+		{
+			auto *timestamp = table->getColumn(role + QStringLiteral("Dati"));
+			auto *actor = table->getColumn(QStringLiteral("stdusr_") + role);
+			const bool creation = role == QStringLiteral("created");
+			const bool required_pair = creation || module.translation || table->getName().endsWith("_d");
+			if(!timestamp || !actor)
+			{
+				if(required_pair || timestamp || actor)
+					problem(table, tr("The %1 audit pair is incomplete.").arg(role));
+			}
+			if(actor)
+				requireNotNull(table, actor, creation);
+			if(timestamp)
+			{
+				requireNotNull(table, timestamp, creation);
+				auto type = timestamp->getType();
+				const auto base = ~type;
+				if(type.getDimension() != 0 ||
+				   (base != QStringLiteral("timestamptz") && base != QStringLiteral("timestamp with time zone")))
+					problem(table, tr("Audit column %1 must use timestamptz.").arg(timestamp->getName()));
+			}
+		}
+	}
+
+	void index(Table *table, Constraint *key, const QString &name, Column *column)
+	{
+		const auto index_name = Mdm::foreignKeyIndexName(name);
+		if(Mdm::isForeignKeyIndex(table->getIndex(index_name), column))
+			return;
+		if(index_name.toUtf8().size() > BaseObject::ObjectNameMaxLength ||
+		   Mdm::relationNameExists(model, table->getSchema(), index_name))
+		{
+			problem(table, tr("The required FK index name %1 is unavailable.").arg(index_name));
+			return;
+		}
+		std::vector<Index *> candidates;
+		for(auto *object : *table->getObjectList(ObjectType::Index))
+			if(auto *candidate = static_cast<Index *>(object); Mdm::isForeignKeyIndex(candidate, column))
+				candidates.push_back(candidate);
+		if(candidates.size() > 1)
+			problem(table, tr("Several indexes match foreign key %1.").arg(name));
+		else if(candidates.size() == 1)
+			repair(table, candidates.front(), [&] { candidates.front()->setName(index_name); });
+		else
+			repair(table, key, [&] {
+				auto created = Mdm::makeForeignKeyIndex(name, column);
+				table->addIndex(created.get());
+				created.release();
+			});
+	}
+
+	void foreignKeys(const Module &source)
+	{
+		auto *table = source.table;
+		if(Mdm::isNamespace(table))
+		{
+			std::vector<Constraint *> keys;
+			table->getForeignKeys(keys, true);
+			if(!keys.empty())
+				problem(table, tr("A namespace cannot own physical foreign keys."));
+			return;
+		}
+		static const QRegularExpression pattern(QStringLiteral("^((?:[a-z][a-z0-9]{2})+)_(?:_)?(?:[a-z][A-Za-z0-9]*)?$"));
+		std::vector<Constraint *> keys;
+		table->getForeignKeys(keys, true);
+
+		for(auto *object : *table->getObjectList(ObjectType::Column))
+		{
+			auto *column = static_cast<Column *>(object);
+			if(column == source.key)
+				continue;
+			const auto name = column->getName();
+			const auto match = pattern.match(name);
+			if(!match.hasMatch())
+				continue;
+			const auto target_id = match.captured(1);
+			std::vector<Constraint *> existing;
+			for(auto *key : keys)
+				if(key->isColumnExists(column, Constraint::SourceCols))
+					existing.push_back(key);
+
+			auto *key = existing.size() == 1 ? existing.front() : nullptr;
+			const auto allowed = [&](Table *target, Column *target_key) {
+				if(!target || !target_key || Mdm::isNamespace(target) ||
+				   target_key->getName() != target_id + '_' ||
+				   !column->getType().isExactTo(referenceType(target_key)))
+					return false;
+				if(!source.translation)
+					return !Mdm::isLanguageExtension(target);
+				return (target_id == source.id && name == source.id + QStringLiteral("__") &&
+						target->getSchema() == table->getSchema() && Mdm::translationTableName(target->getName()) == table->getName()) ||
+					   (target_id == QStringLiteral("stdusr") &&
+						(name == QStringLiteral("stdusr_created") || name == QStringLiteral("stdusr_changed")));
+			};
+
+			if(!existing.empty() && (!key || key->isSQLDisabled() ||
+			   key->getColumnCount(Constraint::SourceCols) != 1 || key->getColumnCount(Constraint::ReferencedCols) != 1 ||
+			   !allowed(dynamic_cast<Table *>(key->getReferencedTable()), key->getColumn(0, Constraint::ReferencedCols))))
+			{
+				problem(table, tr("The foreign key on %1 has an unexpected definition.").arg(name));
+				continue;
+			}
+
+			const auto constraint_name = source.translation ? Mdm::translationForeignKeyName(source.id, name) :
+															 Mdm::foreignKeyConstraintName(source.id, name);
+			if(!key)
+			{
+				std::vector<Target> matches, local;
+				for(const auto &[target, target_key] : targets_by_id.value(target_id))
+					if(allowed(target, target_key))
+					{
+						matches.emplace_back(target, target_key);
+						if(target->getSchema() == table->getSchema())
+							local.emplace_back(target, target_key);
+					}
+				const auto &targets = local.empty() ? matches : local;
+				if(targets.size() != 1)
+					problem(table, tr("Could not identify a unique compatible FK target for %1.").arg(name));
+				else
+				{
+					const auto &[target, target_key] = targets.front();
+					if(addConstraint(table, constraint_name, ConstraintType::ForeignKey, {column}, target, target_key))
+						key = table->getConstraint(constraint_name);
+				}
+			}
+			if(!key || key->getConstraintType() != ConstraintType::ForeignKey)
+				continue;
+			renameConstraint(table, key, constraint_name);
+			const auto action = name.startsWith(target_id + QStringLiteral("__")) ? ActionType::Cascade : ActionType::NoAction;
+			auto current_action = key->getActionType(Constraint::DeleteAction);
+			if(current_action != action)
+			{
+				if(current_action == ActionType::NoAction || current_action == ActionType::Cascade)
+					repair(table, key, [&] { key->setActionType(action, Constraint::DeleteAction); });
+				else
+					problem(table, tr("Review the custom ON DELETE action on foreign key %1.").arg(key->getName()));
+			}
+			if(key->getName() == constraint_name)
+				index(table, key, constraint_name, column);
+		}
+
+		for(auto *key : keys)
+			if(key->getColumnCount(Constraint::SourceCols) != 1 ||
+			   !pattern.match(key->getColumn(0, Constraint::SourceCols)->getName()).hasMatch())
+				problem(table, tr("Foreign key %1 needs a single source column named using the MDM convention.").arg(key->getName()));
+	}
+
+	void effectivity(Table *table)
+	{
+		const auto name = Mdm::effectivityConstraintName(table);
+		if(name.isEmpty() || !table->getConstraint(name))
+			return;
+		auto *constraint = Mdm::standardEffectivityConstraint(table);
+		if(!constraint || constraint->isSQLDisabled())
+		{
+			problem(table, tr("The standard effectivity constraint %1 has an unexpected definition.").arg(name));
+			return;
+		}
+		try
+		{
+			if(canEdit(model) && canEdit(table) && canEdit(constraint) && Mdm::syncEffectivityConstraint(model, nullptr, table))
+			{
+				updated.insert(table);
+				++result.repairs;
+			}
+		}
+		catch(Exception &error)
+		{
+			problem(table, error.getErrorMessage());
+		}
+	}
+
+	void customNames(const Module &module)
+	{
+		auto *table = module.table;
+		const auto prefix = module.id + (module.translation ? QStringLiteral("_l_") : QStringLiteral("_"));
+		static const QRegularExpression label_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+		static const QRegularExpression legacy_prefix(QStringLiteral("^(?:[a-z][a-z0-9]{2})+_(?:l_)?"));
+		const auto getLabel = [&](const QString &name, const QString &suffix) {
+			auto label = name.endsWith(suffix) ? name.chopped(2) : name;
+			return label.startsWith(prefix) ? label.mid(prefix.size()) : label.remove(legacy_prefix);
+		};
+		for(auto *object : *table->getObjectList(ObjectType::Constraint))
+		{
+			auto *constraint = static_cast<Constraint *>(object);
+			auto type = constraint->getConstraintType();
+			const QString suffix = type == ConstraintType::Unique ? QStringLiteral("_u") :
+								   type == ConstraintType::Check ? QStringLiteral("_c") :
+								   type == ConstraintType::Exclude ? QStringLiteral("_e") : QString();
+			if(suffix.isEmpty())
+				continue;
+			const auto name = constraint->getName();
+			const auto label = getLabel(name, suffix);
+			if(label_pattern.match(label).hasMatch())
+				renameConstraint(table, constraint, prefix + label + suffix);
+			else
+				problem(table, tr("Constraint %1 needs a camelCase label and the name form %2<label>%3.").arg(name, prefix, suffix));
+		}
+		std::vector<Constraint *> keys;
+		table->getForeignKeys(keys, true);
+		QSet<Index *> dedicated;
+		for(auto *key : keys)
+			if(auto *candidate = Mdm::foreignKeyIndex(table, key))
+				dedicated.insert(candidate);
+		for(auto *object : *table->getObjectList(ObjectType::Index))
+		{
+			auto *candidate = static_cast<Index *>(object);
+			if(dedicated.contains(candidate))
+				continue;
+			const auto name = candidate->getName();
+			if(name.endsWith("_f"))
+			{
+				problem(table, tr("Index %1 has no matching dedicated FK definition.").arg(name));
+				continue;
+			}
+			const auto label = getLabel(name, QStringLiteral("_i"));
+			if(!label_pattern.match(label).hasMatch())
+			{
+				problem(table, tr("Index %1 needs a camelCase label and the name form %2<label>_i.").arg(name, prefix));
+				continue;
+			}
+			const auto expected = prefix + label + QStringLiteral("_i");
+			if(name == expected)
+				continue;
+			if(expected.toUtf8().size() > BaseObject::ObjectNameMaxLength ||
+			   Mdm::relationNameExists(model, table->getSchema(), expected))
+				problem(table, tr("The custom index name %1 is unavailable.").arg(expected));
+			else
+				repair(table, candidate, [&] { candidate->setName(expected); });
+		}
+	}
+
+public:
+	explicit Verifier(DatabaseModel *model) : model(model) {}
+
+	Mdm::Verification run()
+	{
+		for(auto *object : *model->getObjectList(ObjectType::Table))
+			findModule(static_cast<Table *>(object));
+		for(const auto &module : modules)
+			if(!module.translation)
+				targets_by_id[module.id].append({module.table, module.key});
+		for(auto *object : *model->getObjectList(ObjectType::Table))
+			if(auto *table = static_cast<Table *>(object); Mdm::isExternal(table))
+				if(const auto identity = Mdm::describe(table))
+					targets_by_id[identity->fullMnemonic()].append({table, identity->key});
+
+		for(const auto &module : modules)
+		{
+			standardConstraints(module);
+			foreignKeys(module);
+			customNames(module);
+			effectivity(module.table);
+		}
+		for(auto *table : updated)
+		{
+			try
+			{
+				model->updateTableFKRelationships(table);
+				table->setModified(true);
+			}
+			catch(Exception &error)
+			{
+				problem(table, error.getErrorMessage());
+			}
+		}
+		if(result.repairs)
+			model->setInvalidated(true);
+		return result;
+	}
+};
+}
+
+Mdm::Verification Mdm::verify(DatabaseModel *model)
+{
+	return Verifier(model).run();
+}

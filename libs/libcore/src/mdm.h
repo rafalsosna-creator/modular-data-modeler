@@ -56,6 +56,8 @@ __libcore Table *findModule(DatabaseModel *model, BaseObject *schema, const QStr
 __libcore Table *physicalTarget(DatabaseModel *model, Table *table);
 __libcore QString foreignKeyColumn(const QString &key, Kind kind, const QString &role);
 __libcore QString foreignKeyConstraintName(const QString &source_mnemonic, const QString &column_name);
+__libcore QString foreignKeyIndexName(const QString &constraint_name);
+__libcore bool isForeignKeyIndex(Index *index, Column *column);
 __libcore Index *foreignKeyIndex(Table *owner, Constraint *foreign_key);
 __libcore void recordLinkIntent(Column *column, bool outside_path, const QString &namespace_target);
 __libcore std::optional<Link> describeLink(BaseRelationship *relationship);

@@ -44,8 +44,9 @@ void addForeignKey(DatabaseModel *model, Table *table, const QString &name, Colu
 				   Column *target_key, bool cascade, OperationList *operations = nullptr)
 {
 	if(name == table->getName() || name == table->getPrimaryKey()->getName() || table->getConstraint(name) ||
-			Mdm::relationNameExists(model, table->getSchema(), name))
-		throw std::runtime_error(tr("The generated index name %1 is already in use in the schema.").arg(name).toUtf8().constData());
+			Mdm::foreignKeyIndexName(name).size() > BaseObject::ObjectNameMaxLength ||
+			Mdm::relationNameExists(model, table->getSchema(), Mdm::foreignKeyIndexName(name)))
+		throw std::runtime_error(tr("The generated index name %1 is invalid or already in use in the schema.").arg(Mdm::foreignKeyIndexName(name)).toUtf8().constData());
 
 	auto constraint = std::make_unique<Constraint>();
 	constraint->setName(name);
@@ -239,11 +240,11 @@ Constraint *Mdm::standardEffectivityUnique(Table *table, const QString &column_n
 			key->getColumn(0, Constraint::SourceCols) == column ? key : nullptr;
 }
 
-void Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operations, Table *table, bool create)
+bool Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operations, Table *table, bool create)
 {
 	auto *existing = standardEffectivityConstraint(table);
 	if(!existing && !create)
-		return;
+		return false;
 	auto *lower = table->getColumn("effectiveDate"), *upper = table->getColumn("expiryDate");
 	const bool date = lower && upper;
 	if(!date)
@@ -252,7 +253,7 @@ void Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operati
 		upper = table->getColumn("expiryDati");
 	}
 	if(!lower || !upper)
-		return;
+		return false;
 	const auto range = date ? QStringLiteral("daterange") : QStringLiteral("tstzrange");
 	if(constraintRangeConstructor(lower->getType()) != range || constraintRangeConstructor(upper->getType()) != range)
 		throw Exception(tr("The effectivity columns must have the standard data type."), ErrorCode::AsgInvalidTypeObject, PGM_FUNC, PGM_FILE, PGM_LINE);
@@ -274,11 +275,11 @@ void Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operati
 	if(!existing)
 	{
 		addConstraint(model, operations, table, ConstraintType::Exclude, draft);
-		return;
+		return true;
 	}
 	auto old_elements = existing->getExcludeElements();
 	if(std::equal(old_elements.begin(), old_elements.end(), draft.elements.begin(), draft.elements.end()))
-		return;
+		return false;
 	if(existing->isProtected() || existing->isAddedByRelationship())
 		throw Exception(tr("The standard effectivity constraint is protected."), ErrorCode::RemProtectedObject, PGM_FUNC, PGM_FILE, PGM_LINE);
 	if(draft.needs_btree_gist && !model->getExtension("btree_gist"))
@@ -288,12 +289,16 @@ void Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operati
 		auto *schema = model->getSchema("public");
 		extension->setSchema(schema ? schema : table->getSchema());
 		model->addExtension(extension.get());
-		operations->registerObject(extension.release(), Operation::ObjCreated);
+		if(operations)
+			operations->registerObject(extension.get(), Operation::ObjCreated);
+		extension.release();
 	}
-	operations->registerObject(existing, Operation::ObjModified, -1, table);
+	if(operations)
+		operations->registerObject(existing, Operation::ObjModified, -1, table);
 	existing->addExcludeElements(draft.elements);
 	existing->updateDependencies();
 	table->resetHashCode();
+	return true;
 }
 
 bool Mdm::removeStandardConstraintForColumn(OperationList *operations, Column *column)
@@ -458,9 +463,10 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 			if(audit && !table->getColumn(group.names.front()) && auditUserTable(model, table, kind, mnemonic))
 			{
 				const auto name = auditConstraintName(kind, mnemonic, group.names.front());
-				if(name.size() > BaseObject::ObjectNameMaxLength || table->getConstraint(name) ||
-						relationNameExists(model, table->getSchema(), name))
-					return tr("The generated index name %1 is invalid or already in use in the schema.").arg(name);
+				const auto index_name = foreignKeyIndexName(name);
+				if(index_name.toUtf8().size() > BaseObject::ObjectNameMaxLength || table->getConstraint(name) ||
+						relationNameExists(model, table->getSchema(), index_name))
+					return tr("The generated index name %1 is invalid or already in use in the schema.").arg(index_name);
 			}
 			continue;
 		}
@@ -552,7 +558,7 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 std::unique_ptr<Index> Mdm::makeForeignKeyIndex(const QString &name, Column *column)
 {
 	auto index = std::make_unique<Index>();
-	index->setName(name);
+	index->setName(foreignKeyIndexName(name));
 	index->setIndexingType(IndexingType(IndexingType::Btree));
 	index->addIndexElement(column, nullptr, nullptr, false, true, false);
 	return index;

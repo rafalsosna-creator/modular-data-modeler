@@ -224,7 +224,7 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 			names.insert(column, column_name);
 			names.insert(key, constraint_name);
 			if(auto *index = Mdm::foreignKeyIndex(extension, key))
-				names.insert(index, constraint_name);
+				names.insert(index, Mdm::foreignKeyIndexName(constraint_name));
 		}
 	}
 
@@ -265,7 +265,7 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 		require(names.value(column, fk_column) == fk_column, tr("An affected key column is shared by incompatible constraints."));
 		names.insert(column, fk_column);
 		if(auto *index = Mdm::foreignKeyIndex(owner, fk))
-			names.insert(index, new_name);
+			names.insert(index, Mdm::foreignKeyIndexName(new_name));
 		names.insert(fk, new_name);
 
 		const auto owner_path = modulePath(owner, moves);
@@ -633,7 +633,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			names.insert(old_column, fk_name);
 			names.insert(old_fk, constraint_name);
 			if(auto *index = foreignKeyIndex(owner, old_fk))
-				names.insert(index, constraint_name);
+				names.insert(index, Mdm::foreignKeyIndexName(constraint_name));
 			else
 				new_index = makeForeignKeyIndex(constraint_name, old_column);
 			intents.insert(old_column, {outside_path, graphical_mnemonic});
@@ -672,7 +672,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 		if(new_index)
 		{
 			added.insert(new_index.get(), owner);
-			names.insert(new_index.get(), constraint_name);
+			names.insert(new_index.get(), Mdm::foreignKeyIndexName(constraint_name));
 		}
 	}
 	if(names.isEmpty() && intents.isEmpty())
@@ -943,7 +943,7 @@ QString Mdm::setRelationshipSuffix(DatabaseModel *model, OperationList *operatio
 		const auto constraint_name = foreignKeyConstraintName(describe(owner)->fullMnemonic(), column_name);
 		Renames names {{column, column_name}, {fk, constraint_name}};
 		if(auto *index = foreignKeyIndex(owner, fk))
-			names.insert(index, constraint_name);
+			names.insert(index, Mdm::foreignKeyIndexName(constraint_name));
 		validateNames(model, {}, names, {}, {}, {});
 		for(auto it = names.cbegin(); it != names.cend(); ++it)
 			operations->registerObject(it.key(), Operation::ObjModified, -1, owner);
