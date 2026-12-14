@@ -9325,8 +9325,8 @@ void ModelWidgetTest::targetsClickedRelationshipWithoutReplacingSelection() try
 	auto *membership_item = scene->moduleMembershipItem(member_view);
 	QVERIFY(membership_item);
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, membership);
-	QVERIFY(membership_item->isSelected());
-	scene->clearSelection();
+	QVERIFY(!membership_item->isSelected());
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::ControlModifier, membership);
 	QVERIFY(!membership_item->isSelected());
 	group_view->setSelected(true);
 	QTRY_COMPARE(widget.getSelectedObjects(), (std::vector<BaseObject *>{group}));
@@ -9336,7 +9336,7 @@ void ModelWidgetTest::targetsClickedRelationshipWithoutReplacingSelection() try
 		auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
 		if(!menu)
 			return;
-		prior_selection = group_view->isSelected() && !line_view->isSelected();
+		prior_selection = group_view->isSelected() && !line_view->isSelected() && !membership_item->isSelected();
 		if(menu->objectName() == "mdm_membership_menu")
 			membership_menu = true;
 		else

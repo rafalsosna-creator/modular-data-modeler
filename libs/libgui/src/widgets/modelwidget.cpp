@@ -1064,10 +1064,6 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 		}
 		if(evt_scene == scene && handleDiagramDrag(event->type(), m_event))
 			return true;
-		if(diagram_click && !scene->isRelationshipLineVisible() && event->type() == QEvent::GraphicsSceneMousePress &&
-				m_event->button() == Qt::LeftButton && (m_event->modifiers() == Qt::NoModifier || m_event->modifiers() == Qt::ControlModifier) &&
-				selectModuleMembership(m_event->scenePos(), m_event->modifiers()))
-			return true;
 		if(evt_scene == scene &&
 				(mdm_drag_kind || (event->type() == QEvent::GraphicsSceneMousePress &&
 			 m_event->modifiers() == Qt::AltModifier)) &&
@@ -1436,25 +1432,6 @@ void ModelWidget::createDiagramConstraint(ConstraintType type)
 	}
 }
 
-bool ModelWidget::selectModuleMembership(const QPointF &position, Qt::KeyboardModifiers modifiers)
-{
-	const auto link = diagramLinkAt(position, 6.0 / viewport->transform().m11());
-	if(link.relationship)
-		return false;
-	auto *item = scene->moduleMembershipItem(link.tables[1]);
-	if(!item || !item->isEnabled())
-		return false;
-	if(modifiers.testFlag(Qt::ControlModifier))
-		item->setSelected(!item->isSelected());
-	else if(!item->isSelected())
-	{
-		clearSelectionInAllScenes();
-		item->setSelected(true);
-	}
-	configureObjectSelection();
-	return true;
-}
-
 void ModelWidget::removeMembership(BaseTableView *parent, BaseTableView *child)
 {
 	const auto result = Mdm::disconnectModuleMembership(db_model, op_list, static_cast<Table *>(parent->getUnderlyingObject()),
@@ -1797,7 +1774,6 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 				emit s_sceneInteracted(scene->adjustSceneRect(true).size());
 			}
 			const bool ending_resize = bool(diagram_resize_edges);
-			const bool select_link = !ending_resize && !diagram_drag_registered;
 			diagram_drag_object.clear();
 			diagram_drag_table.clear();
 			diagram_route_tables = {};
@@ -1809,8 +1785,6 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 				setDiagramResizeCursor({});
 			else
 				viewport->unsetCursor();
-			if(select_link)
-				selectModuleMembership(event->scenePos(), event->modifiers());
 			return true;
 		}
 		if(type != QEvent::GraphicsSceneMouseMove)
@@ -2084,15 +2058,6 @@ void ModelWidget::keyPressEvent(QKeyEvent *event)
 			if(!scene->isMovingObjects())
 				scene->clearSelection();
 		}
-	}
-	else if(event->key() == Qt::Key_Delete && selected_objects.empty())
-	{
-		for(const auto &[parent, child] : scene->moduleMemberships())
-			if(scene->moduleMembershipItem(child)->isSelected())
-			{
-				removeMembership(parent, child);
-				return;
-			}
 	}
 	else if(event->key()==Qt::Key_N)
 	{

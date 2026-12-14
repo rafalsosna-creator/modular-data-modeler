@@ -46,14 +46,9 @@ class ModuleMembershipPath : public QGraphicsPathItem
 		QPainterPath route;
 		QRectF square;
 
-		QPen displayPen() const
-		{
-			return isSelected() ? QPen(QApplication::palette().highlight().color(), pen().widthF()) : pen();
-		}
-
 		void paint(QPainter *painter, const QStyleOptionGraphicsItem *, QWidget *) override
 		{
-			painter->setPen(displayPen());
+			painter->setPen(pen());
 			painter->setBrush(Qt::NoBrush);
 			painter->drawPath(route);
 		}
@@ -1046,7 +1041,7 @@ void ObjectsScene::drawForeground(QPainter *painter, const QRectF &rect)
 		auto *edge = static_cast<ModuleMembershipPath *>(path);
 		if(rect.intersects(edge->square.adjusted(-2, -2, 2, 2)))
 		{
-			painter->setPen(edge->displayPen());
+			painter->setPen(edge->pen());
 			painter->drawRect(edge->square);
 		}
 	}
@@ -1250,13 +1245,10 @@ void ObjectsScene::updateModuleMemberships()
 		{
 			item = new ModuleMembershipPath;
 			item->setZValue(-50);
-			item->setFlag(QGraphicsItem::ItemIsSelectable);
 			item->setAcceptedMouseButtons(Qt::NoButton);
 			QGraphicsScene::addItem(item);
 		}
 		auto *edge = static_cast<ModuleMembershipPath *>(item);
-		if(edge->parent != parent_view)
-			edge->setSelected(false);
 		edge->parent = parent_view;
 		edge->points = std::move(route.points);
 		edge->route = path;
