@@ -1,5 +1,6 @@
 /* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
 #include "mdmrelationshipform.h"
+#include "mdmexternalform.h"
 #include "mdmcolumnform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmconstraints.h"
@@ -86,7 +87,7 @@ Table *physicalTargetAfterMove(DatabaseModel *model, Table *table, const ModuleM
 		for(auto *object : *model->getObjectList(ObjectType::Table))
 		{
 			auto *candidate = static_cast<Table *>(object);
-			if(candidate->getSchema() == schema && Mdm::describe(candidate) && fullMnemonic(candidate, moves) == path)
+			if(candidate->getSchema() == schema && !Mdm::isExternal(candidate) && Mdm::describe(candidate) && fullMnemonic(candidate, moves) == path)
 			{
 				table = candidate;
 				break;
@@ -114,7 +115,7 @@ void planModulePath(DatabaseModel *model, Table *child, const QString &path, Mod
 			continue;
 		auto *table = static_cast<Table *>(object);
 		const auto other = Mdm::describe(table);
-		if(!other)
+		if(!other || Mdm::isExternal(table))
 			continue;
 		const auto old_path = modulePath(table, moves);
 		if(table != child && !old_path.startsWith(prefix))
@@ -131,6 +132,7 @@ void planModulePath(DatabaseModel *model, Table *child, const QString &path, Mod
 
 void planModuleMove(DatabaseModel *model, Table *child, Table *parent, ModuleMoves &moves)
 {
+	require(!Mdm::isExternal(child) && !Mdm::isExternal(parent), tr("External tables have an independent path."));
 	require(!parent || child->getSchema() == parent->getSchema(), tr("A structural parent must be in the same schema."));
 	if(!parent && !Mdm::isNamespace(child))
 		parent = Mdm::defaultRoot(model, child->getSchema());
@@ -464,15 +466,17 @@ void copyRoute(BaseRelationship *previous, BaseRelationship *next)
 }
 
 void applyPlannedNames(DatabaseModel *model, OperationList *operations, const Renames &names, const LinkIntents &intents,
-					   const QHash<Constraint *, Table *> &retargeted, const QSet<BaseObject *> &removed, QSet<Table *> changed)
+					   const QHash<Constraint *, Table *> &retargeted, const QSet<BaseObject *> &removed, QSet<Table *> changed,
+					   const QHash<Column *, PgSqlType> &types = {}, QSet<BaseObject *> modified = {})
 {
-	QSet<BaseObject *> modified;
 	for(auto it = names.cbegin(); it != names.cend(); ++it)
 		if(!removed.contains(it.key()) && it.key()->getName() != it.value())
 			modified.insert(it.key());
 	for(auto it = intents.cbegin(); it != intents.cend(); ++it)
 		modified.insert(it.key());
 	for(auto it = retargeted.cbegin(); it != retargeted.cend(); ++it)
+		modified.insert(it.key());
+	for(auto it = types.cbegin(); it != types.cend(); ++it)
 		modified.insert(it.key());
 	for(auto *object : modified)
 	{
@@ -485,6 +489,8 @@ void applyPlannedNames(DatabaseModel *model, OperationList *operations, const Re
 	for(auto it = names.cbegin(); it != names.cend(); ++it)
 		if(modified.contains(it.key()))
 			it.key()->setName(it.value());
+	for(auto it = types.cbegin(); it != types.cend(); ++it)
+		it.key()->setType(it.value());
 	for(auto it = intents.cbegin(); it != intents.cend(); ++it)
 		Mdm::recordLinkIntent(it.key(), it->outside_path, it->namespace_target);
 	QHash<Constraint *, BaseRelationship *> previous_routes;
@@ -530,6 +536,10 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 	const bool self_link = start == end;
 	require(starting && ending && (!self_link || ownership), tr("Choose supported modules with MDM primary keys."));
 	outside_path = ownership && (outside_path || self_link);
+	if(isExternal(start) || isExternal(end))
+		require((kind == Kind::Reference && !isExternal(start)) ||
+				(ownership && outside_path && !isExternal(end)),
+				tr("External tables can only be targets of Reference and Ownership outside path."));
 	require(!membership || (!isLanguageExtension(start) && !isLanguageExtension(end)), tr("Module membership needs two modules."));
 	require(!descriptive || isDictionary(end), tr("Descriptive needs a dictionary or enum as its structural child."));
 	const auto old_link = previous ? describeLink(previous) : std::nullopt;
@@ -556,14 +566,14 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 					tr("The catalog already has a Descriptive relationship to another parent. Remove that relationship manually before adding a new one."));
 			auto *former_parent = findModule(model, end->getSchema(), ending->path);
 			const bool replacing_membership = original_membership && original_membership->child == end;
-			const bool inferred_membership = former_parent && !isDefaultRoot(former_parent) && !isLanguageExtension(former_parent) &&
+			const bool inferred_membership = former_parent && !isExternal(former_parent) && !isDefaultRoot(former_parent) && !isLanguageExtension(former_parent) &&
 					!hasStructuralLink(model, end, Kind::Ownership) && !hasStructuralLink(model, end, Kind::Descriptive);
 			require(!inferred_membership || replacing_membership,
 					tr("The module already has a membership parent. Reconnect that relationship to move it."));
 		}
 		planModuleMove(model, end, start, moves);
 	}
-	if(outside_path)
+	if(outside_path && !isExternal(start))
 		require(start->getSchema() != end->getSchema() || ending->path != starting->fullMnemonic(),
 				tr("Choose an endpoint outside the existing structural path."));
 	if(original_membership && original_membership->child != end)
@@ -599,7 +609,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 		const auto target_module = describe(target);
 		require(!isNamespace(owner) && target_module, tr("The relationship needs a data-bearing FK owner and referenced table."));
 		require(!owner->isProtected() && !owner->getSchema()->isProtected(), tr("The module containing the foreign key is protected."));
-		if(kind == Kind::Reference && isDictionary(target) && owner->getSchema() == target->getSchema())
+		if(kind == Kind::Reference && !isExternal(target) && isDictionary(target) && owner->getSchema() == target->getSchema())
 			require(modulePath(target, moves) != fullMnemonic(owner, moves), tr("Use Descriptive for a dictionary or enum in the module's immediate path."));
 		const bool same_owner = owner == old_owner;
 		target_key = target_module->key;
@@ -1022,7 +1032,7 @@ QString Mdm::configureDefaultRoots(DatabaseModel *model, OperationList *operatio
 		{
 			auto *table = static_cast<Table *>(object);
 			const auto module = describe(table);
-			if(!module)
+			if(!module || isExternal(table))
 				continue;
 			auto *schema = table->getSchema();
 			if(assign_rootless && module->path.isEmpty() && !isNamespace(table))
@@ -1196,6 +1206,8 @@ void rollBackRemoval(OperationList *operations, int initial_operation)
 
 bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
 {
+	if(isExternal(table))
+		return externalTableForm(parent, model, operations, table->getSchema(), table->getPosition(), table->getSceneIndex(), table);
 	const auto module = describe(table);
 	if(!module || model->isProtected() || table->isProtected() || table->getSchema()->isProtected() ||
 			isDefaultRoot(table) || isLanguageExtension(table))
@@ -1332,6 +1344,112 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	return form.exec() == QDialog::Accepted && changed;
 }
 
+QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, Table *table,
+								const ExternalIdentity &identity, const QString &description, const QString &key_description)
+{
+	const int initial_operation = operations->getCurrentIndex();
+	try
+	{
+		const auto module = describe(table);
+		require(isExternal(table) && module && table->getDatabase() == model && !model->isProtected() &&
+				!table->isProtected() && !table->getSchema()->isProtected(), tr("This External table is unavailable or protected."));
+		const auto invalid = identity.error();
+		require(invalid.isEmpty(), invalid);
+		auto *key = module->key;
+		const PgSqlType type(primaryKeyType(identity.kind));
+		const bool change_type = !key->getType().isExactTo(type);
+		const bool change_definition = change_type || table->getName() != identity.tableName() ||
+									   key->getName() != identity.keyName();
+		const bool change_description = table->getDiagramDescription() != description;
+		const bool change_key_description = key->getDiagramDescription() != key_description;
+		if(!change_definition && !change_description && !change_key_description)
+			return {};
+
+		Renames names;
+		LinkIntents intents;
+		QHash<Constraint *, Table *> retargeted;
+		QHash<Column *, PgSqlType> types;
+		QSet<Table *> changed_tables;
+		if(change_definition)
+		{
+			const ModuleMoves moves {{table, {table, *module, identity.path, identity.mnemonic, identity.name + tableSuffix(identity.kind)}}};
+			planNames(model, moves, nullptr, names, intents, retargeted);
+			validateNames(model, moves, names, intents, {}, {});
+			if(change_type)
+				types.insert(key, type);
+
+			for(auto *reference : table->getReferences())
+			{
+				if(auto *native = dynamic_cast<Relationship *>(reference))
+					require(native->getTable(BaseRelationship::SrcTable) != table && native->getTable(BaseRelationship::DstTable) != table,
+							tr("A native relationship depends on the External table."));
+				auto *fk = dynamic_cast<Constraint *>(reference);
+				if(!fk || fk->getConstraintType() != ConstraintType::ForeignKey || fk->getReferencedTable() != table)
+					continue;
+				const auto link = describeForeignKey(fk);
+				auto *owner = dynamic_cast<Table *>(fk->getParentTable());
+				require(link && owner && !isExternal(owner) && names.contains(fk) &&
+						(link->kind == Kind::Reference || (link->kind == Kind::Ownership && !link->in_path)),
+						tr("The foreign key %1 is incompatible with this External edit.").arg(fk->getName()));
+				auto *column = fk->getColumn(0, Constraint::SourceCols);
+				require(foreignKeyIndex(owner, fk), tr("The foreign key %1 needs its dedicated index.").arg(fk->getName()));
+				changed_tables.insert(owner);
+				if(change_type && !column->getType().isExactTo(type))
+				{
+					require(!column->isProtected() && !fk->isProtected() && !owner->isProtected() &&
+							!owner->getSchema()->isProtected() && !column->isAddedByRelationship() &&
+							!owner->isConstraintRefColumn(column, ConstraintType::PrimaryKey) && !column->isIdentity() && !column->getSequence(),
+							tr("The type of dependent column %1 cannot be changed.").arg(column->getSignature()));
+					for(auto *other : column->getReferences())
+						if(auto *other_fk = dynamic_cast<Constraint *>(other); other_fk && other_fk->getConstraintType() == ConstraintType::ForeignKey)
+							require(other_fk->getReferencedTable() == table && other_fk->isColumnExists(column, Constraint::SourceCols),
+									tr("Another foreign key uses the dependent column %1.").arg(column->getSignature()));
+					types.insert(column, type);
+				}
+			}
+		}
+
+		operations->startOperationChain();
+		try
+		{
+			QSet<BaseObject *> modified;
+			if(change_definition || change_description)
+				modified.insert(table);
+			if(change_key_description)
+				modified.insert(key);
+			if(change_definition)
+				applyPlannedNames(model, operations, names, intents, retargeted, {}, changed_tables, types, modified);
+			else
+				for(auto *object : modified)
+					operations->registerObject(object, Operation::ObjModified, -1, object == key ? table : nullptr);
+
+			if(change_definition)
+			{
+				auto layout = table->getDiagramLayout();
+				layout.external_table = ExternalTable{};
+				table->setDiagramLayout(layout);
+			}
+			table->setDiagramDescription(description);
+			key->setDiagramDescription(key_description);
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			rollBackRemoval(operations, initial_operation);
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
 QString Mdm::removeModule(DatabaseModel *model, OperationList *operations, Table *table)
 {
 	try
@@ -1438,7 +1556,7 @@ QString Mdm::removeModule(DatabaseModel *model, OperationList *operations, Table
 			if(removed_table(child) || child->getSchema() != table->getSchema())
 				continue;
 			const auto description = describe(child);
-			if(description && removed_paths.contains(description->path))
+			if(description && !isExternal(child) && removed_paths.contains(description->path))
 				planModuleMove(model, child, nullptr, moves);
 		}
 		Renames names;

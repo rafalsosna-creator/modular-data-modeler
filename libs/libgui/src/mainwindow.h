@@ -248,6 +248,7 @@ class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 
 		//! \brief Loads a set of models from string list
 		void loadModels(const QStringList &files);
+		void openExternalSource(const QString &filename, const QString &table_signature);
 
 		//! \brief Loads a model from a specified filename
 		void loadModel(const QString &filename);

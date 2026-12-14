@@ -24,6 +24,12 @@ std::optional<Mdm::Module> Mdm::describe(Table *table)
 	return Module {path, match.captured(2), key};
 }
 
+bool Mdm::isExternal(const BaseObject *object)
+{
+	auto *table = dynamic_cast<const Table *>(object);
+	return table && table->getDiagramLayout().external_table.has_value();
+}
+
 bool Mdm::isNamespace(Table *table)
 {
 	return table && table->getName().endsWith(QStringLiteral("_m"));
@@ -160,7 +166,7 @@ Table *Mdm::translationOwner(Table *table)
 
 bool Mdm::canTranslate(Table *table)
 {
-	return !isNamespace(table) && !isLanguageExtension(table) && describe(table).has_value();
+	return !isExternal(table) && !isNamespace(table) && !isLanguageExtension(table) && describe(table).has_value();
 }
 
 Table *Mdm::languageExtensionOf(Table *table)
@@ -214,6 +220,8 @@ Table *Mdm::physicalTarget(DatabaseModel *model, Table *table)
 			return nullptr;
 
 		table = findModule(model, table->getSchema(), module->path);
+		if(isExternal(table))
+			return nullptr;
 	}
 	return table;
 }
@@ -288,7 +296,7 @@ std::optional<Mdm::Link> Mdm::describeForeignKey(Constraint *fk)
 
 	QString role = column->getName().mid(key_name.size());
 	const QString intent = column->getAlias();
-	const bool direct_dictionary = source != target && isDictionary(target) && source->getSchema() == target->getSchema() &&
+	const bool direct_dictionary = source != target && !isExternal(target) && isDictionary(target) && source->getSchema() == target->getSchema() &&
 									  source_module->fullMnemonic() == target_module->path;
 	Kind kind = direct_dictionary ? Kind::Descriptive : Kind::Reference;
 	if(role.startsWith('_'))
@@ -306,7 +314,7 @@ std::optional<Mdm::Link> Mdm::describeForeignKey(Constraint *fk)
 			graphical_target = namespace_target;
 	}
 
-	if(kind == Kind::Ownership && source != target && !source_module->path.isEmpty())
+	if(kind == Kind::Ownership && source != target && !isExternal(target) && !source_module->path.isEmpty())
 	{
 		if(model)
 		{

@@ -1184,7 +1184,7 @@ void ObjectsScene::updateModuleMemberships()
 	{
 		auto *table = dynamic_cast<Table *>(view->getUnderlyingObject());
 		const auto module = Mdm::describe(table);
-		if(!module || Mdm::isLanguageExtension(table))
+		if(!module || Mdm::isExternal(table) || Mdm::isLanguageExtension(table))
 			continue;
 
 		const Key key {table->getSchema(), module->fullMnemonic()};

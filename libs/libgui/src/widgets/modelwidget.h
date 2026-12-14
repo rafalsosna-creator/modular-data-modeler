@@ -277,7 +277,7 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Type of the object to be inserted on the model
 		ObjectType new_obj_type;
-		QAction *action_new_module;
+		QAction *action_new_module, *action_new_external, *action_open_external_source;
 		QAction *action_language_extension;
 		QAction *action_advanced_table;
 		QList<QAction *> mdm_relationship_actions;
@@ -1042,6 +1042,7 @@ class __libgui ModelWidget: public QWidget {
 		void s_maginifierAreaVisible(bool);
 		void s_modelResized();
 		void s_modelSaveReloadRequested();
+		void s_openExternalSourceRequested(const QString &filename, const QString &table_signature);
 
 		//! \brief Emitted after setActiveScene() switches the scene attached to the viewport
 		void s_activeSceneChanged(int new_idx);

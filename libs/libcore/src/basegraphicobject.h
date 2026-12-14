@@ -63,6 +63,11 @@ struct DiagramRouteSnapshot
 	std::vector<QPointF> points;
 };
 
+struct ExternalTable
+{
+	QString source_file, source_table;
+};
+
 struct DiagramLayout
 {
 	QSizeF table_size;
@@ -70,10 +75,11 @@ struct DiagramLayout
 	std::vector<QPointF> route;
 	bool catalog_folded = false;
 	std::optional<DiagramRouteSnapshot> route_snapshot;
+	std::optional<ExternalTable> external_table;
 
 	bool isEmpty() const
 	{
-		return !table_size.isValid() && route.empty() && !catalog_folded && !route_snapshot &&
+		return !table_size.isValid() && route.empty() && !catalog_folded && !route_snapshot && !external_table &&
 				anchors[0].side == DiagramSide::Automatic && anchors[1].side == DiagramSide::Automatic;
 	}
 };

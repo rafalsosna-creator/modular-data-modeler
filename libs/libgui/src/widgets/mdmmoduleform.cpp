@@ -245,7 +245,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		{
 			auto *table = static_cast<Table *>(object);
 			const auto module = describe(table);
-			if(table->getSchema() == schema && module && !isDefaultRoot(table) && (namespace_child || isNamespace(table)))
+			if(table->getSchema() == schema && module && !isExternal(table) && !isDefaultRoot(table) && (namespace_child || isNamespace(table)))
 				path_choice.addItem(QStringLiteral("%1 (%2)").arg(table->getName(), module->fullMnemonic()), module->fullMnemonic());
 		}
 		for(int index = 0; index < path_choice.count(); ++index)
@@ -524,6 +524,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				require(model->getTable(source_signature) == start, tr("The starting module is no longer available for editing."));
 				require(starting_module.has_value(), tr("The starting table needs a primary key with an MDM mnemonic."));
 				require(!membership || !isLanguageExtension(start), tr("Module membership needs two modules."));
+			require(!isExternal(start) || (ownership && outside_path_selected),
+					tr("External tables can only be targets of Reference and Ownership outside path."));
 			}
 			auto *schema = selected_schema();
 			require(schema && !schema->isProtected(), tr("Choose an editable schema."));
@@ -584,7 +586,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			}
 			if(!translation)
 			{
-				require(path.isEmpty() || path_parent, tr("The module path has no unique parent in this schema."));
+				require(path.isEmpty() || (path_parent && !isExternal(path_parent)), tr("The module path has no unique local parent in this schema."));
 				require(selected != TableKind::Business || !QRegularExpression(QStringLiteral("_[medrl]$")).match(physical_name).hasMatch(),
 						tr("Select the corresponding table type to use a reserved module suffix."));
 				bool ambiguous = false;

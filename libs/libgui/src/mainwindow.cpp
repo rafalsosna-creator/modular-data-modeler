@@ -25,6 +25,7 @@
 #include "tools/bugreportform.h"
 #include "tools/modelfixwidget.h"
 #include "tools/modelexportwidget.h"
+#include "tableview.h"
 #include <QMimeData>
 #include <QDesktopServices>
 #include <QButtonGroup>
@@ -1459,6 +1460,10 @@ void MainWindow::setCurrentModel(int idx)
 		tool_btn = qobject_cast<QToolButton *>(tools_acts_tb->widgetForAction(current_model->action_new_module));
 		tool_btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 		btns.push_back(tool_btn);
+		tools_acts_tb->addAction(current_model->action_new_external);
+		tool_btn = qobject_cast<QToolButton *>(tools_acts_tb->widgetForAction(current_model->action_new_external));
+		tool_btn->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+		btns.push_back(tool_btn);
 		for(auto *action : current_model->mdm_relationship_actions)
 		{
 			tools_acts_tb->addAction(action);
@@ -1514,6 +1519,7 @@ void MainWindow::setCurrentModel(int idx)
 			if(modified) updateToolsState();
 		});
 
+		connect(current_model, &ModelWidget::s_openExternalSourceRequested, this, &MainWindow::openExternalSource, Qt::UniqueConnection);
 		connect(current_model, &ModelWidget::s_sceneDragDropped, this, &MainWindow::loadModelsFromMimeData, Qt::UniqueConnection);
 		connect(current_model, &ModelWidget::s_manipulationCanceled, oper_list_wgt, &OperationListWidget::updateOperationList, Qt::UniqueConnection);
 		connect(current_model, &ModelWidget::s_objectsMoved, oper_list_wgt, &OperationListWidget::updateOperationList, Qt::UniqueConnection);
@@ -1694,7 +1700,7 @@ void MainWindow::adjustToolsButtonsWidth()
 
 		if(!btn || !act->isVisible())
 			continue;
-		if(current_model && (act == current_model->action_new_module || current_model->mdm_relationship_actions.contains(act)))
+		if(current_model && (act == current_model->action_new_module || act == current_model->action_new_external || current_model->mdm_relationship_actions.contains(act)))
 			continue;
 
 		btns.append(btn);
@@ -2136,6 +2142,74 @@ void MainWindow::loadModel()
 void MainWindow::loadModel(const QString &filename)
 {
 	loadModels({ filename });
+}
+
+void MainWindow::openExternalSource(const QString &filename, const QString &table_signature)
+{
+	ModelWidget *source = nullptr;
+	const QFileInfo file(filename);
+	const auto canonical = file.canonicalFilePath();
+	for(int idx = 0; idx < models_tbw->count(); ++idx)
+	{
+		auto *candidate = qobject_cast<ModelWidget *>(models_tbw->widget(idx));
+		if(!candidate || candidate->getFilename().isEmpty())
+			continue;
+		const QFileInfo open_file(candidate->getFilename());
+		if(file.absoluteFilePath() == open_file.absoluteFilePath() ||
+				(!canonical.isEmpty() && canonical == open_file.canonicalFilePath()))
+		{
+			source = candidate;
+			model_nav_wgt->setCurrentIndex(idx);
+			break;
+		}
+	}
+	if(!source && canonical.isEmpty())
+	{
+		Messagebox::alert(tr("The source diagram is unavailable. %1").arg(filename));
+		return;
+	}
+	if(!source)
+	{
+		try
+		{
+			addModel(filename);
+			source = qobject_cast<ModelWidget *>(models_tbw->currentWidget());
+			registerRecentModels({filename});
+		}
+		catch(Exception &failure)
+		{
+			Messagebox::error(failure, PGM_FUNC, PGM_FILE, PGM_LINE);
+			return;
+		}
+	}
+	auto *table = source ? source->db_model->getTable(table_signature) : nullptr;
+	if(!table)
+	{
+		Messagebox::alert(tr("The source diagram no longer contains %1.").arg(table_signature));
+		return;
+	}
+	auto *view = dynamic_cast<TableView *>(table->getOverlyingObject());
+	if(!view)
+		return;
+	source->setActiveScene(source->scenes.indexOf(source->getSceneForObject(table)));
+	source->clearSelectionInAllScenes();
+	if(auto *parent = view->catalogParent())
+	{
+		for(auto *item : source->scene->items(parent->sceneBoundingRect()))
+		{
+			auto *row = dynamic_cast<TableObjectView *>(item);
+			auto *link = row ? dynamic_cast<BaseRelationship *>(row->selectableObject()) : nullptr;
+			if(link && link->getTable(BaseRelationship::DstTable) == table)
+			{
+				parent->setChildSelected(*row, true);
+				source->viewport->centerOn(row);
+				return;
+			}
+		}
+		view = parent;
+	}
+	view->setSelected(true);
+	source->viewport->centerOn(view);
 }
 
 void MainWindow::loadModels(const QStringList &files)

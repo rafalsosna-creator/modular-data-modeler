@@ -2,6 +2,7 @@
 #ifndef MDMRELATIONSHIPFORM_H
 #define MDMRELATIONSHIPFORM_H
 
+#include "guiglobal.h"
 #include "mdm.h"
 
 class OperationList;
@@ -16,7 +17,7 @@ struct MembershipEnds
 	Table *child;
 };
 
-bool connectModules(QWidget *parent, DatabaseModel *model, OperationList *operations, Kind kind,
+__libgui bool connectModules(QWidget *parent, DatabaseModel *model, OperationList *operations, Kind kind,
 					Table *start, Table *end, BaseRelationship *replaced = nullptr,
 					std::optional<MembershipEnds> original_membership = {}, bool outside_path_selected = false);
 
@@ -36,7 +37,7 @@ struct RootSetting
 	QString mnemonic;
 };
 
-QString configureDefaultRoots(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
+__libgui QString configureDefaultRoots(DatabaseModel *model, OperationList *operations, BaseObject *default_schema,
 							  const std::vector<RootSetting> &settings);
 
 }

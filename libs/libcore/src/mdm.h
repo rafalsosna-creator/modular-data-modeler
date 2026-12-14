@@ -32,6 +32,7 @@ struct Link
 };
 
 __libcore std::optional<Module> describe(Table *table);
+__libcore bool isExternal(const BaseObject *object);
 __libcore bool isNamespace(Table *table);
 __libcore bool isDefaultRoot(Table *table);
 __libcore void markDefaultRoot(Table *table);

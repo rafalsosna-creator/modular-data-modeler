@@ -23,6 +23,7 @@
 #include "modelwidget.h"
 #include "mdmstandardcolumns.h"
 #include "mdmmoduleform.h"
+#include "mdmexternalform.h"
 #include "mdmcolumnform.h"
 #include "mdmconstraintform.h"
 #include "mdmrelationshipform.h"
@@ -614,6 +615,19 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	action_new_module->setData(QVariant(enum_t(ObjectType::Table)));
 	action_new_module->setObjectName(QStringLiteral("mdm_new_module"));
 	connect(action_new_module, &QAction::triggered, this, &ModelWidget::addNewObject);
+	action_new_external = new QAction(GuiUtilsNs::getIcon(ObjectType::Table), tr("External"), this);
+	action_new_external->setObjectName(QStringLiteral("mdm_new_external"));
+	action_new_external->setData(QVariant(enum_t(ObjectType::Table)));
+	connect(action_new_external, &QAction::triggered, this, &ModelWidget::addNewObject);
+	action_open_external_source = new QAction(tr("Open source diagram"), this);
+	action_open_external_source->setObjectName(QStringLiteral("mdm_open_external_source"));
+	connect(action_open_external_source, &QAction::triggered, this, [this]() {
+		if(selected_objects.size() != 1 || !Mdm::isExternal(selected_objects.front()))
+			return;
+		const auto &link = *static_cast<Table *>(selected_objects.front())->getDiagramLayout().external_table;
+		if(!link.source_file.isEmpty())
+			emit s_openExternalSourceRequested(link.source_file, link.source_table);
+	});
 	action_language_extension = new QAction(tr("Language extension"), this);
 	action_language_extension->setObjectName(QStringLiteral("mdm_language_extension"));
 	connect(action_language_extension, &QAction::triggered, this, [this]() {
@@ -2549,7 +2563,10 @@ void ModelWidget::addNewObject()
 			cancelObjectAddition();
 			const auto schema = parent_obj ? parent_obj : db_model->getDefaultObject(ObjectType::Schema);
 			const auto position = viewport->mapToScene(viewport->viewport()->rect().center());
-			if(Mdm::createModule(this, db_model, op_list, schema, position, active_scene_idx))
+			const bool changed = action == action_new_external ?
+								 Mdm::externalTableForm(this, db_model, op_list, schema, position, active_scene_idx) :
+								 Mdm::createModule(this, db_model, op_list, schema, position, active_scene_idx);
+			if(changed)
 			{
 				adjustSceneRect(false, true);
 				setModified(true);
@@ -4476,6 +4493,20 @@ void ModelWidget::showObjectForm(ObjectType obj_type, BaseObject *object, BaseOb
 {
 	try
 	{
+		auto *child = dynamic_cast<TableObject *>(object);
+		auto *external = dynamic_cast<Table *>(child ? child->getParentTable() : parent_obj);
+		if(Mdm::isExternal(object))
+			external = static_cast<Table *>(object);
+		if(Mdm::isExternal(external))
+		{
+			if((object == external || object == external->getColumn(0)) &&
+					 Mdm::editModuleIdentity(this, db_model, op_list, external))
+			{
+				setModified(true);
+				emit s_objectModified();
+			}
+			return;
+		}
 		BaseRelationship::RelType rel_type = BaseRelationship::Relationship11;
 		int res = QDialog::Rejected;
 		Schema *sel_schema = dynamic_cast<Schema *>(parent_obj);
@@ -6249,6 +6280,14 @@ void ModelWidget::removeObjects(bool cascade)
 
 	if(!sel_objs.empty())
 	{
+		if(std::any_of(sel_objs.begin(), sel_objs.end(), [](BaseObject *selected) {
+			auto *part = dynamic_cast<TableObject *>(selected);
+			return part && Mdm::isExternal(part->getParentTable());
+		}))
+		{
+			Messagebox::alert(tr("The External form manages this primary key."));
+			return;
+		}
 		Messagebox msg_box;
 
 		//Cancel the cut operation if the user try to delete an object in the middle of the process
@@ -6830,7 +6869,11 @@ void ModelWidget::configureQuickMenu(BaseObject *object)
 		}
 
 		//Display the quick rename action is a single object is selected
-		if((object && obj_type != ObjectType::Cast) || (sel_objs.size() > 1))
+		const bool has_external = std::any_of(sel_objs.begin(), sel_objs.end(), [](BaseObject *selected) {
+			auto *part = dynamic_cast<TableObject *>(selected);
+			return Mdm::isExternal(part ? part->getParentTable() : selected);
+		});
+		if(!has_external && ((object && obj_type != ObjectType::Cast) || sel_objs.size() > 1))
 		{
 			quick_actions_menu.addAction(action_rename);			
 			action_rename->setData(QVariant::fromValue<void *>(object));
@@ -6839,7 +6882,7 @@ void ModelWidget::configureQuickMenu(BaseObject *object)
 		if(is_graph_obj)
 			quick_actions_menu.addAction(action_set_layer);
 
-		if(accepts_schema)
+		if(accepts_schema && !has_external)
 			quick_actions_menu.addAction(action_moveto_schema);
 
 		if(movable_to_scene)
@@ -6860,13 +6903,13 @@ void ModelWidget::configureQuickMenu(BaseObject *object)
 		if(object && PhysicalTable::isPhysicalTable(obj_type))
 			quick_actions_menu.addAction(action_edit_data);
 
-		if(object && BaseObject::acceptsCustomSQL(obj_type))
+		if(object && !has_external && BaseObject::acceptsCustomSQL(obj_type))
 		{
 			action_append_sql->setData(QVariant::fromValue<void *>(object));
 			quick_actions_menu.addAction(action_append_sql);
 		}
 
-		if(object &&
+		if(object && !has_external &&
 				((!TableObject::isTableObject(obj_type) && obj_type!=ObjectType::Textbox && obj_type!=ObjectType::BaseRelationship) ||
 				 (TableObject::isTableObject(obj_type) && !dynamic_cast<TableObject*>(object)->isAddedByRelationship())))
 		{
@@ -7408,6 +7451,9 @@ void ModelWidget::configureBasicActions(BaseObject *obj)
 
 	configureQuickMenu(obj);
 	popup_menu.addAction(action_edit);
+	const bool external = Mdm::isExternal(obj);
+	if(external && !static_cast<Table *>(obj)->getDiagramLayout().external_table->source_file.isEmpty())
+		popup_menu.addAction(action_open_external_source);
 
 	if((obj_type==ObjectType::Schema && obj->isSystemObject()) ||
 			(!obj->isProtected() && (BaseTable::isBaseTable(obj_type) || obj_type==ObjectType::BaseRelationship ||
@@ -7416,17 +7462,19 @@ void ModelWidget::configureBasicActions(BaseObject *obj)
 	{
 		if(BaseTable::isBaseTable(obj_type))
 		{
-			for(auto type : BaseObject::getChildObjectTypes(obj_type))
-				new_object_menu.addAction(actions_new_objects[type]);
+			if(!external)
+				for(auto type : BaseObject::getChildObjectTypes(obj_type))
+					new_object_menu.addAction(actions_new_objects[type]);
 
-			if(obj_type==ObjectType::Table)
+			if(obj_type==ObjectType::Table && !external)
 			{
 				new_object_menu.addAction(actions_new_objects[ObjectType::Relationship]);
 				if(Mdm::canTranslate(static_cast<Table *>(obj)))
 					new_object_menu.addAction(action_language_extension);
 			}
 
-			popup_menu.insertAction(action_quick_actions, action_new_object);
+			if(!external)
+				popup_menu.insertAction(action_quick_actions, action_new_object);
 
 			/* Only drawn relationships can be selected: those hidden or whose partner is in another
 			 * scene are represented by the relationship marker, which has its own dialog */
@@ -7560,6 +7608,7 @@ void ModelWidget::configureDatabaseActions()
 {
 	new_object_menu.addAction(action_database_category);
 	new_object_menu.addAction(action_schema_category);
+	new_object_menu.addAction(action_new_external);
 	new_object_menu.addAction(actions_new_objects[ObjectType::Relationship]);
 	new_object_menu.addAction(actions_new_objects[ObjectType::GenericSql]);
 	new_object_menu.addAction(actions_new_objects[ObjectType::Tag]);
@@ -7594,6 +7643,7 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 	popup_menu.clear();
 	const bool can_create = viewport->isInteractive() && !db_model->isProtected();
 	action_new_module->setEnabled(can_create);
+	action_new_external->setEnabled(can_create);
 	for(auto *action : mdm_relationship_actions)
 		action->setEnabled(can_create);
 
@@ -7733,8 +7783,12 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 		configureFadeMenu();
 	}
 
+	const bool has_external = std::any_of(objects.begin(), objects.end(), [](BaseObject *object) {
+		auto *part = dynamic_cast<TableObject *>(object);
+		return Mdm::isExternal(part ? part->getParentTable() : object);
+	});
 	//Adding the copy and paste if there is selected objects
-	if(!model_protected &&
+	if(!model_protected && !has_external &&
 			!(objects.size()==1 && (objects[0]==db_model || objects[0]->getObjectType()==ObjectType::BaseRelationship)) &&
 			!objects.empty())
 	{
@@ -7752,7 +7806,7 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 	}
 
 	//If there is copied object adds the paste action
-	if(!model_protected && !copied_objects.empty())
+	if(!model_protected && !has_external && !copied_objects.empty())
 		popup_menu.addAction(action_paste);
 
 	/* Adding the delete object action. This action will be unavailable on following conditions:

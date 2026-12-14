@@ -44,6 +44,7 @@ class __libgui ModelNavigationWidget: public QWidget, public Ui::ModelNavigation
 
 		//! \brief Returns the combo's current index
 		int getCurrentIndex();
+		void setCurrentIndex(int index) { models_cmb->setCurrentIndex(index); }
 
 		//! \brief Returns the text of the combo's current index
 		QString getText(int idx);

@@ -23,6 +23,7 @@
 #include "guiutilsns.h"
 #include "customuistyle.h"
 #include "mdmconstraints.h"
+#include "mdm.h"
 
 ConstraintWidget::ConstraintWidget(QWidget *parent): BaseObjectWidget(parent, ObjectType::Constraint)
 {
@@ -244,6 +245,11 @@ void ConstraintWidget::applyConfiguration()
 		Constraint *constr = nullptr;
 		std::vector<ExcludeElement> excl_elems;
 
+		auto *current = dynamic_cast<Constraint *>(object);
+		if(Mdm::isExternal(ref_table_sel->getSelectedObject()) ||
+				(current && Mdm::isExternal(current->getReferencedTable())))
+			throw Exception(tr("Edit this foreign key through its MDM relationship."),
+							ErrorCode::OprObjectInvalidType, PGM_FUNC, PGM_FILE, PGM_LINE);
 		startConfiguration<Constraint>();
 
 		constr=dynamic_cast<Constraint *>(this->object);

@@ -188,13 +188,13 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 
 bool Mdm::canAddColumn(Table *table)
 {
-	return describe(table).has_value() && !isNamespace(table) && !table->isProtected();
+	return describe(table).has_value() && !isNamespace(table) && !isExternal(table) && !table->isProtected();
 }
 
 bool Mdm::canEditColumn(Column *column)
 {
 	auto *table = column ? dynamic_cast<Table *>(column->getParentTable()) : nullptr;
-	if(!table || table->isProtected() || column->isProtected() || column->isAddedByRelationship())
+	if(!table || Mdm::isExternal(table) || table->isProtected() || column->isProtected() || column->isAddedByRelationship())
 		return false;
 	auto *source = mainColumn(column);
 	auto *owner = static_cast<Table *>(source->getParentTable());

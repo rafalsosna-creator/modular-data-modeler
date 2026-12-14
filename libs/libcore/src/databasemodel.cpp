@@ -27,6 +27,8 @@
 #include "mdm.h"
 #include "mdmsystemoperators.h"
 #include <QtDebug>
+#include <QDir>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -41,6 +43,15 @@ namespace
 
 const QString diagram_layout_prefix = QStringLiteral("\n<!-- pgmodeler-mdm-layout: ");
 const auto diagram_layout_types = {ObjectType::Table, ObjectType::ForeignTable, ObjectType::BaseRelationship, ObjectType::Relationship};
+
+bool isExternalDefinition(BaseObject *object)
+{
+	if(auto *part = dynamic_cast<TableObject *>(object))
+		return Mdm::isExternal(part->getParentTable());
+	if(auto *permission = dynamic_cast<Permission *>(object))
+		return Mdm::isExternal(permission->getObject());
+	return Mdm::isExternal(object);
+}
 
 bool isMdmTable(Table *table)
 {
@@ -60,7 +71,7 @@ QJsonArray diagramRouteToJson(const std::vector<QPointF> &points)
 	return route;
 }
 
-QByteArray saveDiagramLayout(DatabaseModel *model, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
 {
 	QJsonArray entries;
 	if(const auto root = Mdm::lastRootMnemonic(model); !root.isNull())
@@ -92,6 +103,17 @@ QByteArray saveDiagramLayout(DatabaseModel *model, const QHash<const BaseGraphic
 				entry.insert("size", QJsonArray{layout.table_size.width(), layout.table_size.height()});
 			if(type == ObjectType::Table && layout.catalog_folded)
 				entry.insert("catalog-folded", true);
+			if(layout.external_table)
+			{
+				QJsonObject external;
+				const auto &source = *layout.external_table;
+				if(!source.source_file.isEmpty() && !source.source_table.isEmpty())
+				{
+					external.insert("source-file", QFileInfo(filename).absoluteDir().relativeFilePath(source.source_file));
+					external.insert("source-table", source.source_table);
+				}
+				entry.insert("external", external);
+			}
 			if(!object->getDiagramDescription().isEmpty())
 				entry.insert("description", object->getDiagramDescription());
 			if(!columns.isEmpty())
@@ -147,7 +169,7 @@ std::vector<QPointF> readDiagramRoute(const QJsonArray &points)
 	return route.size() >= 2 ? std::move(route) : std::vector<QPointF>{};
 }
 
-void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
+void applyDiagramLayout(DatabaseModel *model, const QString &filename, const QJsonArray &entries)
 {
 	Mdm::setLastRootMnemonic(model, {});
 	QHash<const Constraint *, BaseRelationship *> foreign_key_links;
@@ -188,6 +210,16 @@ void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
 		if(!object)
 			continue;
 		DiagramLayout layout;
+		if(type == ObjectType::Table && entry.value("external").isObject())
+		{
+			const auto external = entry.value("external").toObject();
+			const auto file = external.value("source-file").toString();
+			const auto table = external.value("source-table").toString();
+			layout.external_table.emplace();
+			if(!file.isEmpty() && !table.isEmpty())
+				layout.external_table = ExternalTable{QDir::cleanPath(QFileInfo(filename).absoluteDir().absoluteFilePath(file)), table};
+			object->setSQLDisabled(true);
+		}
 		layout.catalog_folded = type == ObjectType::Table && entry.value("catalog-folded").toBool();
 		const auto size = entry.value("size").toArray();
 		const double width = size.at(0).toDouble(-1), height = size.at(1).toDouble(-1);
@@ -2873,6 +2905,9 @@ void DatabaseModel::addRelationship(BaseRelationship *rel, int obj_idx)
 		{
 			tab1=rel->getTable(BaseRelationship::SrcTable);
 			tab2=rel->getTable(BaseRelationship::DstTable);
+			if(rel->getObjectType() == ObjectType::Relationship && (Mdm::isExternal(tab1) || Mdm::isExternal(tab2)))
+				throw Exception(tr("Use an MDM Reference or Ownership outside path for an External table."),
+								ErrorCode::OprObjectInvalidType, PGM_FUNC, PGM_FILE, PGM_LINE);
 
 			//Raises an error if already exists an relationship between the tables
 			if(rel->getRelationshipType() != Relationship::Relationship1n &&
@@ -4202,7 +4237,7 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 
 		updateTablesFKRelationships();
 		restoreFKRelationshipsCustomization();
-		applyDiagramLayout(this, diagram_layout);
+		applyDiagramLayout(this, filename, diagram_layout);
 		// Older layout comments can still identify a line by its saved relationship name.
 		defer_mdm_fk_names = false;
 		synchronizeMdmFkNames();
@@ -8331,7 +8366,7 @@ QString DatabaseModel::getSQLDefinition(const std::vector<BaseObject *> objects,
 			 * when the current call to this method is not for previewing
 			 * code (is_preview). Objects that don't produce any SQL code
 			 * are also ignored */
-			if((obj->isSQLDisabled() && !gen_dis_objs_code && !is_preview) ||
+			if((!is_preview && isExternalDefinition(obj)) || (obj->isSQLDisabled() && !gen_dis_objs_code && !is_preview) ||
 				 obj_type == ObjectType::Textbox || obj_type == ObjectType::Tag ||
 				 (obj_type == ObjectType::BaseRelationship &&
 					dynamic_cast<BaseRelationship *>(obj)->getRelationshipType() !=
@@ -8848,6 +8883,16 @@ std::map<unsigned, BaseObject *> DatabaseModel::getCreationOrder(SchemaParser::C
 			objects_map[obj->getObjectId()] = obj;
 	}
 
+	if(def_type == SchemaParser::SqlCode)
+	{
+		for(auto it = objects_map.begin(); it != objects_map.end();)
+		{
+			if(isExternalDefinition(it->second))
+				it = objects_map.erase(it);
+			else
+				++it;
+		}
+	}
 	return objects_map;
 }
 
@@ -9000,7 +9045,7 @@ void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType de
 				// Older pgModeler releases assume the model root is the document's last node.
 				const auto root = contents.indexOf("<dbmodel");
 				if(root >= 0)
-					contents.insert(root, saveDiagramLayout(this, rendered_routes));
+					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes));
 			}
 			UtilsNs::saveFile(filename, contents);
 

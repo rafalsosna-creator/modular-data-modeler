@@ -22,6 +22,9 @@
 #include <QtTest/QtTest>
 #include <QTableWidget>
 #include <QPlainTextEdit>
+#include <QPushButton>
+#include <QSettings>
+#include <QTreeWidget>
 #include <QToolTip>
 #include "mdmconstraints.h"
 #include "mdmsystemoperators.h"
@@ -46,6 +49,8 @@
 #include <QToolButton>
 #include "mainwindow.h"
 #include "mdmstandardcolumns.h"
+#include "mdmexternalform.h"
+#include "mdmrelationshipform.h"
 #include "modelwidget.h"
 #include "modeloverviewwidget.h"
 #include "generalconfigwidget.h"
@@ -92,6 +97,8 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 
 	private slots:
 		void schemaAndItsTablesShareTheSameScene();
+		void importsAndEditsExternalWithDependentKeys();
+		void createsManualExternalAndPreservesItsPath();
 		void differentSchemasGetDifferentScenes();
 		void discardingAndRecreatingRelationshipViewSurvivesModelClose();
 		void relocatingTablesTogetherPreservesTheirRelationship();
@@ -8934,6 +8941,300 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 		QVERIFY(loaded.getSourceCode(SchemaParser::SqlCode).contains("FOREIGN KEY"));
 	}
 	verifyUpstreamMdmExport(file, !membership);
+}
+
+namespace
+{
+Table *addExternalTestModule(DatabaseModel *model, const QString &name, const QString &key_name,
+							 const QString &type = QStringLiteral("bigint"), const QPointF &position = {})
+{
+	auto *table = new Table;
+	table->setName(name);
+	table->setSchema(model->getSchema("public"));
+	table->setPosition(position);
+	auto *key = new Column;
+	key->setName(key_name);
+	key->setType(PgSqlType(type));
+	table->addColumn(key);
+	auto *primary = new Constraint;
+	primary->setName(key_name);
+	primary->setConstraintType(ConstraintType::PrimaryKey);
+	primary->addColumn(key, Constraint::SourceCols);
+	table->addConstraint(primary);
+	model->addTable(table);
+	return table;
+}
+}
+
+void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
+{
+	QTemporaryDir temporary;
+	QVERIFY(temporary.isValid());
+	const auto source_file = temporary.filePath("owner.dbm");
+	{
+		DatabaseModel source;
+		source.createSystemObjects(true);
+		addExternalTestModule(&source, "standard_m", "std_", "integer");
+		auto *user = addExternalTestModule(&source, "std_user", "stdusr_");
+		auto *key = user->getColumn(0);
+		key->setIdentityType(IdentityType::ByDefault);
+		user->setDiagramDescription("Owner diagram\\nAccount");
+		key->setDiagramDescription("Owner key");
+		auto *extra = new Column;
+		extra->setName("displayName");
+		extra->setType(PgSqlType("text"));
+		user->addColumn(extra);
+		addExternalTestModule(&source, "device", "dev_");
+		addExternalTestModule(&source, "std_account", "stdacc_");
+		addExternalTestModule(&source, "user_l", "lan_");
+		addExternalTestModule(&source, "broken", "brk_", "integer");
+		source.saveModel(source_file, SchemaParser::XmlCode);
+	}
+	const auto source_contents = UtilsNs::loadFile(source_file);
+
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	auto *operations = widget.getOperationList();
+	model->createSystemObjects(true);
+	auto *local = addExternalTestModule(model, "device", "dev_");
+	auto *dependent = addExternalTestModule(model, "ticket", "tic_");
+	auto *external_action = widget.findChild<QAction *>("mdm_new_external");
+	QVERIFY(external_action);
+
+	const auto import = [&](bool choose_user) {
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			const auto close = qScopeGuard([&]() { if(form->isVisible()) form->reject(); });
+			QCOMPARE(form->objectName(), QStringLiteral("mdm_external_form"));
+			form->findChild<QTabWidget *>()->setCurrentIndex(1);
+			auto *history = form->findChild<QComboBox *>("mdm_external_source_file");
+			auto *tree = form->findChild<QTreeWidget *>("mdm_external_sources");
+			if(!choose_user)
+				QVERIFY(history->findText(QFileInfo(source_file).canonicalFilePath()) >= 0);
+			history->setEditText(source_file);
+			form->findChild<QPushButton *>("mdm_external_read_source")->click();
+			QCOMPARE(tree->topLevelItemCount(), 3);
+			QCOMPARE(tree->topLevelItem(0)->text(0), QStringLiteral("broken [brk]"));
+			QVERIFY(tree->topLevelItem(0)->text(2).contains("bigint"));
+			QCOMPARE(tree->topLevelItem(1)->text(0), QStringLiteral("device [dev]"));
+			QVERIFY(tree->topLevelItem(1)->text(2).startsWith("Conflict"));
+			auto *root = tree->topLevelItem(2);
+			QCOMPARE(root->text(0), QStringLiteral("standard_m [std]"));
+			QVERIFY(!(root->flags() & Qt::ItemIsSelectable));
+			QCOMPARE(root->childCount(), 2);
+			QCOMPARE(root->child(0)->text(0), QStringLiteral("std_account [acc]"));
+			auto *user = root->child(1);
+			QCOMPARE(user->text(0), QStringLiteral("std_user [usr]"));
+			if(choose_user)
+			{
+				QVERIFY(user->flags() & Qt::ItemIsSelectable);
+				tree->setCurrentItem(user);
+				form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			}
+			else
+			{
+				QCOMPARE(user->text(2), QStringLiteral("Imported"));
+				QVERIFY(!(user->flags() & Qt::ItemIsSelectable));
+			}
+		});
+		external_action->trigger();
+	};
+
+	// Reading and cancelling records the source before any table is imported.
+	QTimer::singleShot(0, &widget, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		const auto close = qScopeGuard([&]() { if(form) form->reject(); });
+		QVERIFY(form);
+		form->findChild<QTabWidget *>()->setCurrentIndex(1);
+		form->findChild<QComboBox *>("mdm_external_source_file")->setEditText(source_file);
+		form->findChild<QPushButton *>("mdm_external_read_source")->click();
+		QVERIFY(form->findChild<QTreeWidget *>()->topLevelItemCount() > 0);
+	});
+	external_action->trigger();
+	QVERIFY(!model->getTable("public.std_user"));
+	{
+		QSettings settings(GlobalAttributes::getPath(GlobalAttributes::getConfigurationsPath(), "mdm-external.ini"), QSettings::IniFormat);
+		QVERIFY(settings.value("mdm/external-source-history").toStringList().contains(QFileInfo(source_file).canonicalFilePath()));
+	}
+	import(true);
+	auto *external = model->getTable("public.std_user");
+	QVERIFY(Mdm::isExternal(external));
+	QCOMPARE(model->getObjectCount(ObjectType::Table), 3u);
+	QCOMPARE(model->getObjectCount(ObjectType::BaseRelationship), 0u);
+	QCOMPARE(external->getColumnCount(), 1u);
+	QVERIFY(external->getColumn(0)->isIdentity());
+	QCOMPARE(external->getDiagramDescription(), QStringLiteral("Owner diagram\\nAccount"));
+	QCOMPARE(external->getColumn(0)->getDiagramDescription(), QStringLiteral("Owner key"));
+	QCOMPARE(UtilsNs::loadFile(source_file), source_contents);
+	import(false);
+
+	const auto connect = [&](Mdm::Kind kind, Table *start, Table *end, const QString &role, bool outside) {
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			const auto close = qScopeGuard([&]() { if(form && form->isVisible()) form->reject(); });
+			QVERIFY(form && form->objectName() == "mdm_relationship_form");
+			form->findChild<QLineEdit *>("mdm_relationship_role")->setText(role);
+			form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+		});
+		return Mdm::connectModules(&widget, model, operations, kind, start, end, nullptr, {}, outside);
+	};
+	QVERIFY(connect(Mdm::Kind::Reference, local, external, "reporter", false));
+	QVERIFY(connect(Mdm::Kind::Ownership, external, dependent, "owner", true));
+	QVERIFY(!connect(Mdm::Kind::Reference, external, local, {}, false));
+	QCOMPARE(external->getColumnCount(), 1u);
+	auto *reference = local->getConstraint("dev_stdusr_reporter");
+	auto *ownership = dependent->getConstraint("tic_stdusr__owner");
+	QVERIFY(reference && ownership && local->getIndex(reference->getName()) && dependent->getIndex(ownership->getName()));
+	QCOMPARE(ownership->getActionType(Constraint::DeleteAction).getTypeId(), ActionType::Cascade);
+
+	const auto sql = model->getSourceCode(SchemaParser::SqlCode);
+	QVERIFY(sql.contains("FOREIGN KEY") && sql.contains("dev_stdusr_reporter") && sql.contains("tic_stdusr__owner"));
+	QVERIFY(sql.contains("CREATE INDEX dev_stdusr_reporter") && sql.contains("CREATE INDEX tic_stdusr__owner"));
+	QVERIFY(!sql.contains("CREATE TABLE public.std_user") && !sql.contains("Owner diagram") && !sql.contains("COMMENT ON COLUMN"));
+	model->setGenDisabledObjsCode(true);
+	QVERIFY(!model->getSourceCode(SchemaParser::SqlCode).contains("CREATE TABLE public.std_user"));
+	model->setGenDisabledObjsCode(false);
+
+	QVERIFY(Mdm::applyExternalEdit(model, operations, external, {"std", "user", "usr"}, "New diagram", "New key").isEmpty());
+	QCOMPARE(external->getDiagramLayout().external_table->source_file, QFileInfo(source_file).canonicalFilePath());
+	QCOMPARE(model->getSourceCode(SchemaParser::SqlCode), sql);
+
+	const auto local_file = temporary.filePath("local.dbm");
+	widget.saveModel(local_file);
+	QVERIFY(UtilsNs::loadFile(local_file).contains("pgmodeler-mdm-layout"));
+	verifyUpstreamMdmExport(local_file, true);
+	{
+		MainWindow window;
+		window.initMainWindow();
+		window.loadModel(local_file);
+		auto *local_model = window.getCurrentModel();
+		QVERIFY(local_model);
+		auto *local_external = local_model->getDatabaseModel()->getTable("public.std_user");
+		QVERIFY(local_external);
+		QVERIFY(QMetaObject::invokeMethod(local_model, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, local_external)));
+		auto *open = local_model->findChild<QAction *>("mdm_open_external_source");
+		QVERIFY(open);
+		open->trigger();
+		QCOMPARE(window.getModelCount(), 2);
+		auto *source = window.getCurrentModel();
+		QVERIFY(source != local_model);
+		auto *source_table = source->getDatabaseModel()->getTable("public.std_user");
+		QVERIFY(source_table);
+		QTRY_COMPARE(source->getSelectedObjects(), (std::vector<BaseObject *>{source_table}));
+		QCOMPARE(local_external->getDiagramDescription(), QStringLiteral("New diagram"));
+		open->trigger();
+		QCOMPARE(window.getModelCount(), 2);
+	}
+	QVERIFY(QFile::remove(source_file));
+	DatabaseModel loaded;
+	loaded.createSystemObjects(false);
+	loaded.loadModel(local_file);
+	auto *restored = loaded.getTable("public.std_user");
+	QVERIFY(Mdm::isExternal(restored));
+	QCOMPARE(restored->getDiagramLayout().external_table->source_file, QDir::cleanPath(source_file));
+	QCOMPARE(restored->getDiagramLayout().external_table->source_table, QStringLiteral("public.std_user"));
+	QCOMPARE(restored->getDiagramDescription(), QStringLiteral("New diagram"));
+	QCOMPARE(restored->getColumn(0)->getDiagramDescription(), QStringLiteral("New key"));
+	QVERIFY(loaded.getTable("public.device")->getConstraint(reference->getName())->getReferencedTable() == restored);
+
+	auto *collision = new Column;
+	collision->setName("new_reporter");
+	collision->setType(PgSqlType("integer"));
+	local->addColumn(collision);
+	const Mdm::ExternalIdentity replacement {{}, "category", "new", Mdm::TableKind::Dictionary};
+	const int before = operations->getCurrentIndex();
+	const auto error = Mdm::applyExternalEdit(model, operations, external, replacement, "New diagram", "New key");
+	QVERIFY2(error.contains("already in use"), qPrintable(error));
+	QCOMPARE(operations->getCurrentIndex(), before);
+	QCOMPARE(external->getName(), QStringLiteral("std_user"));
+	QVERIFY(!external->getDiagramLayout().external_table->source_file.isEmpty());
+	local->removeObject(collision);
+	delete collision;
+
+	const auto applied = Mdm::applyExternalEdit(model, operations, external, replacement, "New diagram", "New key");
+	QVERIFY2(applied.isEmpty(), qPrintable(applied));
+	const auto verify_edit = [&]() {
+		QCOMPARE(model->getTable("public.category_d"), external);
+		QVERIFY(external->getDiagramLayout().external_table->source_file.isEmpty());
+		QCOMPARE(external->getColumn(0)->getName(), QStringLiteral("new_"));
+		QVERIFY(external->getColumn(0)->getType().isExactTo(PgSqlType("integer")));
+		QCOMPARE(local->getConstraint("dev_new_reporter"), reference);
+		QVERIFY(local->getIndex(reference->getName()));
+		QVERIFY(local->getColumn("new_reporter")->getType().isExactTo(PgSqlType("integer")));
+		QCOMPARE(Mdm::describeForeignKey(reference)->role, QStringLiteral("reporter"));
+		QVERIFY(!Mdm::describeForeignKey(reference)->mandatory);
+		QCOMPARE(dependent->getConstraint("tic_new__owner"), ownership);
+		QVERIFY(dependent->getIndex(ownership->getName()));
+		QVERIFY(dependent->getColumn("new__owner")->getType().isExactTo(PgSqlType("integer")));
+		QCOMPARE(Mdm::describeForeignKey(ownership)->kind, Mdm::Kind::Ownership);
+		QVERIFY(Mdm::describeForeignKey(ownership)->mandatory);
+	};
+	verify_edit();
+	operations->undoOperation();
+	QCOMPARE(model->getTable("public.std_user"), external);
+	QCOMPARE(external->getColumn(0)->getName(), QStringLiteral("stdusr_"));
+	QVERIFY(!external->getDiagramLayout().external_table->source_file.isEmpty());
+	QCOMPARE(local->getConstraint("dev_stdusr_reporter"), reference);
+	QVERIFY(local->getColumn("stdusr_reporter")->getType().isExactTo(PgSqlType("bigint")));
+	QCOMPARE(dependent->getConstraint("tic_stdusr__owner"), ownership);
+	operations->redoOperation();
+	verify_edit();
+}
+catch(Exception &failure)
+{
+	QFAIL(qPrintable(failure.getExceptionsText()));
+}
+
+void ModelWidgetTest::createsManualExternalAndPreservesItsPath() try
+{
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	auto *action = widget.findChild<QAction *>("mdm_new_external");
+	QVERIFY(action);
+	const QStringList types {"bigint", "integer", "smallint", "bigint"};
+	const QStringList suffixes {"", "_d", "_e", "_r"};
+	const QStringList mnemonics {"bus", "dic", "enu", "reg"};
+	for(int idx = 0; idx < types.size(); ++idx)
+	{
+		const auto name = QStringLiteral("externalItem%1").arg(idx);
+		const auto path = idx ? QStringLiteral("cusatr") : QString();
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			const auto close = qScopeGuard([&]() { if(form && form->isVisible()) form->reject(); });
+			QVERIFY(form);
+			auto *ok = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+			form->findChild<QLineEdit *>("mdm_external_name")->setText(name);
+			form->findChild<QLineEdit *>("mdm_external_mnemonic")->setText("A1b");
+			form->findChild<QLineEdit *>("mdm_external_path")->setText("cu");
+			ok->click();
+			QVERIFY(form->isVisible());
+			form->findChild<QLineEdit *>("mdm_external_mnemonic")->setText(mnemonics[idx]);
+			ok->click();
+			QVERIFY(form->isVisible());
+			form->findChild<QLineEdit *>("mdm_external_path")->setText(path);
+			form->findChild<QComboBox *>("mdm_external_type")->setCurrentIndex(idx);
+			ok->click();
+		});
+		action->trigger();
+		const auto qualified = QStringLiteral("public.") + (path.isEmpty() ? QString() : path + '_') + name + suffixes[idx];
+		auto *external = model->getTable(qualified);
+		QVERIFY(Mdm::isExternal(external));
+		QCOMPARE(external->getColumnCount(), 1u);
+		QCOMPARE(external->getColumn(0)->getName(), path + mnemonics[idx] + '_');
+		QVERIFY(external->getColumn(0)->getType().isExactTo(PgSqlType(types[idx])));
+	}
+	const auto root_error = Mdm::configureDefaultRoots(model, widget.getOperationList(), model->getSchema("public"), {{{}, "standard", "std"}});
+	QVERIFY2(root_error.isEmpty(), qPrintable(root_error));
+	QVERIFY(model->getTable("public.externalItem0"));
+	QVERIFY(model->getTable("public.cusatr_externalItem1_d"));
+}
+
+catch(Exception &failure)
+{
+	QFAIL(qPrintable(failure.getExceptionsText()));
 }
 
 QTEST_MAIN(ModelWidgetTest)

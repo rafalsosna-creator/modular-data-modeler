@@ -117,6 +117,8 @@ void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_ca
 
 	obj_name->setFont(font);
 	QString label = compact_view && !object->getAlias().isEmpty() ? object->getAlias() : object->getName();
+	if(Mdm::isExternal(object))
+		label += QStringLiteral("  ·  ") + QCoreApplication::translate("TableTitleView", "External");
 	obj_name->setText(label);
 
 	if(!tag)
