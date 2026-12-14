@@ -316,6 +316,15 @@ void BaseObjectWidget::setAttributes(DatabaseModel *model, OperationList *op_lis
 	collation_sel->setModel(model);
 	collation_sel->setSelectedObject(model->getDefaultObject(ObjectType::Collation));
 
+	if(diagram_description_edt)
+	{
+		const bool visible = dynamic_cast<Table *>(object) ||
+				(handled_obj_type == ObjectType::Column && dynamic_cast<Table *>(table));
+		diagram_description_lbl->setVisible(visible);
+		diagram_description_edt->setVisible(visible);
+		diagram_description_edt->setPlainText(object ? object->getDiagramDescription() : QString());
+	}
+
 	if(object)
 	{
 		obj_id_lbl->setVisible(true);
@@ -488,6 +497,15 @@ void BaseObjectWidget::configureBaseLayout()
 
 	baseobject_grid->addLayout(GuiUtilsNs::createBuddyWidgetLayout(comment_lbl, comment_edt),
 															baseobject_grid->count(), 0, 1, 0);
+	if(handled_obj_type == ObjectType::Table || handled_obj_type == ObjectType::Column)
+	{
+		diagram_description_lbl = new QLabel(tr("Description"), this);
+		diagram_description_edt = new QPlainTextEdit(this);
+		diagram_description_edt->setObjectName(QStringLiteral("mdm_diagram_description"));
+		diagram_description_edt->setMaximumHeight(64);
+		baseobject_grid->addLayout(GuiUtilsNs::createBuddyWidgetLayout(diagram_description_lbl, diagram_description_edt),
+								   baseobject_grid->count(), 0, 1, 0);
+	}
 	baseobject_grid->addLayout(extra_wgts_lt, baseobject_grid->count(), 0, 1, 0);
 
 	misc_btns_lt->addWidget(append_sql_tb);
@@ -904,6 +922,9 @@ void BaseObjectWidget::applyConfiguration()
 			//Sets the object's comment
 			if(object->acceptsComment())
 				object->setComment(comment_edt->toPlainText().toUtf8());
+
+			if(diagram_description_edt && !diagram_description_edt->isHidden())
+				object->setDiagramDescription(diagram_description_edt->toPlainText());
 
 			//Sets the object's tablespace
 			if(object->acceptsTablespace())

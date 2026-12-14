@@ -19,6 +19,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QMessageBox>
 #include <QRegularExpression>
 #include <memory>
@@ -1209,6 +1210,10 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	form.setWindowTitle(tr("Edit module name and mnemonic"));
 	QFormLayout layout(&form);
 	QLineEdit name(original_name), mnemonic(module->mnemonic);
+	QPlainTextEdit description(table->getDiagramDescription());
+	description.setObjectName(QStringLiteral("mdm_table_description"));
+	description.setMaximumHeight(64);
+	layout.addRow(tr("Description"), &description);
 	name.setObjectName(QStringLiteral("mdm_identity_name"));
 	mnemonic.setObjectName(QStringLiteral("mdm_identity_mnemonic"));
 	name.setMaxLength(BaseObject::ObjectNameMaxLength);
@@ -1250,6 +1255,12 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 		{
 			if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path)
 			{
+				if(description.toPlainText() != table->getDiagramDescription())
+				{
+					operations->registerObject(table, Operation::ObjModified);
+					table->setDiagramDescription(description.toPlainText());
+					changed = true;
+				}
 				form.accept();
 				return;
 			}
@@ -1292,6 +1303,11 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 				{
 					model->addTable(new_root.get());
 					operations->registerObject(new_root.release(), Operation::ObjCreated);
+				}
+				if(description.toPlainText() != table->getDiagramDescription())
+				{
+					operations->registerObject(table, Operation::ObjModified);
+					table->setDiagramDescription(description.toPlainText());
 				}
 				applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
 				operations->finishOperationChain();

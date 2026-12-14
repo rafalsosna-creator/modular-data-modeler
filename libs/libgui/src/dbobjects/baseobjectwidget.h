@@ -107,6 +107,8 @@ class __libgui BaseObjectWidget: public QWidget, public Ui::BaseObjectWidget {
 		
 		//! \brief Grid layout used to organize the widgets over the form
 		QGridLayout *baseobject_grid;
+		QLabel *diagram_description_lbl = nullptr;
+		QPlainTextEdit *diagram_description_edt = nullptr;
 		
 		//! \brief Indicates if the object is a new one or is being edited
 		bool new_object;

@@ -15,6 +15,7 @@
 #include <QIntValidator>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
@@ -65,6 +66,7 @@ struct ColumnDefinition
 	QString name;
 	PgSqlType type;
 	bool mandatory;
+	std::optional<QString> description = {};
 };
 
 QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, Column *column, ColumnDefinition definition)
@@ -135,6 +137,8 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 		{
 			auto *owner = static_cast<Table *>(field->getParentTable());
 			operations->registerObject(field, Operation::ObjModified, -1, owner);
+			if(field == column && definition.description)
+				field->setDiagramDescription(*definition.description);
 			if(rename)
 				field->setName(definition.name);
 			if(change_type)
@@ -205,6 +209,10 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	form.setWindowTitle(tr("New column"));
 	QFormLayout layout(&form);
 	QLineEdit name;
+	QPlainTextEdit description;
+	description.setObjectName(QStringLiteral("mdm_column_description"));
+	description.setMaximumHeight(64);
+	layout.addRow(tr("Description"), &description);
 	name.setObjectName(QStringLiteral("mdm_column_name"));
 	name.setMaxLength(BaseObject::ObjectNameMaxLength);
 	QCheckBox optional(tr("Optional"));
@@ -345,12 +353,14 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 					error.setText(failure);
 					return;
 				}
+				table->getColumn(column_name)->setDiagramDescription(description.toPlainText());
 				table->setModified(true);
 				result = ColumnDialogResult::Created;
 				form.accept();
 				return;
 			}
 			column->setName(column_name);
+			column->setDiagramDescription(description.toPlainText());
 			auto column_type = PgSqlType::parseString(type_name);
 			if(type_name == "varchar")
 				column_type.setLength(length.validator()->locale().toInt(length.text()));
@@ -394,6 +404,10 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 	form.setObjectName(QStringLiteral("mdm_edit_column_form"));
 	form.setWindowTitle(tr("Edit column"));
 	QLineEdit name(source->getName());
+	QPlainTextEdit description(source->getDiagramDescription());
+	description.setObjectName(QStringLiteral("mdm_column_description"));
+	description.setMaximumHeight(64);
+	layout.addRow(tr("Description"), &description);
 	name.setMaxLength(BaseObject::ObjectNameMaxLength);
 	name.setObjectName(QStringLiteral("mdm_edit_column_name"));
 	PgSQLTypeWidget type;
@@ -465,10 +479,16 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 		const bool mandatory = !optional.isChecked();
 		if(new_name == source->getName() && new_type.isExactTo(source->getType()) && mandatory == source->isNotNull())
 		{
+			if(description.toPlainText() != source->getDiagramDescription())
+			{
+				operations->registerObject(source, Operation::ObjModified, -1, source->getParentTable());
+				source->setDiagramDescription(description.toPlainText());
+				changed = true;
+			}
 			form.accept();
 			return;
 		}
-		const auto message = applyColumnDefinition(model, operations, source, {new_name, new_type, mandatory});
+		const auto message = applyColumnDefinition(model, operations, source, {new_name, new_type, mandatory, description.toPlainText()});
 		if(!message.isEmpty())
 		{
 			error.setText(message);

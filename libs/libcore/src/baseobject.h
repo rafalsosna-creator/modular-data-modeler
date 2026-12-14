@@ -240,6 +240,8 @@ class __libcore BaseObject {
 		BaseObject *collation;
 
 		//! \brief Comments related to object
+		QString diagram_description;
+
 		QString comment,
 
 		//! \brief Object's name (in PostgreSQL accepted format)
@@ -484,6 +486,8 @@ class __libcore BaseObject {
 
 		//! \brief Returns the object's comment (in raw form)
 		QString getComment();
+		const QString &getDiagramDescription() const { return diagram_description; }
+		void setDiagramDescription(const QString &description) { diagram_description = description; }
 
 		/*! \brief Returns the object's comment in such way that the quotes are escaped as well,
 		 * if escape_special_chars is true, any line break and tabulation is returned in form \n and \t */

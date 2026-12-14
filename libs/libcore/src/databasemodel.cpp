@@ -74,7 +74,12 @@ QByteArray saveDiagramLayout(DatabaseModel *model, const QHash<const BaseGraphic
 			const auto rendered = rendered_routes.constFind(graphic);
 			const auto *snapshot = rendered != rendered_routes.cend() ? &rendered.value() :
 				(layout.route_snapshot ? &*layout.route_snapshot : nullptr);
-			if(layout.isEmpty() && !snapshot)
+			QJsonObject columns;
+			if(auto *table = dynamic_cast<Table *>(object))
+				for(auto *column : *table->getObjectList(ObjectType::Column))
+					if(!column->getDiagramDescription().isEmpty())
+						columns.insert(column->getName(), column->getDiagramDescription());
+			if(layout.isEmpty() && !snapshot && object->getDiagramDescription().isEmpty() && columns.isEmpty())
 				continue;
 			QJsonObject entry {{"object", object->getSignature()}, {"type", static_cast<int>(type)}};
 			if(auto *link = dynamic_cast<BaseRelationship *>(graphic); link && link->getReferenceForeignKey())
@@ -87,6 +92,10 @@ QByteArray saveDiagramLayout(DatabaseModel *model, const QHash<const BaseGraphic
 				entry.insert("size", QJsonArray{layout.table_size.width(), layout.table_size.height()});
 			if(type == ObjectType::Table && layout.catalog_folded)
 				entry.insert("catalog-folded", true);
+			if(!object->getDiagramDescription().isEmpty())
+				entry.insert("description", object->getDiagramDescription());
+			if(!columns.isEmpty())
+				entry.insert("column-descriptions", columns);
 			QJsonArray anchors;
 			for(const auto &anchor : layout.anchors)
 				anchors.append(QJsonArray{static_cast<int>(anchor.side), anchor.offset});
@@ -211,6 +220,14 @@ void applyDiagramLayout(DatabaseModel *model, const QJsonArray &entries)
 				layout.route_snapshot = std::move(snapshot);
 		}
 		object->setDiagramLayout(layout);
+		object->setDiagramDescription(entry.value("description").toString());
+		if(auto *table = dynamic_cast<Table *>(object))
+		{
+			const auto columns = entry.value("column-descriptions").toObject();
+			for(auto it = columns.constBegin(); it != columns.constEnd(); ++it)
+				if(auto *column = table->getColumn(it.key()))
+					column->setDiagramDescription(it.value().toString());
+		}
 		if(auto *table = dynamic_cast<BaseTable *>(object))
 			table->resetHashCode();
 	}

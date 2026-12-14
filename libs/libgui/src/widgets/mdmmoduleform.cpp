@@ -17,6 +17,7 @@
 #include <QGridLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QListWidget>
 #include <QPointer>
 #include <QPushButton>
@@ -146,6 +147,9 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		form.setWindowTitle(kind ? tr("New module through %1").arg(kinds.at(static_cast<int>(*kind))) : tr("New module"));
 	QFormLayout layout(&form);
 	QLineEdit name, mnemonic, role;
+	QPlainTextEdit diagram_description;
+	diagram_description.setObjectName(QStringLiteral("mdm_table_description"));
+	diagram_description.setMaximumHeight(64);
 	name.setObjectName(QStringLiteral("mdm_module_name"));
 	mnemonic.setObjectName(QStringLiteral("mdm_module_mnemonic"));
 	mnemonic.setMaxLength(3);
@@ -388,6 +392,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	else if(!translation_target)
 		layout.addRow(tr("Starting module"), &source_label);
 	layout.addRow(tr("Module name"), &name);
+	layout.addRow(tr("Description"), &diagram_description);
 	layout.addRow(tr("Local mnemonic"), &mnemonic);
 	layout.addRow(tr("Table type"), &purpose_buttons);
 	layout.setRowVisible(&purpose_buttons, !translation_target);
@@ -593,6 +598,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 
 			auto table = std::make_unique<Table>();
 			table->setName(physical_name);
+			table->setDiagramDescription(diagram_description.toPlainText());
 			table->setSchema(schema);
 			table->setPosition(ObjectsScene::isAlignObjectsToGrid() ? ObjectsScene::alignPointToGrid(position) : position);
 			table->setSceneIndex(scene_index);

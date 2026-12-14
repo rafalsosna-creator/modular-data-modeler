@@ -1278,6 +1278,7 @@ void BaseObject::operator = (BaseObject &obj)
 	this->obj_type=obj.obj_type;
 	this->is_protected=obj.is_protected;
 	this->sql_disabled=obj.sql_disabled;
+	this->diagram_description = obj.diagram_description;
 	this->system_obj=obj.system_obj;
 	this->setCodeInvalidated(true);
 	//updateDependencies();
