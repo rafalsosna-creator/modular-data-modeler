@@ -67,7 +67,7 @@ Business and dictionary modules can use `effectiveDate` and `expiryDate` or `eff
 
 For **Translation**, select the main table and choose its text fields. The list starts clear. The editor uses `varchar(35)` for `languageCode` and copies the selected fields' type, length and collation. Translated text columns are nullable, including when their main fields are required. Applying edits to an existing language extension makes its selected translated columns nullable. These edits can be undone. See the [language extension standard](../../../standard-app/platform/docs/data-model/MULTILINGUAL_DATA.md) for the generated structure.
 
-Click the table name to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
+Click the table name in the header or the mnemonic in the footer to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
 
 ### Work with External tables
 
@@ -90,7 +90,7 @@ The list derives the hierarchy from physical table names and declared primary ke
 
 Import copies the qualified table name, the PK column definition and the diagram descriptions of the table and key. Additional source columns, relationships and indexes stay in the source model. If the schema is missing locally, the editor creates an empty schema entry to retain the qualified name. Import leaves the source file untouched.
 
-Double-click a linked External table or choose **Open source diagram** from its context menu to open the source in the same window. If the file is already open, the editor activates its tab. It selects and centers the source table when present. Closing the source tab or losing access to the file leaves the local snapshot and its FKs available.
+Click an External table's name or mnemonic to edit its local definition. For linked tables, the editor waits for the system's double-click interval. Double-click a linked External table or choose **Open source diagram** from its context menu to open the source in the same window. If the file is already open, the editor activates its tab. It selects and centers the source table when present. Closing the source tab or losing access to the file leaves the local snapshot and its FKs available.
 
 In **Properties**, use **Source DBM** to edit the path, browse for another model or clear the source link. Enter an absolute path or a path relative to the saved local diagram. **Open** follows the saved link. Confirm the form to apply a source change. The change is undoable and preserves the local table and its FK definitions. The `.dbm` metadata stores the qualified source table name and uses a relative path when both files are on the same drive on Windows.
 

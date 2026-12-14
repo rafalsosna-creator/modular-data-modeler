@@ -88,6 +88,14 @@
 
 namespace
 {
+const ExternalTable *linkedExternalSource(const BaseObject *object)
+{
+	if(!Mdm::isExternal(object))
+		return nullptr;
+	const auto &link = *static_cast<const Table *>(object)->getDiagramLayout().external_table;
+	return link.source_file.isEmpty() ? nullptr : &link;
+}
+
 bool isFoldedCatalogLink(BaseRelationship *relationship)
 {
 	const auto link = Mdm::describeLink(relationship);
@@ -625,6 +633,13 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 		if(selected_objects.size() == 1)
 			requestExternalSource(selected_objects.front());
 	});
+	external_identity_click_timer.setSingleShot(true);
+	external_identity_click_timer.setTimerType(Qt::PreciseTimer);
+	connect(&external_identity_click_timer, &QTimer::timeout, this, [this]() {
+		const auto view = std::exchange(pending_external_identity_edit, {});
+		if(isVisible())
+			editDiagramIdentity(view);
+	});
 	action_language_extension = new QAction(tr("Language extension"), this);
 	action_language_extension->setObjectName(QStringLiteral("mdm_language_extension"));
 	connect(action_language_extension, &QAction::triggered, this, [this]() {
@@ -1053,7 +1068,7 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 				return true;
 			if(handleDiagramFieldClick(event->type(), m_event))
 				return true;
-			if(event->type() == QEvent::GraphicsSceneMousePress && diagram_field_press.table_field == DiagramTableField::ModuleName)
+			if(event->type() == QEvent::GraphicsSceneMousePress && diagram_field_press.table_field == DiagramTableField::ModuleIdentity)
 				return false;
 			if(event->type() == QEvent::GraphicsSceneMousePress && m_event->button() == Qt::LeftButton &&
 					m_event->modifiers() == Qt::NoModifier && beginMdmRewire(m_event))
@@ -1267,12 +1282,9 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 			if(relation && !relation->isProtected())
 				return {dynamic_cast<RelationshipView *>(relation->getOverlyingObject()), ColumnField::Optionality};
 			auto *module = dynamic_cast<Table *>(table->getUnderlyingObject());
-			if(table->moduleNameAt(position) && module && !module->isProtected() && Mdm::describe(module))
-			{
-				const auto &external = module->getDiagramLayout().external_table;
-				if(!external || external->source_file.isEmpty())
-					return {table, ColumnField::Name, DiagramTableField::ModuleName};
-			}
+			if((table->moduleNameAt(position) || table->moduleMnemonicAt(position)) && module &&
+					!module->isProtected() && Mdm::describe(module))
+				return {table, ColumnField::Name, DiagramTableField::ModuleIdentity};
 		}
 		if(auto *row = dynamic_cast<TableObjectView *>(item))
 		{
@@ -1546,8 +1558,9 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 	new_obj_overlay_wgt->hide();
 	if(double_click)
 	{
-		if(!scene->mdmConstraintAt(position) && !diagramFieldAt(position).view)
-			handleObjectDoubleClick(static_cast<BaseGraphicObject *>(table->getUnderlyingObject()));
+		auto *object = static_cast<BaseGraphicObject *>(table->getUnderlyingObject());
+		if(linkedExternalSource(object) || (!scene->mdmConstraintAt(position) && !diagramFieldAt(position).view))
+			handleObjectDoubleClick(object);
 	}
 	else
 	{
@@ -1605,7 +1618,7 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 	if(diagram_field_press.view && type == QEvent::GraphicsSceneMouseMove)
 	{
 		diagram_field_dragged |= (event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance();
-		if(diagram_field_press.table_field == DiagramTableField::ModuleName)
+		if(diagram_field_press.table_field == DiagramTableField::ModuleIdentity)
 			return false;
 		if(diagram_field_dragged && diagram_field_press.field == ColumnField::Optionality &&
 				qobject_cast<RelationshipView *>(diagram_field_press.view.data()) &&
@@ -1622,29 +1635,24 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 	{
 		const auto pressed = diagram_field_press;
 		diagram_field_press = {};
-		const bool module_name = pressed.table_field == DiagramTableField::ModuleName;
+		const bool module_identity = pressed.table_field == DiagramTableField::ModuleIdentity;
 		if(diagram_field_dragged || event->modifiers() != Qt::NoModifier ||
 				(event->screenPos() - diagram_field_press_screen).manhattanLength() >= QApplication::startDragDistance())
-			return !module_name;
+			return !module_identity;
 		const auto released = diagramFieldAt(event->scenePos());
 		if(released.view != pressed.view || released.field != pressed.field || released.table_field != pressed.table_field)
-			return !module_name;
-		if(module_name)
+			return !module_identity;
+		if(module_identity)
 		{
-			// Let the scene finish the press/release sequence before opening the dialog.
-			QTimer::singleShot(0, this, [this, view = pressed.view]() {
-				if(!view || view->scene() != scene)
-					return;
-				auto *table = static_cast<Table *>(view->getUnderlyingObject());
-				if(Mdm::isExternal(table))
-					showObjectForm(ObjectType::Table, table);
-				else if(Mdm::editModuleIdentity(this, db_model, op_list, table))
-				{
-					scene->refreshModuleMemberships();
-					setModified(true);
-					emit s_objectModified();
-				}
-			});
+			auto *view = static_cast<TableView *>(pressed.view.data());
+			if(linkedExternalSource(view->getUnderlyingObject()))
+			{
+				// A second click opens the source. Wait for the system's double-click interval.
+				pending_external_identity_edit = view;
+				external_identity_click_timer.start(QApplication::doubleClickInterval());
+			}
+			else
+				QTimer::singleShot(0, this, [this, view = QPointer<TableView>(view)]() { editDiagramIdentity(view); });
 			return false;
 		}
 		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
@@ -1709,7 +1717,7 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 	diagram_field_press_position = event->scenePos();
 	diagram_field_press_screen = event->screenPos();
 	diagram_field_dragged = false;
-	return hit.table_field != DiagramTableField::ModuleName;
+	return hit.table_field != DiagramTableField::ModuleIdentity;
 }
 
 bool ModelWidget::beginDiagramRouteDrag(const QPointF &position, const QPoint &screen_position)
@@ -2769,13 +2777,28 @@ void ModelWidget::handleObjectRemoval(BaseObject *object)
 
 bool ModelWidget::requestExternalSource(const BaseObject *object)
 {
-	if(!Mdm::isExternal(object))
+	const auto *link = linkedExternalSource(object);
+	if(!link)
 		return false;
-	const auto &link = *static_cast<const Table *>(object)->getDiagramLayout().external_table;
-	if(link.source_file.isEmpty())
-		return false;
-	emit s_openExternalSourceRequested(link.source_file, link.source_table);
+	external_identity_click_timer.stop();
+	pending_external_identity_edit.clear();
+	emit s_openExternalSourceRequested(link->source_file, link->source_table);
 	return true;
+}
+
+void ModelWidget::editDiagramIdentity(TableView *view)
+{
+	if(!view || view->scene() != scene)
+		return;
+	auto *table = static_cast<Table *>(view->getUnderlyingObject());
+	if(Mdm::isExternal(table))
+		showObjectForm(ObjectType::Table, table);
+	else if(Mdm::editModuleIdentity(this, db_model, op_list, table))
+	{
+		scene->refreshModuleMemberships();
+		setModified(true);
+		emit s_objectModified();
+	}
 }
 
 void ModelWidget::handleObjectDoubleClick(BaseGraphicObject *object)
@@ -7538,7 +7561,7 @@ void ModelWidget::configureBasicActions(BaseObject *obj)
 	configureQuickMenu(obj);
 	popup_menu.addAction(action_edit);
 	const bool external = Mdm::isExternal(obj);
-	if(external && !static_cast<Table *>(obj)->getDiagramLayout().external_table->source_file.isEmpty())
+	if(linkedExternalSource(obj))
 		popup_menu.addAction(action_open_external_source);
 
 	if((obj_type==ObjectType::Schema && obj->isSystemObject()) ||

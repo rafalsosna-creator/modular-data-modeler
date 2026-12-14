@@ -290,7 +290,7 @@ class __libgui ModelWidget: public QWidget {
 		QPoint mdm_drag_origin;
 		bool mdm_drag_moved = false;
 		QPointer<BaseGraphicObject> diagram_drag_object;
-		enum class DiagramTableField { None, ModuleName, FoldedCatalogName };
+		enum class DiagramTableField { None, ModuleIdentity, FoldedCatalogName };
 		struct DiagramField
 		{
 			QPointer<BaseObjectView> view;
@@ -301,6 +301,8 @@ class __libgui ModelWidget: public QWidget {
 		QPointF diagram_field_press_position;
 		QPoint diagram_field_press_screen;
 		bool diagram_field_dragged = false;
+		QTimer external_identity_click_timer;
+		QPointer<TableView> pending_external_identity_edit;
 		Constraint *diagram_constraint_press = nullptr;
 		QPoint diagram_constraint_press_screen;
 		QPointer<BaseTableView> diagram_drag_table;
@@ -327,6 +329,7 @@ class __libgui ModelWidget: public QWidget {
 		DiagramField diagramFieldAt(const QPointF &position);
 		bool handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);
 		bool requestExternalSource(const BaseObject *object);
+		void editDiagramIdentity(TableView *view);
 		void showMembershipMenu(BaseTableView *parent, BaseTableView *child, const QPoint &screen_position);
 		void removeMembership(BaseTableView *parent, BaseTableView *child);
 		bool handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouseEvent *event);

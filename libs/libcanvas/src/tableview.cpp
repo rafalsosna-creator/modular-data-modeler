@@ -42,6 +42,12 @@ public:
 	bool catalog_is_enum = false;
 	bool translation_present = false;
 
+	QRectF textBounds() const
+	{
+		const double inset = 2 * MdmConstraintMarkers::spacing();
+		return boundingRect().adjusted(inset, 0, -inset, 0);
+	}
+
 	void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
 	{
 		RoundedRectItem::paint(painter, option, widget);
@@ -50,8 +56,7 @@ public:
 		painter->save();
 		painter->setFont(style.font());
 		painter->setPen(ink);
-		const double inset = 2 * MdmConstraintMarkers::spacing();
-		const auto text_bounds = boundingRect().adjusted(inset, 0, -inset, 0);
+		const auto text_bounds = textBounds();
 		painter->drawText(text_bounds, Qt::AlignVCenter | Qt::AlignLeft, mnemonic);
 		if(!external_label.isEmpty())
 		{
@@ -228,6 +233,17 @@ bool TableView::catalogIconAt(const QPointF &scene_position) const
 bool TableView::moduleNameAt(const QPointF &scene_position) const
 {
 	return title->nameAt(scene_position);
+}
+
+bool TableView::moduleMnemonicAt(const QPointF &scene_position) const
+{
+	if(!mdm_footer->isVisible() || mdm_footer->mnemonic.isEmpty())
+		return false;
+	const QFontMetricsF metrics(getFontStyle(Attributes::TableName).font());
+	const auto bounds = mdm_footer->textBounds();
+	const QRectF label(bounds.left(), bounds.center().y() - metrics.height() / 2,
+					   metrics.horizontalAdvance(mdm_footer->mnemonic), metrics.height());
+	return label.contains(mdm_footer->mapFromScene(scene_position));
 }
 
 std::vector<std::pair<Constraint *, int>> TableView::constraintNumbers(const std::vector<Column *> &columns) const
