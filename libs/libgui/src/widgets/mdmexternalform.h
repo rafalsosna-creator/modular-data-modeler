@@ -4,8 +4,9 @@
 
 #include "guiglobal.h"
 #include "mdmstandardcolumns.h"
+#include <optional>
 
-class QWidget;
+class ModelWidget;
 
 namespace Mdm
 {
@@ -19,10 +20,11 @@ struct ExternalIdentity
 	QString error() const;
 };
 
-bool externalTableForm(QWidget *parent, DatabaseModel *model, OperationList *operations,
+bool externalTableForm(ModelWidget *parent, DatabaseModel *model, OperationList *operations,
 					   BaseObject *initial_schema, const QPointF &position, int scene_index, Table *table = nullptr);
 __libgui QString applyExternalEdit(DatabaseModel *model, OperationList *operations, Table *table,
-						  const ExternalIdentity &identity, const QString &description, const QString &key_description);
+						  const ExternalIdentity &identity, const QString &description, const QString &key_description,
+						  const std::optional<QString> &source_file = std::nullopt);
 }
 
 #endif

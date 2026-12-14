@@ -2,6 +2,7 @@
 #include "mdmexternalform.h"
 #include "databasemodel.h"
 #include "globalattributes.h"
+#include "modelwidget.h"
 #include "objectsscene.h"
 #include "operationlist.h"
 
@@ -14,6 +15,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -283,7 +285,7 @@ QString Mdm::ExternalIdentity::error() const
 	return {};
 }
 
-bool Mdm::externalTableForm(QWidget *parent, DatabaseModel *model, OperationList *operations,
+bool Mdm::externalTableForm(ModelWidget *parent, DatabaseModel *model, OperationList *operations,
 							BaseObject *initial_schema, const QPointF &position, int scene_index, Table *table)
 {
 	if(model->isProtected() || (table && (table->isProtected() || table->getSchema()->isProtected())))
@@ -331,12 +333,39 @@ bool Mdm::externalTableForm(QWidget *parent, DatabaseModel *model, OperationList
 	fields.addRow(tr("Path"), &path);
 	fields.addRow(tr("Name"), &name);
 	fields.addRow(tr("Mnemonic"), &mnemonic);
-	fields.addRow(tr("Description"), &description);
 	fields.addRow(tr("Type"), &type);
+	fields.addRow(tr("Description"), &description);
 	fields.addRow(tr("Primary key description"), &key_description);
 	QLabel preview;
 	preview.setTextFormat(Qt::PlainText);
 	fields.addRow(tr("Physical definition"), &preview);
+	const auto saved_source = table ? *table->getDiagramLayout().external_table : ExternalTable{};
+	const auto local_filename = parent->getFilename();
+	const auto local_dir = QFileInfo(local_filename).absoluteDir();
+	const auto display_path = [&](const QString &filename) {
+		return QDir::toNativeSeparators(local_filename.isEmpty() ? filename : local_dir.relativeFilePath(filename));
+	};
+	QLineEdit source_path;
+	QPushButton browse_link(tr("Browse…")), open_link(tr("Open"));
+	QHBoxLayout source_link;
+	const auto saved_path = saved_source.source_file.isEmpty() ? QString() : display_path(saved_source.source_file);
+	if(table)
+	{
+		source_path.setObjectName(QStringLiteral("mdm_external_link_file"));
+		source_path.setText(saved_path);
+		source_path.setClearButtonEnabled(true);
+		source_path.setPlaceholderText(tr("No source link"));
+		source_path.setToolTip(tr("Enter an absolute path or a path relative to the local diagram. Clear the path to remove the source link."));
+		open_link.setObjectName(QStringLiteral("mdm_external_open_link"));
+		open_link.setEnabled(!saved_path.isEmpty());
+		open_link.setToolTip(tr("Open the saved source diagram"));
+		browse_link.setAutoDefault(false);
+		open_link.setAutoDefault(false);
+		source_link.addWidget(&source_path, 1);
+		source_link.addWidget(&browse_link);
+		source_link.addWidget(&open_link);
+		fields.addRow(tr("Source DBM"), &source_link);
+	}
 	tabs.addTab(&manual, table ? tr("Definition") : tr("Manual"));
 
 	QWidget importing;
@@ -380,6 +409,28 @@ bool Mdm::externalTableForm(QWidget *parent, DatabaseModel *model, OperationList
 		QObject::connect(field, &QLineEdit::textChanged, &form, update_preview);
 	QObject::connect(&type, &QComboBox::currentIndexChanged, &form, update_preview);
 	update_preview();
+	bool open_requested = false;
+	QObject::connect(&browse_link, &QPushButton::clicked, &form, [&]() {
+		const auto entered = QDir::fromNativeSeparators(source_path.text());
+		const auto start = local_filename.isEmpty() ? entered : local_dir.absoluteFilePath(entered);
+		const auto file = QFileDialog::getOpenFileName(&form, tr("External table source"), start, tr("Database models (*.dbm)"));
+		if(!file.isEmpty())
+			source_path.setText(display_path(file));
+	});
+	QObject::connect(&source_path, &QLineEdit::textChanged, &form, [&](const QString &entered) {
+		open_link.setEnabled(!saved_path.isEmpty() && entered == saved_path);
+	});
+	QObject::connect(&open_link, &QPushButton::clicked, &form, [&]() {
+		const auto current = identity();
+		auto *key = table->getColumn(0);
+		if((current.tableName() != table->getName() || current.keyName() != key->getName() ||
+				description.toPlainText() != table->getDiagramDescription() || key_description.toPlainText() != key->getDiagramDescription()) &&
+				QMessageBox::question(&form, tr("Open source diagram"), tr("Discard the changes and open the source diagram?"),
+									  QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Discard)
+			return;
+		open_requested = true;
+		form.reject();
+	});
 
 	std::unique_ptr<DatabaseModel> source_model;
 	QString source_filename;
@@ -458,8 +509,31 @@ bool Mdm::externalTableForm(QWidget *parent, DatabaseModel *model, OperationList
 			}
 			else if(table)
 			{
+				std::optional<QString> source_file;
+				const auto entered = QDir::fromNativeSeparators(source_path.text());
+				if(entered != QDir::fromNativeSeparators(saved_path))
+				{
+					if(entered.isEmpty())
+						source_file = QString();
+					else if(!entered.endsWith(".dbm", Qt::CaseInsensitive))
+					{
+						error.setText(tr("Enter the path to a .dbm file."));
+						return;
+					}
+					else if(local_filename.isEmpty() && QDir::isRelativePath(entered))
+					{
+						error.setText(tr("Save the local diagram before entering a relative source path, or use an absolute path."));
+						return;
+					}
+					else
+					{
+						const auto filename = absoluteSource(local_dir.absoluteFilePath(entered));
+						if(filename != saved_source.source_file)
+							source_file = filename;
+					}
+				}
 				const int previous = operations->getCurrentIndex();
-				failure = applyExternalEdit(model, operations, table, identity(), description.toPlainText(), key_description.toPlainText());
+				failure = applyExternalEdit(model, operations, table, identity(), description.toPlainText(), key_description.toPlainText(), source_file);
 				changed = previous != operations->getCurrentIndex();
 			}
 			else
@@ -478,7 +552,9 @@ bool Mdm::externalTableForm(QWidget *parent, DatabaseModel *model, OperationList
 			error.setText(failure.getErrorMessage());
 		}
 	});
-	form.resize(table ? 500 : 760, table ? 410 : 460);
+	form.resize(table ? 540 : 760, 460);
 	form.exec();
+	if(open_requested)
+		emit parent->s_openExternalSourceRequested(saved_source.source_file, saved_source.source_table);
 	return changed;
 }

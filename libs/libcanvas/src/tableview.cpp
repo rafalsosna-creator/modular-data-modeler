@@ -37,8 +37,9 @@ public:
 		setZValue(3);
 	}
 
-	QString mnemonic;
-	QRectF translation;
+	QString mnemonic, external_label;
+	QRectF catalog, translation;
+	bool catalog_is_enum = false;
 	bool translation_present = false;
 
 	void paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget) override
@@ -49,7 +50,18 @@ public:
 		painter->save();
 		painter->setFont(style.font());
 		painter->setPen(ink);
-		painter->drawText(boundingRect().adjusted(2 * MdmConstraintMarkers::spacing(), 0, 0, 0), Qt::AlignVCenter | Qt::AlignLeft, mnemonic);
+		const double inset = 2 * MdmConstraintMarkers::spacing();
+		const auto text_bounds = boundingRect().adjusted(inset, 0, -inset, 0);
+		painter->drawText(text_bounds, Qt::AlignVCenter | Qt::AlignLeft, mnemonic);
+		if(!external_label.isEmpty())
+		{
+			auto font = style.font();
+			font.setItalic(true);
+			painter->setFont(font);
+			painter->drawText(text_bounds, Qt::AlignVCenter | Qt::AlignRight, external_label);
+		}
+		if(!catalog.isEmpty())
+			Mdm::paintCatalogGlyph(painter, catalog, ink, catalog_is_enum);
 		if(!translation.isEmpty())
 			Mdm::paintTranslationGlyph(painter, translation, ink, translation_present);
 		painter->restore();
@@ -145,7 +157,7 @@ void TableView::setCatalogPresentation(bool foldable, TableView *parent, std::ve
 
 TableView::CatalogControl TableView::catalogControlAt(const QPointF &scene_position)
 {
-	if(catalog_foldable && title->catalogFoldControlAt(scene_position))
+	if(footerCatalogControlAt(scene_position))
 		return {this, nullptr};
 	for(auto *item : columns->childItems())
 	{
@@ -163,6 +175,11 @@ TableView::CatalogControl TableView::catalogControlAt(const QPointF &scene_posit
 				return marker_hit ? CatalogControl{nullptr, catalog.relationship} : CatalogControl{catalog.catalog, nullptr, translation_hit};
 	}
 	return {};
+}
+
+bool TableView::footerCatalogControlAt(const QPointF &scene_position) const
+{
+	return mdm_footer->isVisible() && mdm_footer->catalog.contains(mdm_footer->mapFromScene(scene_position));
 }
 
 bool TableView::translationControlAt(const QPointF &scene_position) const
@@ -201,7 +218,7 @@ TableObjectView *TableView::selectableRowAt(const QPointF &scene_position) const
 
 bool TableView::catalogIconAt(const QPointF &scene_position) const
 {
-	if(catalog_foldable && title->catalogFoldControlAt(scene_position))
+	if(footerCatalogControlAt(scene_position))
 		return true;
 	const auto *row = columnRowAt(scene_position);
 	return row && row->isInlineCatalogRow() &&
@@ -319,13 +336,14 @@ void TableView::configureObject()
 	conn_points.clear();
 
 	//Configures the table title
-	title->configureObject(table, catalog_foldable);
+	title->configureObject(table);
 
 	// We store the columns in a separated vector in order to paginate them (if enabled)
 	columns.assign(table->getObjectList(ObjectType::Column)->begin(),
 								 table->getObjectList(ObjectType::Column)->end());
 	const auto module_info = Mdm::describe(module);
-	const bool mdm_table = module_info.has_value();
+	const bool external = Mdm::isExternal(module);
+	const bool mdm_table = module_info.has_value() || external;
 	attribs_toggler->setVisible(!mdm_table);
 	const double badge_size = MdmConstraintMarkers::diameter(diagramConstraintCount());
 	const double badge_gap = MdmConstraintMarkers::spacing();
@@ -488,13 +506,19 @@ void TableView::configureObject()
 
 	const auto constraint_font = MdmConstraintMarkers::textFont();
 	const QFontMetricsF constraint_metrics(constraint_font);
-	const QFontMetricsF name_metrics(getFontStyle(Attributes::TableName).font());
-	const auto mnemonic = mdm_table ? module_info->mnemonic.toLower() : QString();
+	const auto name_font = getFontStyle(Attributes::TableName).font();
+	const QFontMetricsF name_metrics(name_font);
+	const auto mnemonic = module_info ? module_info->mnemonic.toLower() : QString();
+	const auto external_label = external ? tr("External") : QString();
+	auto external_font = name_font;
+	external_font.setItalic(true);
+	const double external_width = external ? QFontMetricsF(external_font).horizontalAdvance(external_label) + 2 * badge_gap : 0;
+	const bool show_catalog = mdm_table && catalog_foldable && !external;
 	const bool show_translation = mdm_table && Mdm::canTranslate(module);
 	const bool translated = show_translation && Mdm::languageExtensionOf(module);
-	const double icon_size = show_translation ? constraint_metrics.height() * 0.75 : 0;
+	const double icon_size = constraint_metrics.height() * 0.75;
 	const double footer_width = mdm_table ? name_metrics.horizontalAdvance(mnemonic) + 4 * badge_gap +
-											   (show_translation ? icon_size + 2 * badge_gap : 0) : 0;
+											   external_width + (show_catalog + show_translation) * (icon_size + 2 * badge_gap) : 0;
 	double panel_width = 0;
 	const double kind_width = MdmConstraintMarkers::kindWidth();
 	for(const auto &entry : diagram_constraints)
@@ -604,9 +628,12 @@ void TableView::configureObject()
 		mdm_footer->setBrush(attribs_toggler->brush());
 		mdm_footer->setPen(attribs_toggler->pen());
 		mdm_footer->mnemonic = mnemonic;
+		mdm_footer->external_label = external_label;
 		mdm_footer->translation_present = translated;
-		mdm_footer->translation = show_translation ?
-				QRectF(width - 2 * badge_gap - icon_size, (footer_height - icon_size) / 2, icon_size, icon_size) : QRectF();
+		const QRectF right_control(width - 2 * badge_gap - icon_size, (footer_height - icon_size) / 2, icon_size, icon_size);
+		mdm_footer->translation = show_translation ? right_control : QRectF();
+		mdm_footer->catalog = show_catalog ? right_control.translated(show_translation ? -icon_size - 2 * badge_gap : 0, 0) : QRectF();
+		mdm_footer->catalog_is_enum = show_catalog && module->getName().endsWith("_e");
 		mdm_footer->update();
 		if(panel_height > 0)
 		{
@@ -652,7 +679,10 @@ void TableView::configureObject()
 
 	BaseObjectView::__configureObject();
 	configureTag();
-	configureSQLDisabledInfo();
+	if(external && sql_disabled_item)
+		sql_disabled_item->hide();
+	else
+		configureSQLDisabledInfo();
 
 	if(!BaseTable::isGeomChangesIgnored())
 	{

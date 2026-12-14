@@ -44,6 +44,7 @@
 #include <QListWidget>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QRegularExpression>
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QToolBar>
@@ -53,6 +54,7 @@
 #include "mdmexternalform.h"
 #include "mdmrelationshipform.h"
 #include "modelwidget.h"
+#include "modelnavigationwidget.h"
 #include "modeloverviewwidget.h"
 #include "generalconfigwidget.h"
 #include "objectrenamewidget.h"
@@ -8255,13 +8257,15 @@ try
 	QVERIFY(!find_row(dictionary_view, "name"));
 	QVERIFY(!find_row(dictionary_view, "createdDati"));
 	QVERIFY(find_row(enum_view, "label"));
-	const auto header_catalog = find_control(dictionary_view, [&](const QPointF &point) {
+	const auto footer_catalog = find_control(dictionary_view, [&](const QPointF &point) {
 		return dictionary_view->catalogControlAt(point).catalog == dictionary_view;
 	});
 	const auto dictionary_translation = find_control(dictionary_view, [&](const QPointF &point) {
 		return dictionary_view->translationControlAt(point);
 	});
-	QVERIFY(header_catalog && dictionary_translation && header_catalog->y() < dictionary_translation->y());
+	QVERIFY(footer_catalog && dictionary_translation);
+	QCOMPARE(footer_catalog->y(), dictionary_translation->y());
+	QVERIFY(footer_catalog->x() < dictionary_translation->x());
 	QVERIFY(find_control(enum_view, [&](const QPointF &point) { return enum_view->translationControlAt(point); }));
 	QVERIFY(!Mdm::languageExtensionOf(dictionary));
 	QVERIFY(choose_translations([&]() {
@@ -8992,6 +8996,20 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 
 namespace
 {
+bool externalDescriptionFollowsType(QDialog *form)
+{
+	auto *type = form->findChild<QComboBox *>("mdm_external_type");
+	auto *description = form->findChild<QPlainTextEdit *>("mdm_table_description");
+	auto *fields = type ? qobject_cast<QFormLayout *>(type->parentWidget()->layout()) : nullptr;
+	if(!fields || !description)
+		return false;
+	int type_row, description_row;
+	QFormLayout::ItemRole role;
+	fields->getWidgetPosition(type, &type_row, &role);
+	fields->getWidgetPosition(description, &description_row, &role);
+	return type_row >= 0 && description_row == type_row + 1;
+}
+
 Table *addExternalTestModule(DatabaseModel *model, const QString &name, const QString &key_name,
 							 const QString &type = QStringLiteral("bigint"), const QPointF &position = {})
 {
@@ -9175,21 +9193,36 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 	QCOMPARE(model->getSourceCode(SchemaParser::SqlCode), sql);
 
 	const auto local_file = temporary.filePath("local.dbm");
+	external->setPosition({400, 220});
 	widget.saveModel(local_file);
 	QVERIFY(UtilsNs::loadFile(local_file).contains("pgmodeler-mdm-layout"));
 	verifyUpstreamMdmExport(local_file, true);
 	{
 		MainWindow window;
 		window.initMainWindow();
+		window.resize(1100, 770);
+		window.show();
 		window.loadModel(local_file);
 		auto *local_model = window.getCurrentModel();
 		QVERIFY(local_model);
 		auto *local_external = local_model->getDatabaseModel()->getTable("public.std_user");
 		QVERIFY(local_external);
-		QVERIFY(QMetaObject::invokeMethod(local_model, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, local_external)));
-		auto *open = local_model->findChild<QAction *>("mdm_open_external_source");
-		QVERIFY(open);
-		open->trigger();
+		auto *viewport = local_model->getViewport();
+		auto *external_view = static_cast<TableView *>(local_external->getOverlyingObject());
+		viewport->centerOn(external_view);
+		QCoreApplication::processEvents();
+		const auto bounds = external_view->sceneBoundingRect();
+		QPoint header_point;
+		for(int y = 1; header_point.isNull() && y < bounds.height(); ++y)
+			for(int x = 1; header_point.isNull() && x < bounds.width(); ++x)
+			{
+				const auto point = viewport->mapFromScene(bounds.topLeft() + QPointF(x, y));
+				if(viewport->viewport()->rect().contains(point) && external_view->moduleNameAt(viewport->mapToScene(point)))
+					header_point = point;
+			}
+		QVERIFY(!header_point.isNull());
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, header_point);
+		QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, header_point);
 		QCOMPARE(window.getModelCount(), 2);
 		auto *source = window.getCurrentModel();
 		QVERIFY(source != local_model);
@@ -9197,8 +9230,88 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 		QVERIFY(source_table);
 		QTRY_COMPARE(source->getSelectedObjects(), (std::vector<BaseObject *>{source_table}));
 		QCOMPARE(local_external->getDiagramDescription(), QStringLiteral("New diagram"));
-		open->trigger();
+		auto *models = window.findChild<ModelNavigationWidget *>();
+		QVERIFY(models);
+		static_cast<TableView *>(source_table->getOverlyingObject())->setSelected(false);
+		models->setCurrentIndex(0);
+		QCOMPARE(window.getCurrentModel(), local_model);
+		QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, header_point);
+		QCOMPARE(window.getCurrentModel(), source);
 		QCOMPARE(window.getModelCount(), 2);
+		QTRY_COMPARE(source->getSelectedObjects(), (std::vector<BaseObject *>{source_table}));
+
+		const auto configure_external = [&]() {
+			return QMetaObject::invokeMethod(local_model, "configurePopupMenu", Qt::DirectConnection, Q_ARG(BaseObject *, local_external));
+		};
+		models->setCurrentIndex(0);
+		QVERIFY(configure_external());
+		auto *open = local_model->findChild<QAction *>("mdm_open_external_source");
+		QVERIFY(open);
+		open->trigger();
+		QCOMPARE(window.getCurrentModel(), source);
+		QCOMPARE(window.getModelCount(), 2);
+
+		const auto edit_source = [&](const auto &edit) {
+			models->setCurrentIndex(0);
+			QVERIFY(configure_external());
+			bool handled = false;
+			QTimer::singleShot(0, local_model, [&]() {
+				auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+				const auto close = qScopeGuard([&]() { if(form && form->isVisible()) form->reject(); });
+				QVERIFY(form && externalDescriptionFollowsType(form));
+				auto *field = form->findChild<QLineEdit *>("mdm_external_link_file");
+				QVERIFY(field);
+				handled = true;
+				edit(form, field);
+			});
+			QVERIFY(QMetaObject::invokeMethod(local_model, "editObject", Qt::DirectConnection));
+			QVERIFY(handled);
+		};
+		edit_source([](QDialog *form, QLineEdit *field) {
+			QCOMPARE(field->text(), QStringLiteral("owner.dbm"));
+			auto *open_link = form->findChild<QPushButton *>("mdm_external_open_link");
+			QVERIFY(open_link && open_link->isEnabled());
+			open_link->click();
+		});
+		QCOMPARE(window.getCurrentModel(), source);
+
+		const auto saved_path = QFileInfo(source_file).canonicalFilePath();
+		const auto source_link = [&]() { return local_external->getDiagramLayout().external_table->source_file; };
+		edit_source([](QDialog *form, QLineEdit *field) { field->clear(); form->reject(); });
+		QCOMPARE(source_link(), saved_path);
+		const auto save_source_path = [&](const QString &path) {
+			edit_source([&](QDialog *form, QLineEdit *field) {
+				field->setText(path);
+				form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+			});
+		};
+		const auto original_definition = local_model->getDatabaseModel()->getSourceCode(SchemaParser::SqlCode);
+		save_source_path({});
+		QVERIFY(source_link().isEmpty());
+		QVERIFY(Mdm::isExternal(local_external) && local_external->isSQLDisabled());
+		QCOMPARE(local_model->getDatabaseModel()->getSourceCode(SchemaParser::SqlCode), original_definition);
+		auto *local_operations = local_model->getOperationList();
+		local_operations->undoOperation();
+		QCOMPARE(source_link(), saved_path);
+		local_operations->redoOperation();
+		QVERIFY(source_link().isEmpty());
+		QVERIFY(QDir(temporary.path()).mkpath("relinked"));
+		const auto relinked = temporary.filePath("relinked/owner.dbm");
+		QVERIFY(QFile::copy(source_file, relinked));
+		save_source_path(QDir::toNativeSeparators("relinked/owner.dbm"));
+		QCOMPARE(source_link(), QFileInfo(relinked).canonicalFilePath());
+		QVERIFY(QDir(temporary.path()).mkpath("local"));
+		const auto relinked_local = temporary.filePath("local/local-relinked.dbm");
+		local_model->saveModel(relinked_local);
+		const QRegularExpression layout_pattern(R"(<!-- pgmodeler-mdm-layout: ([A-Za-z0-9+/=]+) -->)");
+		const auto payload = layout_pattern.match(QString::fromUtf8(UtilsNs::loadFile(relinked_local))).captured(1);
+		QVERIFY(QByteArray::fromBase64(payload.toLatin1()).contains(R"("source-file":"../relinked/owner.dbm")"));
+		edit_source([](QDialog *, QLineEdit *field) {
+			QCOMPARE(field->text(), QDir::toNativeSeparators("../relinked/owner.dbm"));
+		});
+		save_source_path(QDir::toNativeSeparators(source_file));
+		QCOMPARE(source_link(), saved_path);
+		QCOMPARE(local_model->getDatabaseModel()->getSourceCode(SchemaParser::SqlCode), original_definition);
 	}
 	QVERIFY(QFile::remove(source_file));
 	DatabaseModel loaded;
@@ -9283,6 +9396,7 @@ void ModelWidgetTest::createsManualExternalAndPreservesItsPath() try
 			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 			const auto close = qScopeGuard([&]() { if(form && form->isVisible()) form->reject(); });
 			QVERIFY(form);
+			QVERIFY(externalDescriptionFollowsType(form));
 			auto *ok = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
 			form->findChild<QLineEdit *>("mdm_external_name")->setText(name);
 			form->findChild<QLineEdit *>("mdm_external_mnemonic")->setText("A1b");
@@ -9300,6 +9414,12 @@ void ModelWidgetTest::createsManualExternalAndPreservesItsPath() try
 		const auto qualified = QStringLiteral("public.") + (path.isEmpty() ? QString() : path + '_') + name + suffixes[idx];
 		auto *external = model->getTable(qualified);
 		QVERIFY(Mdm::isExternal(external));
+		QVERIFY(external->isSQLDisabled());
+		auto *view = static_cast<TableView *>(external->getOverlyingObject());
+		for(auto *item : view->childItems())
+			QVERIFY(!dynamic_cast<TextPolygonItem *>(item) || !item->isVisible());
+		const auto footer_right = view->sceneBoundingRect().bottomRight() - QPointF(8, 8);
+		QVERIFY(!view->catalogIconAt(footer_right) && !view->translationControlAt(footer_right));
 		QCOMPARE(external->getColumnCount(), 1u);
 		QCOMPARE(external->getColumn(0)->getName(), path + mnemonics[idx] + '_');
 		QVERIFY(external->getColumn(0)->getType().isExactTo(PgSqlType(types[idx])));

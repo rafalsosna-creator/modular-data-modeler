@@ -622,11 +622,8 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 	action_open_external_source = new QAction(tr("Open source diagram"), this);
 	action_open_external_source->setObjectName(QStringLiteral("mdm_open_external_source"));
 	connect(action_open_external_source, &QAction::triggered, this, [this]() {
-		if(selected_objects.size() != 1 || !Mdm::isExternal(selected_objects.front()))
-			return;
-		const auto &link = *static_cast<Table *>(selected_objects.front())->getDiagramLayout().external_table;
-		if(!link.source_file.isEmpty())
-			emit s_openExternalSourceRequested(link.source_file, link.source_table);
+		if(selected_objects.size() == 1)
+			requestExternalSource(selected_objects.front());
 	});
 	action_language_extension = new QAction(tr("Language extension"), this);
 	action_language_extension->setObjectName(QStringLiteral("mdm_language_extension"));
@@ -1271,7 +1268,11 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 				return {dynamic_cast<RelationshipView *>(relation->getOverlyingObject()), ColumnField::Optionality};
 			auto *module = dynamic_cast<Table *>(table->getUnderlyingObject());
 			if(table->moduleNameAt(position) && module && !module->isProtected() && Mdm::describe(module))
-				return {table, ColumnField::Name, DiagramTableField::ModuleName};
+			{
+				const auto &external = module->getDiagramLayout().external_table;
+				if(!external || external->source_file.isEmpty())
+					return {table, ColumnField::Name, DiagramTableField::ModuleName};
+			}
 		}
 		if(auto *row = dynamic_cast<TableObjectView *>(item))
 		{
@@ -1632,8 +1633,12 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 		{
 			// Let the scene finish the press/release sequence before opening the dialog.
 			QTimer::singleShot(0, this, [this, view = pressed.view]() {
-				if(view && view->scene() == scene &&
-						Mdm::editModuleIdentity(this, db_model, op_list, static_cast<Table *>(view->getUnderlyingObject())))
+				if(!view || view->scene() != scene)
+					return;
+				auto *table = static_cast<Table *>(view->getUnderlyingObject());
+				if(Mdm::isExternal(table))
+					showObjectForm(ObjectType::Table, table);
+				else if(Mdm::editModuleIdentity(this, db_model, op_list, table))
 				{
 					scene->refreshModuleMemberships();
 					setModified(true);
@@ -2762,12 +2767,26 @@ void ModelWidget::handleObjectRemoval(BaseObject *object)
 	setModified(true);
 }
 
+bool ModelWidget::requestExternalSource(const BaseObject *object)
+{
+	if(!Mdm::isExternal(object))
+		return false;
+	const auto &link = *static_cast<const Table *>(object)->getDiagramLayout().external_table;
+	if(link.source_file.isEmpty())
+		return false;
+	emit s_openExternalSourceRequested(link.source_file, link.source_table);
+	return true;
+}
+
 void ModelWidget::handleObjectDoubleClick(BaseGraphicObject *object)
 {
 	if(object)
-		this->showObjectForm(object->getObjectType(), object, nullptr, object->getPosition());
+	{
+		if(!requestExternalSource(object))
+			showObjectForm(object->getObjectType(), object, nullptr, object->getPosition());
+	}
 	else
-		this->showObjectForm(ObjectType::Database, db_model);
+		showObjectForm(ObjectType::Database, db_model);
 }
 
 void ModelWidget::showTableRelationships(BaseTable *table)
@@ -4566,7 +4585,8 @@ void ModelWidget::showObjectForm(ObjectType obj_type, BaseObject *object, BaseOb
 		if(Mdm::isExternal(external))
 		{
 			if((object == external || object == external->getColumn(0)) &&
-					 Mdm::editModuleIdentity(this, db_model, op_list, external))
+					 Mdm::externalTableForm(this, db_model, op_list, external->getSchema(), external->getPosition(),
+											external->getSceneIndex(), external))
 			{
 				setModified(true);
 				emit s_objectModified();

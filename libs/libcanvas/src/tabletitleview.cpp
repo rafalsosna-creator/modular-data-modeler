@@ -48,7 +48,7 @@ TableTitleView::~TableTitleView()
 	delete box;
 }
 
-void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_catalog)
+void TableTitleView::configureObject(BaseGraphicObject *object)
 {
 	QTextCharFormat fmt;
 	QString name_attrib, schema_name_attrib, title_color_attrib;
@@ -115,11 +115,9 @@ void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_ca
 	fmt=font_config[name_attrib];
 	font=fmt.font();
 
+	const bool external = Mdm::isExternal(object);
 	obj_name->setFont(font);
-	QString label = compact_view && !object->getAlias().isEmpty() ? object->getAlias() : object->getName();
-	if(Mdm::isExternal(object))
-		label += QStringLiteral("  ·  ") + QCoreApplication::translate("TableTitleView", "External");
-	obj_name->setText(label);
+	obj_name->setText(!external && compact_view && !object->getAlias().isEmpty() ? object->getAlias() : object->getName());
 
 	if(!tag)
 	{
@@ -147,11 +145,9 @@ void TableTitleView::configureObject(BaseGraphicObject *object, bool foldable_ca
 	const auto qualifier_bounds = schema_name->boundingRect();
 	const double icon_size = name_bounds.height() * 0.68;
 	module_type = ModuleSymbol::None;
-	if(foldable_catalog)
-		module_type = module_table->getName().endsWith("_e") ? ModuleSymbol::Enum : ModuleSymbol::Dictionary;
-	else if(Mdm::isNamespace(module_table))
+	if(!external && Mdm::isNamespace(module_table))
 		module_type = ModuleSymbol::Namespace;
-	else if(module_table && module_table->getName().endsWith("_r") && Mdm::describe(module_table))
+	else if(!external && module_table && module_table->getName().endsWith("_r") && Mdm::describe(module_table))
 		module_type = ModuleSymbol::Register;
 	const bool show_symbol = module_type != ModuleSymbol::None;
 	module_symbol = show_symbol ? QRectF(0, 0, icon_size, icon_size) : QRectF();
@@ -176,12 +172,6 @@ void TableTitleView::resizeTitle(double width, double height)
 		module_symbol.moveCenter(QPointF(right - module_symbol.width() / 2, height / 2));
 }
 
-bool TableTitleView::catalogFoldControlAt(const QPointF &scene_position) const
-{
-	return (module_type == ModuleSymbol::Dictionary || module_type == ModuleSymbol::Enum) &&
-			module_symbol.adjusted(-2, -2, 2, 2).contains(mapFromScene(scene_position));
-}
-
 bool TableTitleView::nameAt(const QPointF &scene_position) const
 {
 	// The text items are painted here using pos() as the baseline, without adding them to the scene.
@@ -204,10 +194,6 @@ void TableTitleView::paint(QPainter *painter, const QStyleOptionGraphicsItem *op
 	const auto ink = obj_name->brush().color();
 	switch(module_type)
 	{
-		case ModuleSymbol::Dictionary:
-		case ModuleSymbol::Enum:
-			Mdm::paintCatalogGlyph(painter, module_symbol, ink, module_type == ModuleSymbol::Enum);
-			break;
 		case ModuleSymbol::Register:
 			Mdm::paintRegisterGlyph(painter, module_symbol, ink);
 			break;

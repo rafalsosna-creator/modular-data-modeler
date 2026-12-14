@@ -1206,11 +1206,9 @@ void rollBackRemoval(OperationList *operations, int initial_operation)
 
 bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
 {
-	if(isExternal(table))
-		return externalTableForm(parent, model, operations, table->getSchema(), table->getPosition(), table->getSceneIndex(), table);
 	const auto module = describe(table);
 	if(!module || model->isProtected() || table->isProtected() || table->getSchema()->isProtected() ||
-			isDefaultRoot(table) || isLanguageExtension(table))
+			isExternal(table) || isDefaultRoot(table) || isLanguageExtension(table))
 		return false;
 
 	const auto local = module->path.isEmpty() ? table->getName() : table->getName().mid(module->path.size() + 1);
@@ -1345,7 +1343,8 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 }
 
 QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, Table *table,
-								const ExternalIdentity &identity, const QString &description, const QString &key_description)
+								const ExternalIdentity &identity, const QString &description, const QString &key_description,
+								const std::optional<QString> &source_file)
 {
 	const int initial_operation = operations->getCurrentIndex();
 	try
@@ -1360,9 +1359,16 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 		const bool change_type = !key->getType().isExactTo(type);
 		const bool change_definition = change_type || table->getName() != identity.tableName() ||
 									   key->getName() != identity.keyName();
+		const auto &current_source = *table->getDiagramLayout().external_table;
+		auto source = current_source;
+		if(source_file && !source_file->isEmpty())
+			source = {*source_file, table->getSchema()->getName(true) + '.' + BaseObject::formatName(identity.tableName())};
+		else if(change_definition || source_file)
+			source = {};
+		const bool change_source = source.source_file != current_source.source_file || source.source_table != current_source.source_table;
 		const bool change_description = table->getDiagramDescription() != description;
 		const bool change_key_description = key->getDiagramDescription() != key_description;
-		if(!change_definition && !change_description && !change_key_description)
+		if(!change_definition && !change_source && !change_description && !change_key_description)
 			return {};
 
 		Renames names;
@@ -1416,7 +1422,7 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 		try
 		{
 			QSet<BaseObject *> modified;
-			if(change_definition || change_description)
+			if(change_definition || change_source || change_description)
 				modified.insert(table);
 			if(change_key_description)
 				modified.insert(key);
@@ -1426,10 +1432,10 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 				for(auto *object : modified)
 					operations->registerObject(object, Operation::ObjModified, -1, object == key ? table : nullptr);
 
-			if(change_definition)
+			if(change_source)
 			{
 				auto layout = table->getDiagramLayout();
-				layout.external_table = ExternalTable{};
+				layout.external_table = source;
 				table->setDiagramLayout(layout);
 			}
 			table->setDiagramDescription(description);

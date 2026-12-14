@@ -73,6 +73,7 @@ class __libcanvas TableView: public BaseTableView {
 		MdmConstraintMarkers *constraint_markers;
 		std::vector<Mdm::DiagramConstraint> diagram_constraints;
 		QSizeF last_layout_size;
+		bool footerCatalogControlAt(const QPointF &scene_position) const;
 		QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
 
 	public:
