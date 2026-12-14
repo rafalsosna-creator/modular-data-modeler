@@ -979,6 +979,7 @@ li.checked::marker { content: &quot;\2612&quot;; }
 </context>
 <context>
     <name>BaseObjectWidget</name>
+    <message><source>Description</source><translation>Opis</translation></message>
     <message>
         <source>Name</source>
         <translation>Nazwa</translation>
@@ -1846,6 +1847,7 @@ Kodowanie: `%4&apos;</translation>
 </context>
 <context>
     <name>ConstraintWidget</name>
+    <message><source>Edit this foreign key through its MDM relationship.</source><translation>Edytuj ten klucz obcy w jego relacji MDM.</translation></message>
     <message>
         <source>Fill factor</source>
         <translation>Współczynnik wypełnienia</translation>
@@ -3272,6 +3274,7 @@ Kolumny wskazywane: %2</translation>
 </context>
 <context>
     <name>DatabaseModel</name>
+    <message><source>Use an MDM Reference or Ownership outside path for an External table.</source><translation>Dla tabeli External użyj relacji MDM Odwołanie lub Własność poza ścieżką.</translation></message>
     <message>
         <source>Default layer</source>
         <translation>Warstwa domyślna</translation>
@@ -7665,6 +7668,8 @@ Komunikat zwrócony przez SZBD: `%1&apos;</translation>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>The source diagram is unavailable. %1</source><translation>Diagram źródłowy jest niedostępny. %1</translation></message>
+    <message><source>The source diagram no longer contains %1.</source><translation>Diagram źródłowy nie zawiera już tabeli %1.</translation></message>
     <message>
         <source>pgModeler - PostgreSQL Database Modeler</source>
         <translation>pgModeler - modelowanie baz danych PostgreSQL</translation>
@@ -9577,6 +9582,9 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>MdmModuleForm</name>
+    <message><source>Description</source><translation>Opis</translation></message>
+    <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>
+    <message><source>The module path has no unique local parent in this schema.</source><translation>Ścieżka modułu nie wskazuje jednoznacznego lokalnego rodzica w tym schemacie.</translation></message>
     <message><source>New module</source><translation>Nowy moduł</translation></message>
     <message><source>New module through %1</source><translation>Nowy moduł przez relację %1</translation></message>
     <message><source>Module membership</source><translation>Członkostwo modułu</translation></message>
@@ -9617,6 +9625,9 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>ModelWidget</name>
+    <message><source>Open source diagram</source><translation>Otwórz diagram źródłowy</translation></message>
+    <message><source>Reset route</source><translation>Przywróć automatyczny przebieg</translation></message>
+    <message><source>The External form manages this primary key.</source><translation>Tym kluczem głównym można zarządzać w formularzu External.</translation></message>
     <message><source>New module</source><translation>Nowy moduł</translation></message>
     <message><source>Table (advanced)</source><translation>Tabela (zaawansowane)</translation></message>
     <message><source>Module membership</source><translation>Członkostwo modułu</translation></message>
@@ -15586,6 +15597,7 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmColumnForm</name>
+    <message><source>Description</source><translation>Opis</translation></message>
     <message>
         <source>Length</source>
         <translation>Długość</translation>
@@ -15613,6 +15625,17 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmRelationshipForm</name>
+    <message><source>Description</source><translation>Opis</translation></message>
+    <message><source>External tables have an independent path.</source><translation>Tabele External mają niezależną ścieżkę.</translation></message>
+    <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>
+    <message><source>This External table is unavailable or protected.</source><translation>Ta tabela External jest niedostępna lub chroniona.</translation></message>
+    <message><source>A native relationship depends on the External table.</source><translation>Tabela External jest używana przez standardową relację pgModelera.</translation></message>
+    <message><source>The foreign key %1 is incompatible with this External edit.</source><translation>Klucz obcy %1 jest niezgodny z tą zmianą tabeli External.</translation></message>
+    <message><source>The foreign key %1 needs its dedicated index.</source><translation>Klucz obcy %1 wymaga przypisanego mu indeksu.</translation></message>
+    <message><source>The type of dependent column %1 cannot be changed.</source><translation>Nie można zmienić typu kolumny zależnej %1.</translation></message>
+    <message><source>Another foreign key uses the dependent column %1.</source><translation>Z kolumny zależnej %1 korzysta inny klucz obcy.</translation></message>
+    <message><source>This membership is no longer available.</source><translation>Ta relacja członkostwa jest już niedostępna.</translation></message>
+    <message><source>A default root membership is managed in the diagram properties.</source><translation>Członkostwo w domyślnym module głównym można zmienić we właściwościach diagramu.</translation></message>
     <message>
         <source>Edit module name and mnemonic</source>
         <translation>Edytuj nazwę i mnemonik modułu</translation>
@@ -15636,5 +15659,52 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
         <source>%1 properties</source>
         <translation>Właściwości: %1</translation>
     </message>
+</context>
+<context>
+    <name>MdmExternalForm</name>
+    <message><source>New External table</source><translation>Nowa tabela External</translation></message>
+    <message><source>Edit External table</source><translation>Edytuj tabelę External</translation></message>
+    <message><source>Schema</source><translation>Schemat</translation></message>
+    <message><source>Path</source><translation>Ścieżka</translation></message>
+    <message><source>Name</source><translation>Nazwa</translation></message>
+    <message><source>Mnemonic</source><translation>Mnemonik</translation></message>
+    <message><source>Type</source><translation>Typ</translation></message>
+    <message><source>Business</source><translation>Biznesowa</translation></message>
+    <message><source>Dictionary (_d)</source><translation>Słownik (_d)</translation></message>
+    <message><source>Enum (_e)</source><translation>Wyliczenie (_e)</translation></message>
+    <message><source>Register (_r)</source><translation>Rejestr (_r)</translation></message>
+    <message><source>Description</source><translation>Opis</translation></message>
+    <message><source>Primary key description</source><translation>Opis klucza głównego</translation></message>
+    <message><source>Physical definition</source><translation>Definicja fizyczna</translation></message>
+    <message><source>Definition</source><translation>Definicja</translation></message>
+    <message><source>Manual</source><translation>Ręcznie</translation></message>
+    <message><source>Import from DBM</source><translation>Importuj z DBM</translation></message>
+    <message><source>Browse…</source><translation>Przeglądaj…</translation></message>
+    <message><source>Read source</source><translation>Odczytaj źródło</translation></message>
+    <message><source>Source DBM</source><translation>Plik źródłowy DBM</translation></message>
+    <message><source>Table</source><translation>Tabela</translation></message>
+    <message><source>External table source</source><translation>Źródło tabeli External</translation></message>
+    <message><source>Database models (*.dbm)</source><translation>Modele bazy danych (*.dbm)</translation></message>
+    <message><source>Status</source><translation>Status</translation></message>
+    <message><source>Imported</source><translation>Imported</translation></message>
+    <message><source>Conflict. This qualified name is already in use.</source><translation>Konflikt. Ta kwalifikowana nazwa jest już zajęta.</translation></message>
+    <message><source>The physical name must use a complete mnemonic path, a camelCase name and a supported table suffix.</source><translation>Nazwa fizyczna wymaga pełnej ścieżki mnemoników, nazwy camelCase i obsługiwanego sufiksu tabeli.</translation></message>
+    <message><source>The table must declare a single-column primary key.</source><translation>Tabela musi mieć zadeklarowany jednokolumnowy klucz główny.</translation></message>
+    <message><source>The declared primary key must be the first column.</source><translation>Zadeklarowany klucz główny musi być pierwszą kolumną.</translation></message>
+    <message><source>The primary key name must contain a complete path and a three-character mnemonic followed by an underscore.</source><translation>Nazwa klucza głównego musi zawierać pełną ścieżkę i trzyznakowy mnemonik zakończony podkreśleniem.</translation></message>
+    <message><source>The path in the physical name differs from the primary key path.</source><translation>Ścieżka w nazwie fizycznej różni się od ścieżki klucza głównego.</translation></message>
+    <message><source>The primary key type must be %1.</source><translation>Wymagany typ klucza głównego to %1.</translation></message>
+    <message><source>Namespace tables cannot be imported.</source><translation>Tabel przestrzeni nazw nie można importować.</translation></message>
+    <message><source>Choose an editable schema.</source><translation>Wybierz schemat z możliwością edycji.</translation></message>
+    <message><source>The qualified name %1 is already in use.</source><translation>Kwalifikowana nazwa %1 jest już zajęta.</translation></message>
+    <message><source>The full mnemonic %1 is already in use in this schema.</source><translation>Pełny mnemonik %1 jest już zajęty w tym schemacie.</translation></message>
+    <message><source>The primary key name %1 is already in use in this schema.</source><translation>Nazwa klucza głównego %1 jest już zajęta w tym schemacie.</translation></message>
+    <message><source>Use a local camelCase name starting with a lowercase letter.</source><translation>Podaj lokalną nazwę camelCase zaczynającą się od małej litery.</translation></message>
+    <message><source>Enter a three-character lowercase mnemonic beginning with a letter.</source><translation>Podaj trzyznakowy mnemonik zaczynający się od małej litery. Użyj małych liter i cyfr.</translation></message>
+    <message><source>Enter an empty path or a sequence of complete lowercase mnemonics.</source><translation>Pozostaw ścieżkę pustą lub podaj ciąg pełnych mnemoników zapisanych małymi literami.</translation></message>
+    <message><source>Choose Business, Dictionary, Enum or Register.</source><translation>Wybierz typ Biznesowa, Słownik, Wyliczenie lub Rejestr.</translation></message>
+    <message><source>The physical table or primary key name exceeds PostgreSQL's identifier length.</source><translation>Nazwa fizyczna tabeli lub klucza głównego przekracza limit długości identyfikatora w PostgreSQL.</translation></message>
+    <message><source>Choose an existing .dbm file.</source><translation>Wybierz istniejący plik .dbm.</translation></message>
+    <message><source>Select a table available for import.</source><translation>Wybierz tabelę dostępną do importu.</translation></message>
 </context>
 </TS>
