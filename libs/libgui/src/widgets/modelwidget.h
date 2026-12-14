@@ -301,8 +301,6 @@ class __libgui ModelWidget: public QWidget {
 		QPointF diagram_field_press_position;
 		QPoint diagram_field_press_screen;
 		bool diagram_field_dragged = false;
-		QTimer external_identity_click_timer;
-		QPointer<TableView> pending_external_identity_edit;
 		Constraint *diagram_constraint_press = nullptr;
 		QPoint diagram_constraint_press_screen;
 		QPointer<BaseTableView> diagram_drag_table;

@@ -633,13 +633,6 @@ ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
 		if(selected_objects.size() == 1)
 			requestExternalSource(selected_objects.front());
 	});
-	external_identity_click_timer.setSingleShot(true);
-	external_identity_click_timer.setTimerType(Qt::PreciseTimer);
-	connect(&external_identity_click_timer, &QTimer::timeout, this, [this]() {
-		const auto view = std::exchange(pending_external_identity_edit, {});
-		if(isVisible())
-			editDiagramIdentity(view);
-	});
 	action_language_extension = new QAction(tr("Language extension"), this);
 	action_language_extension->setObjectName(QStringLiteral("mdm_language_extension"));
 	connect(action_language_extension, &QAction::triggered, this, [this]() {
@@ -1559,7 +1552,9 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 	if(double_click)
 	{
 		auto *object = static_cast<BaseGraphicObject *>(table->getUnderlyingObject());
-		if(linkedExternalSource(object) || (!scene->mdmConstraintAt(position) && !diagramFieldAt(position).view))
+		const bool on_external_identity = linkedExternalSource(object) &&
+				(table->moduleNameAt(position) || table->moduleMnemonicAt(position));
+		if(!on_external_identity && !scene->mdmConstraintAt(position) && !diagramFieldAt(position).view)
 			handleObjectDoubleClick(object);
 	}
 	else
@@ -1644,15 +1639,8 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 			return !module_identity;
 		if(module_identity)
 		{
-			auto *view = static_cast<TableView *>(pressed.view.data());
-			if(linkedExternalSource(view->getUnderlyingObject()))
-			{
-				// A second click opens the source. Wait for the system's double-click interval.
-				pending_external_identity_edit = view;
-				external_identity_click_timer.start(QApplication::doubleClickInterval());
-			}
-			else
-				QTimer::singleShot(0, this, [this, view = QPointer<TableView>(view)]() { editDiagramIdentity(view); });
+			// Finish the scene's mouse release before displaying the editor.
+			QTimer::singleShot(0, this, [this, view = pressed.view]() { editDiagramIdentity(qobject_cast<TableView *>(view.data())); });
 			return false;
 		}
 		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
@@ -2780,8 +2768,6 @@ bool ModelWidget::requestExternalSource(const BaseObject *object)
 	const auto *link = linkedExternalSource(object);
 	if(!link)
 		return false;
-	external_identity_click_timer.stop();
-	pending_external_identity_edit.clear();
 	emit s_openExternalSourceRequested(link->source_file, link->source_table);
 	return true;
 }

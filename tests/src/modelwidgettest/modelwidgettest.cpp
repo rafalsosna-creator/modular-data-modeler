@@ -7395,20 +7395,22 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	auto *person_view = dynamic_cast<TableView *>(person->getOverlyingObject());
 	QVERIFY(person_view);
 	const auto bounds = person_view->sceneBoundingRect();
-	QPoint mnemonic_pos;
-	for(int y = 0; y < 35 && mnemonic_pos.isNull(); ++y)
+	QList<QPoint> mnemonic_points;
+	for(int y = 0; y < 35; ++y)
 	{
-		const QPointF point(bounds.left() + 14, bounds.bottom() - y);
-		if(person_view->moduleMnemonicAt(point))
-			mnemonic_pos = viewport->mapFromScene(point);
+		const auto point = viewport->mapFromScene(QPointF(bounds.left() + 14, bounds.bottom() - y));
+		if(viewport->viewport()->rect().contains(point) && person_view->moduleMnemonicAt(viewport->mapToScene(point)))
+			mnemonic_points.append(point);
 	}
-	QVERIFY(!mnemonic_pos.isNull() && viewport->viewport()->rect().contains(mnemonic_pos));
-	bool renamed = false, rejected_duplicate = false;
+	QVERIFY(!mnemonic_points.isEmpty());
+	const auto mnemonic_pos = mnemonic_points[mnemonic_points.size() / 2];
+	bool editor_opened = false, renamed = false, rejected_duplicate = false;
 	QTimer poll;
 	QObject::connect(&poll, &QTimer::timeout, &widget, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
 		if(!form || form->objectName() != "mdm_module_identity_form")
 			return;
+		editor_opened = true;
 		poll.stop();
 		const auto close_on_failure = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
 		auto *name = form->findChild<QLineEdit *>("mdm_identity_name");
@@ -7427,7 +7429,8 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	});
 	poll.start(10);
 	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, mnemonic_pos);
-	QTRY_VERIFY(renamed && rejected_duplicate);
+	QTRY_VERIFY(editor_opened);
+	QVERIFY(renamed && rejected_duplicate);
 	QCOMPARE(model->getTable("public.contactPerson"), person);
 	QCOMPARE(person->getPrimaryKey()->getName(), QString("psn_"));
 	QCOMPARE(model->getTable("public.psn_status_d"), status);
@@ -9228,6 +9231,10 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 		const auto header_point = find_field(&TableView::moduleNameAt);
 		const auto mnemonic_point = find_field(&TableView::moduleMnemonicAt);
 		QVERIFY(!header_point.isNull() && !mnemonic_point.isNull());
+		const auto background = viewport->mapFromScene(bounds.center());
+		QVERIFY(viewport->viewport()->rect().contains(background));
+		QVERIFY(!external_view->moduleNameAt(viewport->mapToScene(background)));
+		QVERIFY(!external_view->moduleMnemonicAt(viewport->mapToScene(background)));
 		const auto edit_on_click = [&](const QPoint &point) {
 			bool opened = false;
 			QTimer poll;
@@ -9246,9 +9253,11 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 		};
 		edit_on_click(header_point);
 		edit_on_click(mnemonic_point);
-		QCOMPARE(window.getModelCount(), 1);
-		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, header_point);
 		QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, header_point);
+		QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, mnemonic_point);
+		QCOMPARE(window.getModelCount(), 1);
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, background);
+		QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, background);
 		QCOMPARE(window.getModelCount(), 2);
 		auto *source = window.getCurrentModel();
 		QVERIFY(source != local_model);
@@ -9261,8 +9270,8 @@ void ModelWidgetTest::importsAndEditsExternalWithDependentKeys() try
 		static_cast<TableView *>(source_table->getOverlyingObject())->setSelected(false);
 		models->setCurrentIndex(0);
 		QCOMPARE(window.getCurrentModel(), local_model);
-		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, mnemonic_point);
-		QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, mnemonic_point);
+		QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, background);
+		QTest::mouseDClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, background);
 		QCOMPARE(window.getCurrentModel(), source);
 		QCOMPARE(window.getModelCount(), 2);
 		QTRY_COMPARE(source->getSelectedObjects(), (std::vector<BaseObject *>{source_table}));
