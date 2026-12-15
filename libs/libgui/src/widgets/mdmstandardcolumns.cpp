@@ -269,11 +269,21 @@ bool Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operati
 		return true;
 	}
 	auto old_elements = existing->getExcludeElements();
-	if(std::equal(old_elements.begin(), old_elements.end(), draft.elements.begin(), draft.elements.end()))
+	const auto same_element = [](ExcludeElement saved, ExcludeElement &expected) {
+		// DBM omits the direction and NULL placement when sorting is disabled.
+		if(!saved.isSortingEnabled() && !expected.isSortingEnabled())
+		{
+			saved.setSortingAttribute(Element::AscOrder, expected.getSortingAttribute(Element::AscOrder));
+			saved.setSortingAttribute(Element::NullsFirst, expected.getSortingAttribute(Element::NullsFirst));
+		}
+		return saved == expected;
+	};
+	const bool needs_extension = draft.needs_btree_gist && !model->getExtension("btree_gist");
+	if(!needs_extension && std::equal(old_elements.begin(), old_elements.end(), draft.elements.begin(), draft.elements.end(), same_element))
 		return false;
 	if(existing->isProtected() || existing->isAddedByRelationship())
 		throw Exception(tr("The standard effectivity constraint is protected."), ErrorCode::RemProtectedObject, PGM_FUNC, PGM_FILE, PGM_LINE);
-	if(draft.needs_btree_gist && !model->getExtension("btree_gist"))
+	if(needs_extension)
 	{
 		auto extension = std::make_unique<Extension>();
 		extension->setName("btree_gist");

@@ -9638,6 +9638,22 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		add_column(translation, "name", "varchar(120)", true);
 		add_column(translation, "createdDati", "timestamptz", false);
 		add_column(translation, "changedDati", "timestamptz", true);
+		auto *subscription = add_table("subscription", "sub_", "bigint");
+		add_primary(subscription);
+		add_column(subscription, "effectiveDati", "timestamptz", true);
+		add_column(subscription, "expiryDati", "timestamptz", false);
+		auto *no_overlap = new Constraint;
+		no_overlap->setName("sub_effectivnes_e");
+		no_overlap->setConstraintType(ConstraintType::Exclude);
+		no_overlap->setIndexType(IndexingType::Gist);
+		ExcludeElement period;
+		period.setExpression("tstzrange(\"effectiveDati\", \"expiryDati\", '[)')");
+		auto *overlap = Mdm::systemOperator(&model, "&&", PgSqlType("anyrange"), PgSqlType("anyrange"));
+		QVERIFY(overlap);
+		period.setOperator(overlap);
+		no_overlap->addExcludeElement(period);
+		subscription->addConstraint(no_overlap);
+		add_column(subscription, "cus__", "bigint", true);
 		model.saveModel(filename, SchemaParser::XmlCode);
 
 		ModelWidget widget;
@@ -9676,7 +9692,7 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(!existing_table->getIndex("acc_stdusr_created_f"));
 		QVERIFY(!existing_table->getIndex("acc_stdusr_changed_f"));
 		QVERIFY(!invoice->getConstraint("inv_stdusr_created"));
-		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(4));
+		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(5));
 		auto *user = verified->getTable("public.std_user");
 		QVERIFY(user);
 		auto *audit_link = verified->getRelationship(existing_table, user, existing_keys.front());
@@ -9708,6 +9724,13 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(repairs->toPlainText().contains("inv_customer_i"));
 		QVERIFY(repairs->toPlainText().contains("inv_valid_c"));
 		QVERIFY(repairs->toPlainText().contains("Made column name nullable"));
+		QVERIFY(repairs->toPlainText().contains("Updated the ownership columns of effectivity constraint sub_effectivnes_e."));
+		auto *verified_subscription = verified->getTable("public.subscription");
+		QVERIFY(verified_subscription);
+		auto *effectivity = Mdm::standardEffectivityConstraint(verified_subscription);
+		QVERIFY(effectivity);
+		QCOMPARE(effectivity->getExcludeElements().size(), size_t(2));
+		QCOMPARE(effectivity->getExcludeElement(0).getColumn(), verified_subscription->getColumn("cus__"));
 		QVERIFY(repairs->toPlainText().contains("inv_stdusr_approver"));
 		QVERIFY(!repairs->toPlainText().contains("stdusr_created"));
 		QVERIFY(!repairs->toPlainText().contains("stdusr_changed"));
@@ -9726,6 +9749,18 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(repairs->toPlainText().contains("No changes were applied"));
 		QVERIFY(!report->toPlainText().contains("language codes"));
 		dialog->close();
+
+		const auto saved_file = directory.filePath("verified.dbm");
+		widget.saveModel(saved_file);
+		ModelWidget reopened;
+		reopened.getDatabaseModel()->createSystemObjects(false);
+		reopened.loadModel(saved_file);
+		QVERIFY(!reopened.isModified());
+		auto *reopened_table = reopened.getDatabaseModel()->getTable("public.subscription");
+		QVERIFY(reopened_table);
+		auto *reopened_effectivity = Mdm::standardEffectivityConstraint(reopened_table);
+		QVERIFY(reopened_effectivity);
+		QCOMPARE(reopened_effectivity->getSourceCode(SchemaParser::SqlCode), effectivity->getSourceCode(SchemaParser::SqlCode));
 
 		DatabaseModel original;
 		original.createSystemObjects(false);
