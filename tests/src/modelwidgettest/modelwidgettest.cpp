@@ -9659,6 +9659,8 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		auto *language = verified->getTable("public.category_l");
 		QVERIFY(language);
 		QVERIFY(language->getConstraint("cat_l_language_u"));
+		for(auto *object : *language->getObjectList(ObjectType::Constraint))
+			QVERIFY(static_cast<Constraint *>(object)->getConstraintType() != ConstraintType::Check);
 		QVERIFY(language->getColumn("cat__")->isNotNull());
 		QVERIFY(language->getColumn("languageCode")->isNotNull());
 		QVERIFY(!language->getColumn("name")->isNotNull());
@@ -9700,7 +9702,8 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QCOMPARE(tabs->count(), 2);
 		auto *report = tabs->findChild<QPlainTextEdit *>("mdm_verification_problems");
 		auto *repairs = tabs->findChild<QPlainTextEdit *>("mdm_verification_repairs");
-		QVERIFY(report && report->toPlainText().contains("language codes"));
+		QVERIFY(report);
+		QVERIFY(!report->toPlainText().contains("language codes"));
 		QVERIFY(repairs && repairs->toPlainText().contains(fk_name));
 		QVERIFY(repairs->toPlainText().contains("inv_customer_i"));
 		QVERIFY(repairs->toPlainText().contains("inv_valid_c"));
@@ -9721,7 +9724,7 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QCOMPARE(tabs->currentWidget(), repairs);
 		QVERIFY(tabs->tabText(1).contains("(0)"));
 		QVERIFY(repairs->toPlainText().contains("No changes were applied"));
-		QVERIFY(report->toPlainText().contains("language codes"));
+		QVERIFY(!report->toPlainText().contains("language codes"));
 		dialog->close();
 
 		DatabaseModel original;

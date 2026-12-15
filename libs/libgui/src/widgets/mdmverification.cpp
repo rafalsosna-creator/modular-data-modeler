@@ -310,14 +310,6 @@ class Verifier
 			auto type = language->getType();
 			if(type.getTypeName(false) != QStringLiteral("character varying") && type.getTypeName(false) != QStringLiteral("varchar"))
 				problem(table, tr("The languageCode column must use varchar."));
-			const auto has_language_check = [](TableObject *object) {
-				auto *check = static_cast<Constraint *>(object);
-				return check->getConstraintType() == ConstraintType::Check && !check->isSQLDisabled() &&
-					   check->getExpression().contains(QStringLiteral("languageCode"));
-			};
-			const auto &constraints = *table->getObjectList(ObjectType::Constraint);
-			if(std::none_of(constraints.begin(), constraints.end(), has_language_check))
-				problem(table, tr("Add a CHECK for the configured non-main language codes."));
 		}
 		else
 			problem(table, tr("The translation table needs both the owner key and languageCode."));
