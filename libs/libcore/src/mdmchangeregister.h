@@ -2,6 +2,7 @@
 #ifndef MDMCHANGEREGISTER_H
 #define MDMCHANGEREGISTER_H
 
+#include <QDateTime>
 #include <QList>
 #include <QSet>
 #include <QStringList>
@@ -25,6 +26,7 @@ struct MigrationEntry
 {
 	QString id, kind, table, object, before, after, instruction;
 	bool active = true;
+	QDateTime created_at, instruction_changed_at;
 	MigrationTableStatus table_status = MigrationTableStatus::Existing;
 };
 

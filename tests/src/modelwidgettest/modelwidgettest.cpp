@@ -9986,7 +9986,15 @@ void ModelWidgetTest::changeRegisterPanelEditsAndRestoresTables()
 	live->setName("revisedInvoice");
 	auto &reg = model->getDatabaseModel()->getChangeRegister();
 	reg.refresh();
+	const auto rename_created = reg.entries(false).constFirst().created_at;
+	QVERIFY(rename_created.isValid());
+	QCOMPARE(rename_created.timeSpec(), Qt::UTC);
+	QCOMPARE(rename_created.time().second(), 0);
+	QCOMPARE(rename_created.time().msec(), 0);
 	const auto free = reg.addInstruction("Normalize old records.");
+	const auto free_created = reg.entries(false).constLast().created_at;
+	QVERIFY(free_created.isValid());
+	QCOMPARE(reg.entries(false).constLast().instruction_changed_at, free_created);
 	model->setModified(true);
 
 	auto *button = window.findChild<QPushButton *>("change_register_btn");
@@ -10019,6 +10027,8 @@ void ModelWidgetTest::changeRegisterPanelEditsAndRestoresTables()
 		QVERIFY(details && instruction);
 		QVERIFY(details->toPlainText().contains("public.invoice"));
 		QVERIFY(details->toPlainText().contains("revisedInvoice"));
+		QVERIFY(details->toPlainText().contains("Entry created on "));
+		QVERIFY(details->toPlainText().contains("Instruction last changed on —"));
 		instruction->setPlainText("Preserve the invoice history.");
 		saw_details = true;
 		dialog->accept();
@@ -10028,6 +10038,22 @@ void ModelWidgetTest::changeRegisterPanelEditsAndRestoresTables()
 	QTest::mouseDClick(rename_card, Qt::LeftButton, Qt::NoModifier, rename_card->rect().center());
 	QVERIFY(saw_details);
 	QCOMPARE(reg.entries(false).at(1).instruction, QString("Preserve the invoice history."));
+	QCOMPARE(reg.entries(false).at(1).created_at, rename_created);
+	const auto rename_instruction_changed = reg.entries(false).at(1).instruction_changed_at;
+	QVERIFY(rename_instruction_changed.isValid());
+	QCOMPARE(rename_instruction_changed.timeSpec(), Qt::UTC);
+	QCOMPARE(rename_instruction_changed.time().second(), 0);
+	QCOMPARE(reg.entries(false).constFirst().created_at, free_created);
+	model->getDatabaseModel()->saveModel(filename, SchemaParser::XmlCode);
+	DatabaseModel reopened;
+	reopened.createSystemObjects(false);
+	reopened.loadModel(filename);
+	const auto reopened_entries = reopened.getChangeRegister().entries(false);
+	QCOMPARE(reopened_entries.size(), 2);
+	QCOMPARE(reopened_entries.at(0).id, free);
+	QCOMPARE(reopened_entries.at(0).instruction_changed_at, free_created);
+	QCOMPARE(reopened_entries.at(1).created_at, rename_created);
+	QCOMPARE(reopened_entries.at(1).instruction_changed_at, rename_instruction_changed);
 	auto *status = cards->itemWidget(cards->item(1))->findChild<QLabel *>("mdm_register_instruction_badge");
 	QVERIFY(status && status->text() == "Migration instruction added");
 	QVERIFY(!panel->findChild<QAbstractButton *>("mdm_register_clear"));
@@ -10037,11 +10063,18 @@ void ModelWidgetTest::changeRegisterPanelEditsAndRestoresTables()
 	QVERIFY(!free_card->findChild<QToolButton *>("mdm_register_remove"));
 	cards->setCurrentRow(0);
 	QTimer::singleShot(0, &window, [] {
-		auto *dialog = QApplication::activeModalWidget();
-		if(auto *remove = dialog ? dialog->findChild<QPushButton *>("mdm_register_remove") : nullptr)
-			remove->click();
-		else if(auto *editor = qobject_cast<QDialog *>(dialog))
-			editor->reject();
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!dialog)
+			return;
+		auto cancel = qScopeGuard([&] { dialog->reject(); });
+		auto *details = dialog->findChild<QPlainTextEdit *>("mdm_register_change_details");
+		QVERIFY(details);
+		QVERIFY(details->toPlainText().contains("Entry created on "));
+		QVERIFY(!details->toPlainText().contains("Instruction last changed on —"));
+		auto *remove = dialog->findChild<QPushButton *>("mdm_register_remove");
+		QVERIFY(remove);
+		cancel.dismiss();
+		remove->click();
 	});
 	QTest::mouseDClick(free_card, Qt::LeftButton, Qt::NoModifier, free_card->rect().center());
 	QCOMPARE(cards->count(), 1);

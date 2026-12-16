@@ -56,6 +56,17 @@ QString tr(const char *text)
 	return QCoreApplication::translate("MdmChangeRegister", text);
 }
 
+QDateTime registerMinute(const QDateTime &value)
+{
+	if(!value.isValid())
+		return {};
+	auto utc = value.toUTC();
+	utc.setTime(QTime(utc.time().hour(), utc.time().minute()));
+	return utc;
+}
+
+const auto timestamp_format = QStringLiteral("yyyy-MM-dd'T'HH:mm'Z'");
+
 bool namespaceDescendant(Table *table, Table *ancestor)
 {
 	if(table == ancestor || table->getSchema() != ancestor->getSchema())
@@ -357,17 +368,21 @@ struct Mdm::ChangeRegister::Data
 				const QString &before, const QString &after, bool exists, bool active)
 	{
 		const auto id = entity_id + ':' + kind;
-		if(!exists && changes.value(id).instruction.isEmpty())
+		const auto previous = changes.constFind(id);
+		const bool inserted = previous == changes.cend();
+		if(!exists && (inserted || previous->instruction.isEmpty()))
 		{
 			changes.remove(id);
 			order.removeAll(id);
 			return;
 		}
-		if(!changes.contains(id))
+		if(inserted)
 			order.append(id);
-		auto instruction = changes.value(id).instruction;
+		const auto instruction = inserted ? QString() : previous->instruction;
+		const auto created_at = inserted ? registerMinute(QDateTime::currentDateTimeUtc()) : previous->created_at;
+		const auto instruction_changed_at = inserted ? QDateTime() : previous->instruction_changed_at;
 		changes.insert(id, {id, kind, table.original_name.isEmpty() ? table.name : table.original_name,
-							object, before, after, instruction, active && exists});
+							object, before, after, instruction, active && exists, created_at, instruction_changed_at});
 	}
 
 	void scanStandalone(bool baseline)
@@ -533,6 +548,10 @@ struct Mdm::ChangeRegister::Data
 			xml.writeAttribute("kind", entry.kind);
 			xml.writeAttribute("sequence", QString::number(position + 1));
 			xml.writeAttribute("active", entry.active ? "true" : "false");
+			if(entry.created_at.isValid())
+				xml.writeAttribute("created-at", entry.created_at.toString(timestamp_format));
+			if(entry.instruction_changed_at.isValid())
+				xml.writeAttribute("instruction-changed-at", entry.instruction_changed_at.toString(timestamp_format));
 			if(!entry.before.isEmpty())
 				xml.writeAttribute("before", entry.before);
 			if(!entry.after.isEmpty())
@@ -554,6 +573,9 @@ struct Mdm::ChangeRegister::Data
 		const auto position = attributes.value("sequence").toInt();
 		const bool active = attributes.value("active") != QLatin1String("false");
 		const auto before = attributes.value("before").toString(), after = attributes.value("after").toString();
+		const auto created_at = registerMinute(QDateTime::fromString(attributes.value("created-at").toString(), Qt::ISODate));
+		const auto instruction_changed_at =
+			registerMinute(QDateTime::fromString(attributes.value("instruction-changed-at").toString(), Qt::ISODate));
 		auto note = xml.readElementText();
 		if(id.isEmpty() || position <= 0 || sequence.contains(position) || changes.contains(id))
 		{
@@ -563,7 +585,7 @@ struct Mdm::ChangeRegister::Data
 		sequence.insert(position, id);
 		changes.insert(id, {id, kind, attributes.hasAttribute("table") ? attributes.value("table").toString() : table,
 							 attributes.hasAttribute("object") ? attributes.value("object").toString() : object,
-							 before, after, note, active});
+							 before, after, note, active, created_at, instruction_changed_at});
 	}
 };
 
@@ -899,15 +921,20 @@ QString Mdm::ChangeRegister::toggleTableDraft(Table *table)
 QString Mdm::ChangeRegister::addInstruction(const QString &instruction)
 {
 	const auto id = data->newId() + ':' + instruction_kind;
-	data->changes.insert(id, {id, instruction_kind, {}, {}, {}, {}, instruction, true});
+	const auto now = registerMinute(QDateTime::currentDateTimeUtc());
+	data->changes.insert(id, {id, instruction_kind, {}, {}, {}, {}, instruction, true,
+							 now, instruction.isEmpty() ? QDateTime() : now});
 	data->order.append(id);
 	return id;
 }
 
 void Mdm::ChangeRegister::setInstruction(const QString &id, const QString &instruction)
 {
-	if(auto entry = data->changes.find(id); entry != data->changes.end())
+	if(auto entry = data->changes.find(id); entry != data->changes.end() && entry->instruction != instruction)
+	{
 		entry->instruction = instruction;
+		entry->instruction_changed_at = registerMinute(QDateTime::currentDateTimeUtc());
+	}
 }
 
 void Mdm::ChangeRegister::removeInstruction(const QString &id)

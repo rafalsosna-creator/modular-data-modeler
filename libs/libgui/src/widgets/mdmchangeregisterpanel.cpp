@@ -14,6 +14,7 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QListWidget>
+#include <QLocale>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
@@ -57,6 +58,15 @@ QString operationLabel(const QString &kind)
 QString changeDetails(const Mdm::MigrationEntry &entry)
 {
 	QStringList lines{operationLabel(entry.kind), entry.active ? registerText("Active") : registerText("Inactive")};
+	const auto local_time = [](const QDateTime &value) {
+		if(!value.isValid())
+			return QStringLiteral("—");
+		const auto local = value.toLocalTime();
+		const QLocale locale;
+		return locale.toString(local.date(), QLocale::ShortFormat) + ' ' + locale.toString(local.time(), "HH:mm");
+	};
+	lines << registerText("Entry created on %1").arg(local_time(entry.created_at))
+		  << registerText("Instruction last changed on %1").arg(local_time(entry.instruction_changed_at));
 	if(!entry.table.isEmpty())
 		lines << registerText("Table: %1").arg(entry.table);
 	if(!entry.object.isEmpty())
@@ -408,14 +418,11 @@ void Mdm::ChangeRegisterPanel::editSelection()
 	dialog.setWindowTitle(registerText("Migration instruction"));
 	dialog.resize(580, 475);
 	auto *layout = new QVBoxLayout(&dialog);
-	if(selected.kind != "instruction" || !selected.table.isEmpty() || !selected.object.isEmpty())
-	{
-		layout->addWidget(new QLabel(registerText("Change details"), &dialog));
-		auto *details = new QPlainTextEdit(changeDetails(selected), &dialog);
-		details->setObjectName("mdm_register_change_details");
-		details->setReadOnly(true);
-		layout->addWidget(details);
-	}
+	layout->addWidget(new QLabel(registerText("Change details"), &dialog));
+	auto *details = new QPlainTextEdit(changeDetails(selected), &dialog);
+	details->setObjectName("mdm_register_change_details");
+	details->setReadOnly(true);
+	layout->addWidget(details);
 	auto *label = new QLabel(registerText("Migration instruction"), &dialog);
 	auto *text = new QPlainTextEdit(selected.instruction, &dialog);
 	text->setObjectName("mdm_register_instruction");

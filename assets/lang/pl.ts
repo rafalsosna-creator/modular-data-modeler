@@ -15739,6 +15739,8 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmChangeRegister</name>
+    <message><source>Entry created on %1</source><translation>Wpis utworzono %1</translation></message>
+    <message><source>Instruction last changed on %1</source><translation>Ostatnia zmiana instrukcji %1</translation></message>
     <message><source>New</source><translation>Nowa</translation></message>
     <message><source>Draft</source><translation>Szkic</translation></message>
     <message><source>↳ Draft</source><translation>↳ Szkic</translation></message>
