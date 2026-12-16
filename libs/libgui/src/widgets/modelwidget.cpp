@@ -23,7 +23,6 @@
 #include "modelwidget.h"
 #include "mdmstandardcolumns.h"
 #include "mdmchangeregister.h"
-#include "mdmchangeregisterdialog.h"
 #include <QDialogButtonBox>
 #include <QPlainTextEdit>
 #include <QTabWidget>
@@ -953,6 +952,17 @@ void ModelWidget::setModified(bool value)
 	emit s_modelModified(value);
 }
 
+void ModelWidget::toggleMigrationDraft(Table *table)
+{
+	const auto error = db_model->getChangeRegister().toggleTableDraft(table);
+	if(!error.isEmpty())
+	{
+		Messagebox::alert(error);
+		return;
+	}
+	setModified(true);
+}
+
 void ModelWidget::resizeEvent(QResizeEvent *)
 {
 	zoom_info_lbl->move((this->width()/2) - (zoom_info_lbl->width()/2),
@@ -1294,6 +1304,11 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 	{
 		if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()))
 		{
+			if(!db_model->isProtected() && !table->getUnderlyingObject()->isProtected() &&
+				table->migrationStatusControlAt(position))
+				return {table, ColumnField::Name, DiagramTableField::MigrationStatus};
+			if(!db_model->isProtected() && table->rootVisibilityControlAt(position))
+				return {table, ColumnField::Name, DiagramTableField::RootVisibility};
 			if(!table->getUnderlyingObject()->isProtected() && table->translationControlAt(position))
 				return {table, ColumnField::Type};
 			const auto [catalog, relation, translation] = table->catalogControlAt(position);
@@ -1419,11 +1434,8 @@ void ModelWidget::editDiagramTranslation(Table *table)
 		return;
 	try
 	{
-		const bool had_extension = Mdm::languageExtensionOf(table);
 		if(!Mdm::createModule(this, db_model, op_list, table->getSchema(), table->getPosition(), active_scene_idx, {}, table))
 			return;
-		if(had_extension && !Mdm::languageExtensionOf(table))
-			emit s_objectRemoved();
 		scene->refreshModuleMemberships();
 		setModified(true);
 		emit s_objectModified();
@@ -1672,7 +1684,18 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 		}
 		if(auto *table = qobject_cast<TableView *>(pressed.view.data()))
 		{
-			if(pressed.table_field == DiagramTableField::FoldedCatalogName)
+			if(pressed.table_field == DiagramTableField::RootVisibility)
+			{
+				auto *root = static_cast<Table *>(table->getUnderlyingObject());
+				op_list->registerObject(root, Operation::ObjModified);
+				Mdm::setRootHidden(root, true);
+				table->refreshRootVisibility();
+				setModified(true);
+				emit s_objectModified();
+			}
+			else if(pressed.table_field == DiagramTableField::MigrationStatus)
+				toggleMigrationDraft(static_cast<Table *>(table->getUnderlyingObject()));
+			else if(pressed.table_field == DiagramTableField::FoldedCatalogName)
 				showObjectForm(ObjectType::Table, table->getUnderlyingObject());
 			else if(pressed.field == ColumnField::Type)
 				editDiagramTranslation(dynamic_cast<Table *>(table->getUnderlyingObject()));
@@ -4474,6 +4497,17 @@ void ModelWidget::saveModel(const QString &filename)
 	}
 }
 
+void ModelWidget::loadProjectionCopy(const QString &copy, const QString &original_filename)
+{
+	db_model->createSystemObjects(false);
+	loadModel(copy, false);
+	if(auto *schema = db_model->getSchema("public"))
+		schema->setSystemObject(true);
+	filename = original_filename;
+	restoreLastCanvasPosition();
+	setModified(true);
+}
+
 QString ModelWidget::getFilename()
 {
 	return this->filename;
@@ -4731,6 +4765,8 @@ void ModelWidget::showObjectForm(ObjectType obj_type, BaseObject *object, BaseOb
 
 			if(obj_type==ObjectType::Column)
 			{
+				if(object && Mdm::isAuditColumn(object->getName()))
+					return;
 				auto *module = dynamic_cast<Table *>(parent_obj);
 				if(!object && Mdm::canAddColumn(module))
 				{
@@ -4746,7 +4782,11 @@ void ModelWidget::showObjectForm(ObjectType obj_type, BaseObject *object, BaseOb
 				res=openEditingForm<Column, ColumnWidget, BaseObject>(object, parent_obj);
 			}
 			else
+			{
+				if(Mdm::isAuditForeignKey(dynamic_cast<Constraint *>(object)))
+					return;
 				res=openEditingForm<Constraint, ConstraintWidget, BaseObject>(object, parent_obj);
+			}
 
 			if(res==QDialog::Accepted)
 			{
@@ -5045,6 +5085,9 @@ void ModelWidget::handleObjectSchemaChanged(BaseObject *object, Operation::OperT
 
 	if(!graph_obj || op_type != Operation::ObjModified)
 		return;
+	if(auto *table = dynamic_cast<Table *>(graph_obj); Mdm::isRootModule(table))
+		if(auto *view = dynamic_cast<TableView *>(table->getOverlyingObject()))
+			view->refreshRootVisibility();
 
 	ObjectType obj_type = graph_obj->getObjectType();
 	DatabaseModel::SegmentationMode seg_mode = db_model->getSegmentationMode();
@@ -6406,6 +6449,21 @@ void ModelWidget::removeObjects(bool cascade)
 
 	if(!sel_objs.empty())
 	{
+		if(std::any_of(sel_objs.begin(), sel_objs.end(), [](BaseObject *selected) {
+			return (dynamic_cast<Column *>(selected) && Mdm::isAuditColumn(selected->getName())) ||
+				Mdm::isAuditForeignKey(dynamic_cast<Constraint *>(selected));
+		}))
+		{
+			Messagebox::alert(tr("Audit columns and their foreign keys are managed automatically."));
+			return;
+		}
+		if(std::any_of(sel_objs.begin(), sel_objs.end(), [](BaseObject *selected) {
+			return Mdm::isLanguageExtension(dynamic_cast<Table *>(selected));
+		}))
+		{
+			Messagebox::alert(tr("Delete the main table to remove its language extension."));
+			return;
+		}
 		if(std::any_of(sel_objs.begin(), sel_objs.end(), [](BaseObject *selected) {
 			auto *part = dynamic_cast<TableObject *>(selected);
 			return part && Mdm::isExternal(part->getParentTable());
@@ -8000,11 +8058,6 @@ void ModelWidget::verifyMdm()
 	mdm_verification = Mdm::verify(db_model);
 	if(!mdm_verification.repairs.isEmpty())
 		setModified(true);
-}
-
-void ModelWidget::showMdmChangeRegister()
-{
-	Mdm::showChangeRegister(this);
 }
 
 void ModelWidget::showMdmVerification()

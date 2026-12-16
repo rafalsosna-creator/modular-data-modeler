@@ -112,6 +112,8 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 	QFormLayout layout(&form);
 	QLineEdit name;
 	name.setObjectName("mdm_constraint_name");
+	if(type == ConstraintType::Unique && selection.columns.size() == 1)
+		name.setText(selection.columns.front()->getName());
 	QLabel preview;
 	preview.setObjectName("mdm_constraint_name_preview");
 	preview.setTextFormat(Qt::PlainText);
@@ -309,6 +311,14 @@ void Mdm::addConstraint(DatabaseModel *model, OperationList *operations, Table *
 			model->removeExtension(gist.get());
 		throw;
 	}
+	// MAM repairs made while opening a model have no undo list.
+	if(!operations)
+	{
+		gist.release();
+		constraint.release();
+		return;
+	}
+
 	const bool start_chain = gist && !operations->isOperationChainStarted();
 	if(start_chain)
 		operations->startOperationChain();

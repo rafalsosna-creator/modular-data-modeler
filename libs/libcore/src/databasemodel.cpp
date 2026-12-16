@@ -104,6 +104,8 @@ QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, cons
 				entry.insert("size", QJsonArray{layout.table_size.width(), layout.table_size.height()});
 			if(type == ObjectType::Table && layout.catalog_folded)
 				entry.insert("catalog-folded", true);
+			if(type == ObjectType::Table && layout.root_hidden)
+				entry.insert("root-hidden", *layout.root_hidden);
 			if(layout.external_table)
 			{
 				QJsonObject external;
@@ -222,6 +224,8 @@ void applyDiagramLayout(DatabaseModel *model, const QString &filename, const QJs
 			object->setSQLDisabled(true);
 		}
 		layout.catalog_folded = type == ObjectType::Table && entry.value("catalog-folded").toBool();
+		if(type == ObjectType::Table && entry.value("root-hidden").isBool())
+			layout.root_hidden = entry.value("root-hidden").toBool();
 		const auto size = entry.value("size").toArray();
 		const double width = size.at(0).toDouble(-1), height = size.at(1).toDouble(-1);
 		if(width > 0 && height > 0 && std::isfinite(width) && std::isfinite(height))
@@ -369,8 +373,8 @@ DatabaseModel::DatabaseModel() : change_register(std::make_unique<Mdm::ChangeReg
 		{ ObjectType::Table, std::bind(&DatabaseModel::createTable, this) },
 		{ ObjectType::View, std::bind(&DatabaseModel::createView, this) },
 		{ ObjectType::Textbox, std::bind(&DatabaseModel::createTextbox, this) },
-		{ ObjectType::Trigger, std::bind(&DatabaseModel::createTrigger, this) },
-		{ ObjectType::Index, std::bind(&DatabaseModel::createIndex, this) },
+		{ ObjectType::Trigger, [this] { return createTrigger(); } },
+		{ ObjectType::Index, [this] { return createIndex(); } },
 		{ ObjectType::Column, std::bind(&DatabaseModel::createColumn, this) },
 		{ ObjectType::Rule, std::bind(&DatabaseModel::createRule, this) },
 		{ ObjectType::Relationship, std::bind(&DatabaseModel::createRelationship, this) },
@@ -3960,6 +3964,10 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 		xmlparser.loadXMLFile(filename);
 		const auto diagram_layout = readDiagramLayout(xmlparser.getXMLBuffer());
 		change_register_source = xmlparser.getXMLBuffer();
+		static const QRegularExpression projection_marker(QStringLiteral("<!-- pgmodeler-mdm-migration-projection ([A-Za-z0-9+/=]+) -->"));
+		const auto projection_match = projection_marker.match(change_register_source);
+		migration_projection = projection_match.hasMatch() ?
+			QJsonDocument::fromJson(QByteArray::fromBase64(projection_match.captured(1).toLatin1())).object() : QJsonObject{};
 
 		//Gets the basic model information
 		xmlparser.getElementAttributes(attribs);
@@ -6392,7 +6400,7 @@ QString DatabaseModel::getAlterCode(BaseObject *object)
 	}
 }
 
-Index *DatabaseModel::createIndex()
+Index *DatabaseModel::createIndex(BaseTable *parent)
 {
 	attribs_map attribs;
 	Index *index=nullptr;
@@ -6404,7 +6412,7 @@ Index *DatabaseModel::createIndex()
 	{
 		xmlparser.getElementAttributes(attribs);
 
-		table=dynamic_cast<BaseTable *>(getObject(attribs[Attributes::Table], ObjectType::Table));
+		table = parent ? parent : dynamic_cast<BaseTable *>(getObject(attribs[Attributes::Table], ObjectType::Table));
 
 		if(!table)
 			table=dynamic_cast<BaseTable *>(getObject(attribs[Attributes::Table], ObjectType::View));
@@ -6569,7 +6577,7 @@ Rule *DatabaseModel::createRule()
 	return rule;
 }
 
-Trigger *DatabaseModel::createTrigger()
+Trigger *DatabaseModel::createTrigger(BaseTable *parent)
 {
 	attribs_map attribs;
 	Trigger *trigger=nullptr;
@@ -6586,10 +6594,11 @@ Trigger *DatabaseModel::createTrigger()
 	{
 		xmlparser.getElementAttributes(attribs);
 
+		table = parent;
 		for(auto &type : table_types)
 		{
-			table = dynamic_cast<BaseTable *>(getObject(attribs[Attributes::Table], type));
 			if(table) break;
+			table = dynamic_cast<BaseTable *>(getObject(attribs[Attributes::Table], type));
 		}
 
 		if(!table)
@@ -9060,7 +9069,12 @@ void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType de
 				// Older pgModeler releases assume the model root is the document's last node.
 				const auto root = contents.indexOf("<dbmodel");
 				if(root >= 0)
-					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes) + change_register->save());
+					{
+					auto metadata = migration_projection.isEmpty() ? QByteArray{} :
+						"<!-- pgmodeler-mdm-migration-projection " +
+						QJsonDocument(migration_projection).toJson(QJsonDocument::Compact).toBase64() + " -->\n";
+					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes) + change_register->save() + metadata);
+				}
 			}
 			UtilsNs::saveFile(filename, contents);
 

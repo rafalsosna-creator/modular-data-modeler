@@ -5,6 +5,7 @@
 #include <QStringList>
 
 class DatabaseModel;
+class Table;
 
 namespace Mdm
 {
@@ -14,7 +15,7 @@ struct Verification
 	QStringList problems;
 };
 
-Verification verify(DatabaseModel *model);
+Verification verify(DatabaseModel *model, Table *only = nullptr);
 }
 
 #endif

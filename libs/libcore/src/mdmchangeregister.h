@@ -3,19 +3,29 @@
 #define MDMCHANGEREGISTER_H
 
 #include <QList>
+#include <QSet>
 #include <QStringList>
+#include <functional>
 #include <memory>
 #include "coreglobal.h"
 
 class DatabaseModel;
+class BaseObject;
 class Table;
+class OperationList;
+enum class ObjectType: unsigned;
 
 namespace Mdm
 {
+enum class MigrationTableStatus { Existing, New, Draft, InheritedDraft };
+
+__libcore QString migrationTableStatusLabel(MigrationTableStatus status);
+
 struct MigrationEntry
 {
 	QString id, kind, table, object, before, after, instruction;
 	bool active = true;
+	MigrationTableStatus table_status = MigrationTableStatus::Existing;
 };
 
 class __libcore ChangeRegister
@@ -30,12 +40,30 @@ class __libcore ChangeRegister
 		bool refresh(bool restore_column_order = false);
 		void rememberRemoval(Table *table);
 		QList<MigrationEntry> entries(bool show_inactive) const;
+		MigrationTableStatus tableStatus(Table *table) const;
+		QString toggleTableDraft(Table *table);
 		QString addInstruction(const QString &instruction);
 		void setInstruction(const QString &id, const QString &instruction);
 		void removeInstruction(const QString &id);
 		void move(const QString &id, const QString &relative_to);
-		Table *restoreTable(const QString &id);
+		bool canRestoreTable(const QString &id) const;
+		Table *restoreTable(const QString &id, OperationList *operations = nullptr);
+		bool canRevert(const QString &id) const;
+		Table *revert(const QString &id, OperationList *operations = nullptr,
+			const std::function<void(Table *, const QString &, const QString &)> &rename_module = {});
 		void clear();
+		QString originalTableName(Table *table) const;
+		QString originalKeyName(Table *table) const;
+		bool keepWhenRemoved(Table *table);
+		bool isDeletedInDraft(const QString &name) const;
+		QString deletedTableKeyName(const QString &name) const;
+		void acceptProjectedTableDeletion(const QString &name);
+		void rebaseColumns(Table *live, Table *projected, QStringList &actions, QStringList *warnings = nullptr);
+		void acceptProjectedTable(Table *table);
+		void acceptProjectedDeclaration(BaseObject *object);
+		void forgetProjectedDeclaration(BaseObject *object);
+		bool rebaseProjectedDeclaration(BaseObject *projected, const QSet<QString> &projected_names, QStringList &actions);
+		bool acceptProjectedDeclarationRemoval(ObjectType type, const QString &name, QStringList &actions);
 
 	private:
 		struct Data;

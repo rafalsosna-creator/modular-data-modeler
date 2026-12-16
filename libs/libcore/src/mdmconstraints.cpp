@@ -208,7 +208,7 @@ Constraint *Mdm::standardDictionaryUnique(Table *table, const QString &column_na
 	const auto module = describe(table);
 	if(!module || !table->getName().endsWith("_d") || (column_name != "name" && column_name != "ordinal"))
 		return nullptr;
-	auto *key = table->getConstraint(module->fullMnemonic() + '_' + column_name + "_u");
+	auto *key = table->getConstraint(module->fullMnemonic() + '_' + column_name + "_au");
 	return key && key->getConstraintType() == ConstraintType::Unique && key->getColumnCount(Constraint::SourceCols) == 1 &&
 			key->getColumn(0, Constraint::SourceCols) == table->getColumn(column_name) ? key : nullptr;
 }
@@ -216,13 +216,15 @@ Constraint *Mdm::standardDictionaryUnique(Table *table, const QString &column_na
 QString Mdm::effectivityConstraintName(Table *table)
 {
 	const auto module = describe(table);
-	return module ? module->fullMnemonic() + QStringLiteral("_effectivnes_e") : QString();
+	return module ? module->fullMnemonic() + QStringLiteral("_noOverlap_ae") : QString();
 }
 
 Constraint *Mdm::standardEffectivityConstraint(Table *table)
 {
 	const auto name = effectivityConstraintName(table);
 	auto *key = name.isEmpty() ? nullptr : table->getConstraint(name);
+	if(!key && !name.isEmpty())
+		key = table->getConstraint(name.chopped(QStringLiteral("_noOverlap_ae").size()) + QStringLiteral("_effectivnes_e"));
 	if(!key || key->getConstraintType() != ConstraintType::Exclude || key->getIndexType() != IndexingType::Gist ||
 			!key->getExpression().trimmed().isEmpty())
 		return nullptr;

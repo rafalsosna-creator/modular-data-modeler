@@ -3402,6 +3402,12 @@ Kolumny wskazywane: %2</translation>
 </context>
 <context>
     <name>DatabaseWidget</name>
+    <message><source>Root modules</source><translation>Moduły główne</translation></message>
+    <message><source>Table</source><translation>Tabela</translation></message>
+    <message><source>Mnemonic</source><translation>Mnemonik</translation></message>
+    <message><source>Diagram visibility</source><translation>Widoczność na diagramie</translation></message>
+    <message><source>Shown</source><translation>Widoczny</translation></message>
+    <message><source>Hidden</source><translation>Ukryty</translation></message>
     <message>
         <source>Attributes</source>
         <translation>Atrybuty</translation>
@@ -7668,6 +7674,8 @@ Komunikat zwrócony przez SZBD: `%1&apos;</translation>
 </context>
 <context>
     <name>MainWindow</name>
+    <message><source>Change register</source><translation>Rejestr zmian</translation></message>
+    <message><source>Toggle the change register panel</source><translation>Pokaż lub ukryj panel rejestru zmian</translation></message>
     <message><source>MDM verification</source><translation>Weryfikacja MDM</translation></message>
     <message><source>The source diagram is unavailable. %1</source><translation>Diagram źródłowy jest niedostępny. %1</translation></message>
     <message><source>The source diagram no longer contains %1.</source><translation>Diagram źródłowy nie zawiera już tabeli %1.</translation></message>
@@ -9626,6 +9634,8 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>ModelWidget</name>
+    <message><source>Audit columns and their foreign keys are managed automatically.</source><translation>Kolumny audytowe i ich klucze obce są zarządzane automatycznie.</translation></message>
+    <message><source>Delete the main table to remove its language extension.</source><translation>Aby usunąć tabelę językową, usuń jej tabelę główną.</translation></message>
     <message><source>MDM verification</source><translation>Weryfikacja MDM</translation></message>
     <message><source>Check again</source><translation>Sprawdź ponownie</translation></message>
     <message><source>Remaining problems (%1)</source><translation>Pozostałe problemy (%1)</translation></message>
@@ -15726,5 +15736,77 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     <message><source>Changed ON DELETE for foreign key %1 from %2 to %3.</source><translation>Zmieniono ON DELETE klucza obcego %1 z %2 na %3.</translation></message>
     <message><source>Added the btree_gist extension for constraint %1.</source><translation>Dodano rozszerzenie btree_gist dla ograniczenia %1.</translation></message>
     <message><source>Updated the ownership columns of effectivity constraint %1.</source><translation>Zaktualizowano kolumny własności w ograniczeniu obowiązywania %1.</translation></message>
+</context>
+<context>
+    <name>MdmChangeRegister</name>
+    <message><source>New</source><translation>Nowa</translation></message>
+    <message><source>Draft</source><translation>Szkic</translation></message>
+    <message><source>↳ Draft</source><translation>↳ Szkic</translation></message>
+    <message><source>This table cannot be edited.</source><translation>Tej tabeli nie można edytować.</translation></message>
+    <message><source>Only a new table can be marked as a draft.</source><translation>Tylko nową tabelę można oznaczyć jako szkic.</translation></message>
+    <message><source>Cannot mark %1 as a draft. The existing table %2 belongs to its namespace.</source><translation>Nie można oznaczyć %1 jako szkicu. Istniejąca tabela %2 należy do jego przestrzeni nazw.</translation></message>
+    <message><source>Revert change</source><translation>Cofnij zmianę</translation></message>
+    <message><source>The name %1 is already in use.</source><translation>Nazwa %1 jest już zajęta.</translation></message>
+    <message><source>A unique compatible foreign key target is required to restore %1.</source><translation>Aby przywrócić %1, model musi wskazywać jeden zgodny cel klucza obcego.</translation></message>
+    <message><source>Could not restore the language extension %1 for %2.</source><translation>Nie udało się przywrócić tabeli językowej %1 dla tabeli %2.</translation></message>
+    <message><source>Aligned column order for %1 with the projection.</source><translation>Dostosowano kolejność kolumn tabeli %1 do projekcji.</translation></message>
+    <message><source>Instruction</source><translation>Instrukcja</translation></message>
+    <message><source>Add table</source><translation>Dodanie tabeli</translation></message>
+    <message><source>Delete table</source><translation>Usunięcie tabeli</translation></message>
+    <message><source>Rename table</source><translation>Zmiana nazwy tabeli</translation></message>
+    <message><source>Add column</source><translation>Dodanie kolumny</translation></message>
+    <message><source>Delete column</source><translation>Usunięcie kolumny</translation></message>
+    <message><source>Rename column</source><translation>Zmiana nazwy kolumny</translation></message>
+    <message><source>Change type</source><translation>Zmiana typu</translation></message>
+    <message><source>Change type parameters</source><translation>Zmiana parametrów typu</translation></message>
+    <message><source>Change NOT NULL</source><translation>Zmiana wymaganej wartości</translation></message>
+    <message><source>Change identity</source><translation>Zmiana kolumny tożsamości</translation></message>
+    <message><source>Change constraint</source><translation>Zmiana ograniczenia</translation></message>
+    <message><source>Add constraint</source><translation>Dodanie ograniczenia</translation></message>
+    <message><source>Delete constraint</source><translation>Usunięcie ograniczenia</translation></message>
+    <message><source>Change default</source><translation>Zmiana wartości domyślnej</translation></message>
+    <message><source>Change generated expression</source><translation>Zmiana wyrażenia kolumny generowanej</translation></message>
+    <message><source>Add index</source><translation>Dodanie indeksu</translation></message>
+    <message><source>Delete index</source><translation>Usunięcie indeksu</translation></message>
+    <message><source>Change index</source><translation>Zmiana indeksu</translation></message>
+    <message><source>Add technical trigger</source><translation>Dodanie wyzwalacza technicznego</translation></message>
+    <message><source>Delete technical trigger</source><translation>Usunięcie wyzwalacza technicznego</translation></message>
+    <message><source>Change technical trigger</source><translation>Zmiana wyzwalacza technicznego</translation></message>
+    <message><source>Add sequence</source><translation>Dodanie sekwencji</translation></message>
+    <message><source>Delete sequence</source><translation>Usunięcie sekwencji</translation></message>
+    <message><source>Change sequence</source><translation>Zmiana sekwencji</translation></message>
+    <message><source>Add materialized view</source><translation>Dodanie widoku materializowanego</translation></message>
+    <message><source>Delete materialized view</source><translation>Usunięcie widoku materializowanego</translation></message>
+    <message><source>Change materialized view</source><translation>Zmiana widoku materializowanego</translation></message>
+    <message><source>Active</source><translation>Aktywny</translation></message>
+    <message><source>Inactive</source><translation>Nieaktywny</translation></message>
+    <message><source>Table: %1</source><translation>Tabela: %1</translation></message>
+    <message><source>Object: %1</source><translation>Obiekt: %1</translation></message>
+    <message><source>Before</source><translation>Przed zmianą</translation></message>
+    <message><source>After</source><translation>Po zmianie</translation></message>
+    <message><source>No migration instruction</source><translation>Brak instrukcji migracji</translation></message>
+    <message><source>Migration instruction added</source><translation>Instrukcja migracji wpisana</translation></message>
+    <message><source>Change register</source><translation>Rejestr zmian</translation></message>
+    <message><source>Add instruction</source><translation>Dodaj instrukcję</translation></message>
+    <message><source>Edit</source><translation>Edytuj</translation></message>
+    <message><source>Remove instruction</source><translation>Usuń instrukcję</translation></message>
+    <message><source>Move up</source><translation>W górę</translation></message>
+    <message><source>Move down</source><translation>W dół</translation></message>
+    <message><source>Restore table</source><translation>Przywróć tabelę</translation></message>
+    <message><source>Show inactive</source><translation>Pokaż nieaktywne</translation></message>
+    <message><source>Change register entries</source><translation>Wpisy rejestru zmian</translation></message>
+    <message><source>Double-click for details and the migration instruction.</source><translation>Kliknij dwukrotnie, aby otworzyć szczegóły i instrukcję migracji.</translation></message>
+    <message><source>Open a model to view its change register.</source><translation>Otwórz model, aby zobaczyć jego rejestr zmian.</translation></message>
+    <message><source>Open or save a model named changes.dbm to start tracking migration changes.</source><translation>Otwórz lub zapisz model jako changes.dbm, aby rejestrować zmiany migracji.</translation></message>
+    <message><source>The change register has no visible entries.</source><translation>Brak wpisów do wyświetlenia.</translation></message>
+    <message><source>Migration instruction</source><translation>Instrukcja migracji</translation></message>
+    <message><source>Change details</source><translation>Szczegóły zmiany</translation></message>
+</context>
+<context>
+    <name>MdmProjection</name>
+    <message><source>Aligned column order for %1 with the projection.</source><translation>Dostosowano kolejność kolumn tabeli %1 do projekcji.</translation></message>
+    <message><source>Removed dependency %1.%2 for a removed column.</source><translation>Usunięto zależność %1.%2 od usuwanej kolumny.</translation></message>
+    <message><source>Root modules</source><translation>Moduły główne</translation></message>
+    <message><source>Add a local root namespace module (_m) before synchronizing.</source><translation>Przed synchronizacją dodaj lokalny moduł główny typu _m.</translation></message>
 </context>
 </TS>

@@ -2,6 +2,7 @@
 #include "mdm.h"
 #include "baserelationship.h"
 #include "databasemodel.h"
+#include <QCoreApplication>
 #include <QRegularExpression>
 #include <algorithm>
 
@@ -40,6 +41,33 @@ static const QString DefaultRootAlias = QStringLiteral("@mdm-default-root");
 bool Mdm::isDefaultRoot(Table *table)
 {
 	return isNamespace(table) && table->getAlias() == DefaultRootAlias;
+}
+
+bool Mdm::isRootModule(Table *table)
+{
+	const auto module = isNamespace(table) && !isExternal(table) ? describe(table) : std::nullopt;
+	return module && module->path.isEmpty();
+}
+
+std::vector<Table *> Mdm::rootModules(DatabaseModel *model)
+{
+	std::vector<Table *> roots;
+	for(auto *object : *model->getObjectList(ObjectType::Table))
+		if(auto *table = static_cast<Table *>(object); isRootModule(table))
+			roots.push_back(table);
+	return roots;
+}
+
+bool Mdm::isRootHidden(Table *table)
+{
+	return isRootModule(table) && table->getDiagramLayout().root_hidden.value_or(isDefaultRoot(table));
+}
+
+void Mdm::setRootHidden(Table *table, bool hidden)
+{
+	auto layout = table->getDiagramLayout();
+	layout.root_hidden = hidden;
+	table->setDiagramLayout(layout);
 }
 
 void Mdm::markDefaultRoot(Table *table)
@@ -108,7 +136,8 @@ const QStringList &Mdm::catalogColumns(Table *table)
 
 bool Mdm::isAuditColumn(const QString &name)
 {
-	return name == "stdusr_created" || name == "stdusr_changed" || name == "createdDati" || name == "changedDati";
+	return name == "stdusr_created" || name == "stdusr_changed" || name == "createdDati" || name == "changedDati" ||
+		name == "created_dati" || name == "changed_dati";
 }
 
 bool Mdm::isAuditForeignKey(Constraint *key)
@@ -137,6 +166,37 @@ bool Mdm::hasOnlyCatalogColumns(Table *table)
 		return column == catalog->key || standard.contains(name) ||
 				(dictionary && (isAuditColumn(name) || effectivityColumns().contains(name)));
 	});
+}
+
+bool Mdm::applyColumnOrder(Table *table, const QStringList &names, bool keep_audit_slots)
+{
+	// Native relationship columns stay in their slots.
+	QList<unsigned> column_positions;
+	for(unsigned i = 0; i < table->getColumnCount(); ++i)
+		if(!table->getColumn(i)->isAddedByRelationship() &&
+				(!keep_audit_slots || !isAuditColumn(table->getColumn(i)->getName())))
+			column_positions.append(i);
+	bool reordered = false;
+	qsizetype slot = 0;
+	for(const auto &name : names)
+	{
+		auto *column = table->getColumn(name);
+		if(!column || column->isAddedByRelationship() || (keep_audit_slots && isAuditColumn(name)))
+			continue;
+		const auto current = static_cast<unsigned>(table->getObjectIndex(column));
+		const auto expected = column_positions.at(slot++);
+		if(current != expected)
+		{
+			table->swapObjectsIndexes(ObjectType::Column, expected, current);
+			reordered = true;
+		}
+	}
+	if(reordered)
+	{
+		table->resetHashCode();
+		table->setModified(true);
+	}
+	return reordered;
 }
 
 QString Mdm::translationTableName(const QString &owner_name)
@@ -260,6 +320,76 @@ QString Mdm::foreignKeyIndexName(const QString &constraint_name)
 	return constraint_name + QStringLiteral("_f");
 }
 
+std::unique_ptr<Index> Mdm::makeForeignKeyIndex(const QString &name, Column *column)
+{
+	auto index = std::make_unique<Index>();
+	index->setName(foreignKeyIndexName(name));
+	index->setIndexingType(IndexingType(IndexingType::Btree));
+	index->addIndexElement(column, nullptr, nullptr, false, true, false);
+	return index;
+}
+
+bool Mdm::relationNameExists(DatabaseModel *model, BaseObject *schema, const QString &name)
+{
+	for(auto type : {ObjectType::Table, ObjectType::View, ObjectType::ForeignTable, ObjectType::Sequence})
+	{
+		for(auto *object : *model->getObjectList(type))
+		{
+			if(object->getSchema() != schema)
+				continue;
+			if(object->getName() == name)
+				return true;
+			if(type != ObjectType::Table && type != ObjectType::View)
+				continue;
+
+			auto *relation = static_cast<BaseTable *>(object);
+			if(relation->getObject(name, ObjectType::Index))
+				return true;
+			if(type == ObjectType::Table)
+			{
+				auto *constraint = static_cast<Constraint *>(relation->getObject(name, ObjectType::Constraint));
+				if(constraint && (constraint->getConstraintType() == ConstraintType::PrimaryKey ||
+								  constraint->getConstraintType() == ConstraintType::Unique ||
+								  constraint->getConstraintType() == ConstraintType::Exclude))
+					return true;
+			}
+		}
+	}
+	return false;
+}
+
+void Mdm::addTranslationOwnerKey(DatabaseModel *model, Table *extension, Table *owner, Column *column)
+{
+	const auto module = describe(owner).value();
+	const auto name = translationForeignKeyName(module.fullMnemonic(), column->getName());
+	const auto index_name = foreignKeyIndexName(name);
+	auto *existing_index = extension->getIndex(index_name);
+	if(name == extension->getName() || extension->getConstraint(name) ||
+			index_name.size() > BaseObject::ObjectNameMaxLength ||
+			(existing_index ? !isForeignKeyIndex(existing_index, column) :
+			 relationNameExists(model, extension->getSchema(), index_name)))
+		throw Exception(QCoreApplication::translate("MdmModuleForm",
+			"The generated index name %1 is invalid or already in use in the schema.").arg(index_name),
+			ErrorCode::AsgDuplicatedObject, PGM_FUNC, PGM_FILE, PGM_LINE);
+
+	auto constraint = std::make_unique<Constraint>();
+	constraint->setName(name);
+	constraint->setConstraintType(ConstraintType::ForeignKey);
+	constraint->setReferencedTable(owner);
+	constraint->addColumn(column, Constraint::SourceCols);
+	constraint->addColumn(module.key, Constraint::ReferencedCols);
+	constraint->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
+	extension->addConstraint(constraint.get());
+	constraint.release();
+
+	if(!existing_index)
+	{
+		auto index = makeForeignKeyIndex(name, column);
+		extension->addIndex(index.get());
+		index.release();
+	}
+}
+
 bool Mdm::isForeignKeyIndex(Index *index, Column *column)
 {
 	if(!index || index->isSQLDisabled() || index->getIndexingType() != IndexingType::Btree ||
@@ -312,6 +442,8 @@ std::optional<Mdm::Link> Mdm::describeForeignKey(Constraint *fk)
 		return {};
 
 	auto *column = fk->getColumn(0, Constraint::SourceCols);
+	if(isAuditColumn(column->getName()))
+		return {};
 	const auto key_name = target_module->key->getName();
 	if(!column->getName().startsWith(key_name))
 		return {};

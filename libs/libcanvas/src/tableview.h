@@ -85,8 +85,11 @@ class __libcanvas TableView: public BaseTableView {
 		bool catalogIconAt(const QPointF &scene_position) const;
 		CatalogControl catalogControlAt(const QPointF &scene_position);
 		bool translationControlAt(const QPointF &scene_position) const;
+		bool migrationStatusControlAt(const QPointF &scene_position) const;
 		bool moduleNameAt(const QPointF &scene_position) const;
 		bool moduleMnemonicAt(const QPointF &scene_position) const;
+		bool rootVisibilityControlAt(const QPointF &scene_position) const;
+		void refreshRootVisibility();
 		std::vector<std::pair<Constraint *, int>> constraintNumbers(const std::vector<Column *> &columns) const;
 		int diagramConstraintCount() const { return static_cast<int>(diagram_constraints.size()); }
 		bool isCatalogFoldable() const { return catalog_foldable; }

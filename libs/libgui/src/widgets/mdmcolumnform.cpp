@@ -46,7 +46,7 @@ bool fixedColumnDefinition(Table *table, const QString &name)
 												 name == "ordinal" || name == "activeFlag")) ||
 			(kind == Mdm::TableKind::Enum && (name == "label" || name == "description" || name == "code")) ||
 			(kind == Mdm::TableKind::Translation && name == "languageCode") ||
-			(kind && !Mdm::hasCustomAuditColumns(table) && Mdm::isAuditColumn(name));
+			Mdm::isAuditColumn(name);
 }
 
 Column *mainColumn(Column *column)

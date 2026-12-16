@@ -43,7 +43,6 @@ class __libgui DatabaseWidget: public BaseObjectWidget, public Ui::DatabaseWidge
 		*def_tablespace_sel;
 		QTableWidget *mdm_roots;
 		OperationList *root_operations = nullptr;
-		void addRootRow(const QString &name = {}, const QString &mnemonic = {});
 
 		QString getSQLCodePreview() override;
 		

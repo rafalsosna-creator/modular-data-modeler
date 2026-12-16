@@ -157,7 +157,7 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 		if(auto *sequence = move.original.key->getSequence(); sequence && sequence->getName() == old_full + "_s")
 			names.insert(sequence, full + "_s");
 
-		for(auto type : {ObjectType::Constraint, ObjectType::Index})
+		for(auto type : {ObjectType::Constraint, ObjectType::Index, ObjectType::Trigger})
 		{
 			for(auto *object : *move.table->getObjectList(type))
 			{
@@ -165,13 +165,18 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 				if(!name.startsWith(old_full + '_'))
 					continue;
 				if((type == ObjectType::Constraint &&
-					((name.endsWith("_c") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Check) ||
-					 (name.endsWith("_e") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Exclude) ||
-					 (name.endsWith("_u") && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Unique))) ||
-						(type == ObjectType::Index && name.endsWith("_i")))
+					(((name.endsWith("_c") || name.endsWith("_ac")) && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Check) ||
+					 ((name.endsWith("_e") || name.endsWith("_ae")) && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Exclude) ||
+					 ((name.endsWith("_u") || name.endsWith("_au")) && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Unique))) ||
+						(type == ObjectType::Index && name.endsWith("_i")) ||
+						(type == ObjectType::Trigger && name.endsWith("_t")))
 					names.insert(object, full + name.mid(old_full.size()));
 			}
 		}
+		for(auto type : {ObjectType::Sequence, ObjectType::View, ObjectType::Function, ObjectType::Procedure})
+			for(auto *object : *model->getObjectList(type))
+				if(object->getSchema() == move.table->getSchema() && object->getName().startsWith(old_full + '_'))
+					names.insert(object, full + object->getName().mid(old_full.size()));
 	}
 
 	for(auto *object : *model->getObjectList(ObjectType::Table))
@@ -193,12 +198,12 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 				names.insert(sequence, full + "_l_s");
 			if(auto *trigger = extension->getObject(original + "_l_audit_t", ObjectType::Trigger))
 				names.insert(trigger, full + "_l_audit_t");
-			for(auto type : {ObjectType::Constraint, ObjectType::Index})
+			for(auto type : {ObjectType::Constraint, ObjectType::Index, ObjectType::Trigger})
 			{
 				for(auto *child : *extension->getObjectList(type))
 				{
 					const auto name = child->getName();
-					if(name.startsWith(original + "_l_") && (name.endsWith("_c") || name.endsWith("_u") || name.endsWith("_i")))
+					if(name.startsWith(original + "_l_") && (name.endsWith("_c") || name.endsWith("_ac") || name.endsWith("_u") || name.endsWith("_au") || name.endsWith("_i") || name.endsWith("_t")))
 						names.insert(child, full + name.mid(original.size()));
 				}
 			}
@@ -332,6 +337,21 @@ void validateNames(DatabaseModel *model, const ModuleMoves &moves, const Renames
 			for(auto other = added.cbegin(); other != added.cend(); ++other)
 				if(other.value() == table && other.key()->getObjectType() == type)
 					check_collision(other.key());
+		}
+		if(object->getObjectType() == ObjectType::Function || object->getObjectType() == ObjectType::Procedure)
+		{
+			const auto signature = object->getSignature();
+			const auto args = signature.mid(signature.indexOf('('));
+			for(auto type : {ObjectType::Function, ObjectType::Procedure})
+				for(auto *other : *model->getObjectList(type))
+				{
+					const auto other_signature = other->getSignature();
+					if(other != object && other->getSchema() == object->getSchema() &&
+					   name == names.value(other, other->getName()) &&
+					   args == other_signature.mid(other_signature.indexOf('(')))
+						require(false, tr("The generated routine signature %1%2 is already in use.").arg(name, args));
+				}
+			continue;
 		}
 		if(object->getObjectType() == ObjectType::Column || !usesRelationName(object))
 			continue;
@@ -1342,6 +1362,24 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	return form.exec() == QDialog::Accepted && changed;
 }
 
+void Mdm::applyProjectedModuleIdentity(DatabaseModel *model, Table *table, const QString &name, const QString &full_id,
+									   OperationList *operations)
+{
+	const auto previous = describe(table);
+	require(previous.has_value() && full_id.size() >= 3, tr("The projected module identifier is invalid."));
+	const auto path = full_id.chopped(3);
+	const auto local = path.isEmpty() ? name : name.mid(path.size() + 1);
+	ModuleMoves moves;
+	Renames names;
+	LinkIntents intents;
+	QHash<Constraint *, Table *> retargeted;
+	planModulePath(model, table, path, moves, full_id.right(3), local);
+	planNames(model, moves, nullptr, names, intents, retargeted);
+	validateNames(model, moves, names, intents, {}, {});
+	OperationList temporary_history(model);
+	applyPlannedNames(model, operations ? operations : &temporary_history, names, intents, retargeted, {}, {});
+}
+
 QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, Table *table,
 								const ExternalIdentity &identity, const QString &description, const QString &key_description,
 								const std::optional<QString> &source_file)
@@ -1600,36 +1638,6 @@ QString Mdm::removeModule(DatabaseModel *model, OperationList *operations, Table
 				changed.remove(artifact);
 			}
 			applyPlannedNames(model, operations, names, intents, retargeted, removed, changed);
-			operations->finishOperationChain();
-		}
-		catch(...)
-		{
-			rollBackRemoval(operations, initial_operation);
-			throw;
-		}
-		return {};
-	}
-	catch(const std::runtime_error &failure)
-	{
-		return QString::fromUtf8(failure.what());
-	}
-	catch(Exception &failure)
-	{
-		return failure.getErrorMessage();
-	}
-}
-
-QString Mdm::removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table)
-{
-	const auto initial_operation = operations->getCurrentIndex();
-	try
-	{
-		require(!model->isProtected() && table && table->getDatabase() == model && translationOwner(table) &&
-				!table->isProtected() && !table->getSchema()->isProtected(), tr("The language extension is unavailable or protected."));
-		operations->startOperationChain();
-		try
-		{
-			removeModuleArtifact(model, operations, table);
 			operations->finishOperationChain();
 		}
 		catch(...)

@@ -30,6 +30,7 @@ Additionally, this class, saves, loads and generates the XML/SQL definition of a
 #ifndef DATABASE_MODEL_H
 #define DATABASE_MODEL_H
 
+#include <QJsonObject>
 #include <QFile>
 #include <QObject>
 #include <QStringList>
@@ -165,6 +166,7 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 
 		XmlParser xmlparser;
 		std::unique_ptr<Mdm::ChangeRegister> change_register;
+		QJsonObject migration_projection;
 
 		//! \brief Stores the layers names and active layer to write them on XML code
 		QStringList layers,
@@ -894,8 +896,8 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 		BaseRelationship *createRelationship();
 		Constraint *createConstraint(BaseObject *parent_obj);
 		Rule *createRule();
-		Index *createIndex();
-		Trigger *createTrigger();
+		Index *createIndex(BaseTable *parent = nullptr);
+		Trigger *createTrigger(BaseTable *parent = nullptr);
 		Policy *createPolicy();
 		EventTrigger *createEventTrigger();
 		GenericSQL *createGenericSQL();
@@ -1003,6 +1005,8 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 		\note: This is not the better approach and certainly will be changed in future releases */
 		XmlParser *getXMLParser();
 		Mdm::ChangeRegister &getChangeRegister();
+		QJsonObject getMigrationProjection() const { return migration_projection; }
+		void setMigrationProjection(const QJsonObject &value) { migration_projection = value; }
 
 		//! \brief Returns the ALTER definition between the current model and the provided one
 		QString getAlterCode(BaseObject *object) final;

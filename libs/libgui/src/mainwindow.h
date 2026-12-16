@@ -55,6 +55,8 @@
 #include "tools/modelexportwidget.h"
 #include "tools/fixtoolswidget.h"
 
+namespace Mdm { class ChangeRegisterPanel; }
+
 class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 	Q_OBJECT
 
@@ -135,6 +137,8 @@ class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 
 		//! \brief Model objects dock widget
 		ModelObjectsWidget *model_objs_wgt;
+		Mdm::ChangeRegisterPanel *change_register_panel = nullptr;
+		QPushButton *change_register_btn = nullptr;
 
 		//! \brief Temporary model restoration form
 		ModelRestorationForm *restoration_form;

@@ -124,6 +124,8 @@ class __libcli PgModelerCliApp: public Application {
 		//! \brief Stores the parsed options names and values.
 		attribs_map parsed_opts;
 
+		QStringList projection_args;
+
 		//! \brief Indicates if the cli must run in silent mode
 		bool silent_mode;
 

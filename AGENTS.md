@@ -11,4 +11,6 @@ This branch is based on upstream pgModeler v2.0.1. Read the [editor guide](docs/
 - Implement the [Standard App diagram notation](../standard-app/platform/docs/data-model/RELATIONSHIP_NOTATION.md) and preserve manual routes.
 - Do not silently invent unconfirmed naming defaults or business rules.
 - Establish a reproducible unmodified Windows UCRT64 build before modifying source. Verify actual code paths and tests, then implement incrementally with tests and separate commits.
+- After each change, run focused tests for the changed behavior and affected dependencies. Run the full suite before a release or on request.
+- Use Qt `offscreen` by default. Use onscreen checks for diagram interactions and relationship routing. See the [Windows testing guide](docs/mdm/windows-ucrt64-build.md#5-testy-qt).
 - Do not claim successful compilation, packaging or compatibility without executing the corresponding checks.

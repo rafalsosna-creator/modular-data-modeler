@@ -174,7 +174,11 @@ try {
 
 Do ręcznej próby GUI uruchom `pgmodeler.exe` z katalogu instalacji i otwórz `samples/demo.dbm`. Sprawdź widoczność tabel i relacji oraz zapis do osobnej kopii i ponowne otwarcie. Dla każdej próby zachowaj oryginalny plik przykładowy.
 
-## 5. Istniejące testy Qt
+## 5. Testy Qt
+
+Po każdej zmianie uruchom testy celowane, które pokrywają zmienione zachowanie i zależności objęte zmianą. Pełny zestaw uruchom przed wydaniem lub na żądanie.
+
+Domyślnie uruchamiaj testy automatyczne z `QT_QPA_PLATFORM=offscreen`. Do sprawdzania interakcji z diagramem i trasowania relacji użyj widocznego pulpitu z `QT_QPA_PLATFORM=windows`. Sprawdź między innymi zachowanie linii podczas przeciągania tabeli i zmiany powiększenia. W testach `offscreen` nadal możesz weryfikować geometrię tras i ich odtworzenie po ponownym otwarciu pliku. Każdy tryb uruchom w osobnym procesie QtTest.
 
 Po instalacji Release wróć do tej samej sesji UCRT64 i wykorzystaj jej zmienne. CMake dodaje upstreamowe cele testów w konfiguracji `Debug` z `BUILD_TESTS=ON`. Uruchom odpowiednie binaria QtTest bezpośrednio, z dostępem do bibliotek Debug i zainstalowanych zasobów. Ten zestaw nie potrzebuje bazy PostgreSQL.
 
@@ -190,7 +194,7 @@ cp -r "$work/install/conf/." "$work/test-conf/"
   export PGMODELER_SCHEMAS_PATH="$win/install/schemas"
   export PGMODELER_TMPL_CONF_PATH="$win/install/conf"
   export PGMODELER_SAMPLES_PATH="$win/install/samples"
-  export QT_QPA_PLATFORM=windows
+  export QT_QPA_PLATFORM=offscreen
   status=0
   for suite in "${suites[@]}"; do
     "$work/debug/$suite.exe" -o "$win/$suite.log,txt" || status=1
@@ -233,7 +237,7 @@ W środowisku testów z sekcji 5 można uruchomić sam zestaw scenariuszy gestu.
 
 ```bash
 export MDM_UPSTREAM_CLI='C:/baseline-pgmodeler/pgmodeler-cli.exe'
-"$work/debug/modelwidgettest.exe" createsRootAndNestedModulesFromToolbar creatingModuleByDraggingMdmRelationship \
+QT_QPA_PLATFORM=windows "$work/debug/modelwidgettest.exe" createsRootAndNestedModulesFromToolbar creatingModuleByDraggingMdmRelationship \
   -o "$win/mdm-widget-test.log,txt"
 ```
 

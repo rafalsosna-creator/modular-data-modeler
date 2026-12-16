@@ -41,7 +41,7 @@ class __libcanvas TableTitleView: public BaseObjectView {
 		//! \brief Graphical texts that is used to store the object name and schema name
 		QGraphicsSimpleTextItem *obj_name,
 		*schema_name;
-		enum class ModuleSymbol { None, Register, Namespace };
+		enum class ModuleSymbol { None, Business, Dictionary, Enum, Register, Translation, Namespace };
 		QRectF module_symbol;
 		ModuleSymbol module_type = ModuleSymbol::None;
 

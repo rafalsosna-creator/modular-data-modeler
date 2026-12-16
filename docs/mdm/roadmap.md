@@ -10,6 +10,13 @@ Use the [Standard App modeling method](../../../standard-app/platform/docs/data-
 6. Verify standard DBM round trips in upstream and modified builds, SQL generation, constraint behavior, rename propagation, undo/redo and layout retention.
 7. Package a Windows build and matching GPL source. Retain upstream notices and attribution.
 
+## Approved migration and MAM work
+
+- Align editor verification and forms with the [MAM rules](../../../standard-app/platform/docs/data-model/MODEL_AUTOMATION.md). Check AC naming and definitions, dedicated FK index adoption, and effectivity with required, nullable and absent structural Owners. Verify that a second pass produces no changes to a compliant model.
+- Extend the register to the additional declarative object and column operations. Exercise cancellation, restoration, sequence ordering and instructions with edited baselines.
+- Store the project ID, migration baseline and root visibility in DBM. Derive synchronization scope from local root tables and support explicit root mnemonics in batch. Verify older files and round trips through the supported editor.
+- Implement [Migration Projection](migration-projection.md) in the dialog and batch entry point. Test connection parameters and JSON, project and history verification, declared scope and External verification, Reset layout, Update collision and rebase cases, retry after partial errors, and Save versus discard. Verify that the skill can invoke and read the batch result.
+
 ## Acceptance examples
 - cus_ -> cus_ (reference), cus__ (ownership).
 - usr_ with role created/changed -> usr_created / usr_changed.

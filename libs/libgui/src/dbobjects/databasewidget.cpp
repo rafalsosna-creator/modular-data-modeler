@@ -20,11 +20,9 @@
 */
 
 #include "databasewidget.h"
-#include "mdmrelationshipform.h"
+#include "mdm.h"
+#include "tableview.h"
 #include <QHeaderView>
-#include <QHBoxLayout>
-#include <QMessageBox>
-#include <QPushButton>
 #include <QTableWidget>
 #include <QVBoxLayout>
 
@@ -52,34 +50,18 @@ DatabaseWidget::DatabaseWidget(QWidget *parent): BaseObjectWidget(parent, Object
 
 	auto *root_tab = new QWidget(db_attributes_tbw);
 	auto *root_layout = new QVBoxLayout(root_tab);
-	mdm_roots = new QTableWidget(0, 2, root_tab);
-	mdm_roots->setObjectName(QStringLiteral("mdm_default_roots"));
-	mdm_roots->setHorizontalHeaderLabels({tr("Name"), tr("Mnemonic")});
+	mdm_roots = new QTableWidget(0, 3, root_tab);
+	mdm_roots->setObjectName(QStringLiteral("mdm_root_modules"));
+	mdm_roots->setHorizontalHeaderLabels({tr("Table"), tr("Mnemonic"), tr("Diagram visibility")});
 	mdm_roots->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
 	mdm_roots->verticalHeader()->hide();
 	mdm_roots->setSelectionBehavior(QAbstractItemView::SelectRows);
 	mdm_roots->setSelectionMode(QAbstractItemView::SingleSelection);
 	root_layout->addWidget(mdm_roots);
-	auto *root_buttons = new QHBoxLayout;
-	auto *add_root = new QPushButton(tr("Add root"), root_tab);
-	auto *remove_root = new QPushButton(tr("Remove root"), root_tab);
-	add_root->setObjectName(QStringLiteral("mdm_add_root"));
-	remove_root->setObjectName(QStringLiteral("mdm_remove_root"));
-	root_buttons->addWidget(add_root);
-	root_buttons->addWidget(remove_root);
-	root_buttons->addStretch();
-	root_layout->addLayout(root_buttons);
-	remove_root->setEnabled(false);
-	connect(mdm_roots, &QTableWidget::itemSelectionChanged, this, [this, remove_root]() {
-		remove_root->setEnabled(!mdm_roots->selectedItems().isEmpty());
+	connect(mdm_roots, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
+		if(item->column() == 2)
+			item->setText(item->checkState() == Qt::Checked ? tr("Shown") : tr("Hidden"));
 	});
-	connect(add_root, &QPushButton::clicked, this, [this]() {
-		addRootRow();
-		const int row = mdm_roots->rowCount() - 1;
-		mdm_roots->setCurrentCell(row, 0);
-		mdm_roots->setFocus();
-	});
-	connect(remove_root, &QPushButton::clicked, this, [this]() { mdm_roots->removeRow(mdm_roots->currentRow()); });
 	db_attributes_tbw->addTab(root_tab, tr("Root modules"));
 
 	configureTabbedLayout(db_attributes_tbw);
@@ -106,16 +88,6 @@ DatabaseWidget::DatabaseWidget(QWidget *parent): BaseObjectWidget(parent, Object
 	lcctype_cmb->addItems(loc_list);
 
 	setMinimumSize(700, 500);
-}
-
-void DatabaseWidget::addRootRow(const QString &name, const QString &mnemonic)
-{
-	const int row = mdm_roots->rowCount();
-	mdm_roots->insertRow(row);
-	mdm_roots->setItem(row, 0, new QTableWidgetItem(name));
-	auto *item = new QTableWidgetItem(mnemonic);
-	item->setData(Qt::UserRole, mnemonic);
-	mdm_roots->setItem(row, 1, item);
 }
 
 void DatabaseWidget::setAttributes(DatabaseModel *model, OperationList *operations)
@@ -158,9 +130,24 @@ void DatabaseWidget::setAttributes(DatabaseModel *model, OperationList *operatio
 
 	root_operations = operations;
 	mdm_roots->setRowCount(0);
-	for(auto *root : Mdm::defaultRoots(model))
-		addRootRow(root->getName().chopped(2), Mdm::describe(root)->mnemonic);
-	mdm_roots->parentWidget()->setEnabled(operations && !model->isProtected());
+	for(auto *root : Mdm::rootModules(model))
+	{
+		const int row = mdm_roots->rowCount();
+		mdm_roots->insertRow(row);
+		auto *name = new QTableWidgetItem(root->getSignature());
+		auto *mnemonic = new QTableWidgetItem(Mdm::describe(root)->mnemonic);
+		const bool hidden = Mdm::isRootHidden(root);
+		auto *visibility = new QTableWidgetItem(hidden ? tr("Hidden") : tr("Shown"));
+		name->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+		mnemonic->setFlags(name->flags());
+		visibility->setFlags(name->flags());
+		if(operations && !model->isProtected())
+			visibility->setFlags(visibility->flags() | Qt::ItemIsUserCheckable);
+		visibility->setCheckState(hidden ? Qt::Unchecked : Qt::Checked);
+		mdm_roots->setItem(row, 0, name);
+		mdm_roots->setItem(row, 1, mnemonic);
+		mdm_roots->setItem(row, 2, visibility);
+	}
 
 	BaseObjectWidget::setAttributes(model, model, nullptr);
 }
@@ -169,23 +156,6 @@ void DatabaseWidget::applyConfiguration()
 {
 	try
 	{
-		if(root_operations)
-		{
-			std::vector<Mdm::RootSetting> roots;
-			for(int row = 0; row < mdm_roots->rowCount(); ++row)
-			{
-				const auto *mnemonic = mdm_roots->item(row, 1);
-				roots.push_back({mnemonic->data(Qt::UserRole).toString(), mdm_roots->item(row, 0)->text().trimmed(),
-								 mnemonic->text().trimmed()});
-			}
-			const auto error = Mdm::configureDefaultRoots(model, root_operations, def_schema_sel->getSelectedObject(), roots);
-			if(!error.isEmpty())
-			{
-				QMessageBox::warning(this, tr("Root modules"), error);
-				return;
-			}
-		}
-
 		//Apply the basic configurations
 		BaseObjectWidget::applyConfiguration();
 
@@ -215,6 +185,22 @@ void DatabaseWidget::applyConfiguration()
 		model->setIsTemplate(is_template_chk->isChecked());
 		model->setAllowConnections(allow_conn_chk->isChecked());
 		model->setGenDisabledObjsCode(gen_sql_dis_objs_chk->isChecked());
+		if(root_operations && !model->isProtected())
+		{
+			root_operations->startOperationChain();
+			for(int row = 0; row < mdm_roots->rowCount(); ++row)
+			{
+				auto *root = model->getTable(mdm_roots->item(row, 0)->text());
+				const bool hidden = mdm_roots->item(row, 2)->checkState() == Qt::Unchecked;
+				if(!Mdm::isRootModule(root) || Mdm::isRootHidden(root) == hidden)
+					continue;
+				root_operations->registerObject(root, Operation::ObjModified);
+				Mdm::setRootHidden(root, hidden);
+				if(auto *view = dynamic_cast<TableView *>(root->getOverlyingObject()))
+					view->refreshRootVisibility();
+			}
+			root_operations->finishOperationChain();
+		}
 
 		finishConfiguration();
 	}

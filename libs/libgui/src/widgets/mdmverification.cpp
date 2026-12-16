@@ -148,15 +148,10 @@ class Verifier
 		const bool translation = Mdm::isLanguageExtension(table);
 		static const QRegularExpression key_pattern(QStringLiteral("^((?:[a-z][a-z0-9]{2})+?)(?:_l)?_$"));
 		auto *primary = table->getPrimaryKey();
-		auto *key = table->getColumn(0u);
+		auto *key = primary && primary->getColumnCount(Constraint::SourceCols) == 1 ?
+			primary->getColumn(0, Constraint::SourceCols) : table->getColumn(0u);
 		auto name = key->getName();
 		auto match = key_pattern.match(name);
-		if(!match.hasMatch() && primary && primary->getColumnCount(Constraint::SourceCols) == 1)
-		{
-			key = primary->getColumn(0, Constraint::SourceCols);
-			name = key->getName();
-			match = key_pattern.match(name);
-		}
 		if(!match.hasMatch() || translation != name.endsWith("_l_"))
 			return;
 
@@ -197,7 +192,8 @@ class Verifier
 		{
 			auto *constraint = static_cast<Constraint *>(object);
 			if(constraint->getConstraintType() != ConstraintType::Unique ||
-			   constraint->isSQLDisabled() || constraint->getColumns(Constraint::SourceCols) != columns)
+			   constraint->isSQLDisabled() || constraint->isDeferrable() || constraint->isNullsNotDistinct() ||
+			   constraint->getColumns(Constraint::SourceCols) != columns)
 				continue;
 			if(constraint->getName() == name)
 				return;
@@ -232,7 +228,7 @@ class Verifier
 		{
 			if(table->getColumnCount() != 1)
 				problem(table, tr("A namespace can only contain its primary key column."));
-			const auto name = id + QStringLiteral("_empty_c");
+			const auto name = id + QStringLiteral("_empty_ac");
 			const auto isEmptyCheck = [](Constraint *constraint) {
 				return constraint->getConstraintType() == ConstraintType::Check && !constraint->isSQLDisabled() &&
 					   constraint->getExpression().trimmed().compare(QStringLiteral("false"), Qt::CaseInsensitive) == 0;
@@ -261,7 +257,7 @@ class Verifier
 				if(auto *column = table->getColumn(column_name))
 				{
 					requireNotNull(table, column, true);
-					ensureUnique(table, id + '_' + column_name + QStringLiteral("_u"), {column});
+					ensureUnique(table, id + '_' + column_name + QStringLiteral("_au"), {column});
 				}
 			if(!table->getColumn("name"))
 				problem(table, tr("The dictionary needs a name column."));
@@ -271,8 +267,14 @@ class Verifier
 
 		if(table->getName().endsWith("_e"))
 		{
-			if(!table->getColumn("label"))
-				problem(table, tr("The enum needs a label column."));
+			for(const auto &column_name : {QStringLiteral("code"), QStringLiteral("label")})
+				if(auto *column = table->getColumn(column_name))
+				{
+					requireNotNull(table, column, true);
+					ensureUnique(table, id + '_' + column_name + "_au", {column});
+				}
+				else
+					problem(table, tr("The enum needs a %1 column.").arg(column_name));
 			for(auto *object : *table->getObjectList(ObjectType::Column))
 				if(Mdm::isAuditColumn(object->getName()))
 					problem(table, tr("Enum tables do not use audit column %1.").arg(object->getName()));
@@ -306,7 +308,12 @@ class Verifier
 		{
 			requireNotNull(table, owner_key, true);
 			requireNotNull(table, language, true);
-			ensureUnique(table, id + QStringLiteral("_l_language_u"), {owner_key, language});
+			ensureUnique(table, id + QStringLiteral("_l_language_au"), {owner_key, language});
+			const auto catalog_field = owner->getName().endsWith("_d") ? QStringLiteral("name") :
+									   owner->getName().endsWith("_e") ? QStringLiteral("label") : QString();
+			if(!catalog_field.isEmpty())
+				if(auto *translated = table->getColumn(catalog_field))
+					ensureUnique(table, id + "_l_" + catalog_field + "_au", {language, translated});
 			auto type = language->getType();
 			if(type.getTypeName(false) != QStringLiteral("character varying") && type.getTypeName(false) != QStringLiteral("varchar"))
 				problem(table, tr("The languageCode column must use varchar."));
@@ -339,6 +346,8 @@ class Verifier
 		for(const auto &role : {QStringLiteral("created"), QStringLiteral("changed")})
 		{
 			auto *timestamp = table->getColumn(role + QStringLiteral("Dati"));
+			if(!timestamp)
+				timestamp = table->getColumn(role + QStringLiteral("_dati"));
 			auto *actor = table->getColumn(QStringLiteral("stdusr_") + role);
 			const bool creation = role == QStringLiteral("created");
 			const bool required_pair = creation || module.translation || table->getName().endsWith("_d");
@@ -365,7 +374,18 @@ class Verifier
 	{
 		const auto index_name = Mdm::foreignKeyIndexName(name);
 		if(Mdm::isForeignKeyIndex(table->getIndex(index_name), column))
+		{
+			std::vector<Index *> duplicates;
+			for(auto *object : *table->getObjectList(ObjectType::Index))
+				if(auto *index = static_cast<Index *>(object); index->getName().endsWith("_i") &&
+				   Mdm::isForeignKeyIndex(index, column) && index->getReferences().empty())
+					duplicates.push_back(index);
+			for(auto *duplicate : duplicates)
+				if(repair(table, duplicate, tr("Removed redundant FK index %1.").arg(duplicate->getName()),
+						  [&] { table->removeObject(duplicate); }))
+					delete duplicate;
 			return;
+		}
 		if(index_name.toUtf8().size() > BaseObject::ObjectNameMaxLength ||
 		   Mdm::relationNameExists(model, table->getSchema(), index_name))
 		{
@@ -427,7 +447,7 @@ class Verifier
 			const auto allowed = [&](Table *target, Column *target_key) {
 				if(!target || !target_key || Mdm::isNamespace(target) ||
 				   target_key->getName() != target_id + '_' ||
-				   !column->getType().isExactTo(referenceType(target_key)))
+				   !referenceType(column).isEquivalentTo(referenceType(target_key)))
 					return false;
 				if(!source.translation)
 					return !Mdm::isLanguageExtension(target);
@@ -493,28 +513,61 @@ class Verifier
 
 	void effectivity(Table *table)
 	{
-		const auto name = Mdm::effectivityConstraintName(table);
-		if(name.isEmpty() || !table->getConstraint(name))
+		if(Mdm::isLanguageExtension(table) || Mdm::isNamespace(table) ||
+		   table->getName().endsWith("_e") || table->getName().endsWith("_r"))
 			return;
+		QStringList bounds;
+		for(const auto &name : Mdm::effectivityColumns())
+			if(table->getColumn(name))
+				bounds << name;
+		if(Mdm::mixesEffectivityTypes(bounds))
+		{
+			problem(table, tr("Choose a single Date or Dati effectivity family."));
+			return;
+		}
+		const auto module = Mdm::describe(table);
+		if(!module || bounds.isEmpty())
+			return;
+		const auto id = module->fullMnemonic();
+		if(bounds.size() == 1)
+		{
+			ensureUnique(table, id + '_' + bounds.front() + "_au", {table->getColumn(bounds.front())});
+			return;
+		}
+		const auto name = Mdm::effectivityConstraintName(table);
 		auto *constraint = Mdm::standardEffectivityConstraint(table);
-		if(!constraint || constraint->isSQLDisabled())
+		if((constraint && constraint->isSQLDisabled()) || (!constraint && table->getConstraint(name)))
 		{
 			problem(table, tr("The standard effectivity constraint %1 has an unexpected definition.").arg(name));
 			return;
 		}
-		try
-		{
-			const bool had_btree_gist = model->getExtension("btree_gist");
-			if(canEdit(model) && canEdit(table) && canEdit(constraint) && Mdm::syncEffectivityConstraint(model, nullptr, table))
+		if(constraint)
+			renameConstraint(table, constraint, name);
+		if(canEdit(model) && canEdit(table) && (!constraint || canEdit(constraint)))
+			try
 			{
-				if(!had_btree_gist && model->getExtension("btree_gist"))
-					repaired(table, tr("Added the btree_gist extension for constraint %1.").arg(name));
-				repaired(table, tr("Updated the ownership columns of effectivity constraint %1.").arg(name));
+				if(Mdm::syncEffectivityConstraint(model, nullptr, table, true))
+					repaired(table, tr("Reconciled effectivity constraint %1.").arg(name));
 			}
-		}
-		catch(Exception &error)
+			catch(Exception &error)
+			{
+				problem(table, error.getErrorMessage());
+			}
+			catch(const std::exception &error)
+			{
+				problem(table, QString::fromUtf8(error.what()));
+			}
+		const auto lower = bounds.contains("effectiveDate") ? QStringLiteral("effectiveDate") : QStringLiteral("effectiveDati");
+		const auto upper = bounds.contains("expiryDate") ? QStringLiteral("expiryDate") : QStringLiteral("expiryDati");
+		const auto order_name = id + "_effectivity_ac";
+		const auto expression = QStringLiteral("(\"%1\" IS NULL OR \"%2\" IS NULL OR \"%1\" %3 \"%2\")")
+			.arg(lower, upper, lower.endsWith("Date") ? "<=" : "<");
+		if(!table->getConstraint(order_name))
 		{
-			problem(table, error.getErrorMessage());
+			if(auto *legacy = table->getConstraint(id + "_effectivity_c"); legacy && legacy->getConstraintType() == ConstraintType::Check)
+				renameConstraint(table, legacy, order_name);
+			else
+				addConstraint(table, order_name, ConstraintType::Check, {}, nullptr, nullptr, expression);
 		}
 	}
 
@@ -538,6 +591,9 @@ class Verifier
 			if(suffix.isEmpty())
 				continue;
 			const auto name = constraint->getName();
+			if(name.startsWith(prefix) && name.endsWith("_a" + suffix.mid(1)) &&
+			   label_pattern.match(name.mid(prefix.size()).chopped(3)).hasMatch())
+				continue;
 			const auto label = getLabel(name, suffix);
 			if(label_pattern.match(label).hasMatch())
 				renameConstraint(table, constraint, prefix + label + suffix);
@@ -586,24 +642,27 @@ class Verifier
 public:
 	explicit Verifier(DatabaseModel *model) : model(model) {}
 
-	Mdm::Verification run()
+	Mdm::Verification run(Table *only)
 	{
 		for(auto *object : *model->getObjectList(ObjectType::Table))
-			findModule(static_cast<Table *>(object));
+			if(!only || object == only)
+				findModule(static_cast<Table *>(object));
 		for(const auto &module : modules)
 			if(!module.translation)
 				targets_by_id[module.id].append({module.table, module.key});
 		for(auto *object : *model->getObjectList(ObjectType::Table))
-			if(auto *table = static_cast<Table *>(object); Mdm::isExternal(table))
+			if(auto *table = static_cast<Table *>(object); Mdm::isExternal(table) || (only && table != only))
 				if(const auto identity = Mdm::describe(table))
 					targets_by_id[identity->fullMnemonic()].append({table, identity->key});
 
 		for(const auto &module : modules)
 		{
+			if(only && module.table != only)
+				continue;
 			standardConstraints(module);
 			foreignKeys(module);
-			customNames(module);
 			effectivity(module.table);
+			customNames(module);
 		}
 		// Settle table geometry first. Physical index and CHECK changes alone do not need a relationship refresh.
 		const auto &tables = *model->getObjectList(ObjectType::Table);
@@ -632,7 +691,7 @@ public:
 };
 }
 
-Mdm::Verification Mdm::verify(DatabaseModel *model)
+Mdm::Verification Mdm::verify(DatabaseModel *model, Table *only)
 {
-	return Verifier(model).run();
+	return Verifier(model).run(only);
 }

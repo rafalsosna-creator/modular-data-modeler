@@ -145,14 +145,25 @@ void TableTitleView::configureObject(BaseGraphicObject *object)
 	const auto qualifier_bounds = schema_name->boundingRect();
 	const double icon_size = name_bounds.height() * 0.68;
 	module_type = ModuleSymbol::None;
-	if(!external && Mdm::isNamespace(module_table))
-		module_type = ModuleSymbol::Namespace;
-	else if(!external && module_table && module_table->getName().endsWith("_r") && Mdm::describe(module_table))
-		module_type = ModuleSymbol::Register;
+	if(module_table && !external)
+	{
+		const auto name = module_table->getName();
+		if(Mdm::isNamespace(module_table))
+			module_type = ModuleSymbol::Namespace;
+		else if(Mdm::isLanguageExtension(module_table))
+			module_type = ModuleSymbol::Translation;
+		else if(Mdm::describe(module_table))
+		{
+			if(Mdm::isDictionary(module_table))
+				module_type = name.endsWith("_e") ? ModuleSymbol::Enum : ModuleSymbol::Dictionary;
+			else
+				module_type = name.endsWith("_r") ? ModuleSymbol::Register : ModuleSymbol::Business;
+		}
+	}
 	const bool show_symbol = module_type != ModuleSymbol::None;
 	module_symbol = show_symbol ? QRectF(0, 0, icon_size, icon_size) : QRectF();
 	const double controls_width = show_symbol ? icon_size + 2 * HorizSpacing : 0;
-	resizeTitle(name_bounds.width() + qualifier_bounds.width() + 2 * HorizSpacing + controls_width,
+	resizeTitle(name_bounds.width() + qualifier_bounds.width() + 4 * HorizSpacing + controls_width,
 				std::max(name_bounds.height(), qualifier_bounds.height()) + 2 * VertSpacing);
 }
 
@@ -194,11 +205,21 @@ void TableTitleView::paint(QPainter *painter, const QStyleOptionGraphicsItem *op
 	const auto ink = obj_name->brush().color();
 	switch(module_type)
 	{
+		case ModuleSymbol::Business:
+			Mdm::paintLetterGlyph(painter, module_symbol, ink, QLatin1Char('B'));
+			break;
+		case ModuleSymbol::Dictionary:
+		case ModuleSymbol::Enum:
+			Mdm::paintCatalogGlyph(painter, module_symbol, ink, module_type == ModuleSymbol::Enum);
+			break;
 		case ModuleSymbol::Register:
 			Mdm::paintRegisterGlyph(painter, module_symbol, ink);
 			break;
 		case ModuleSymbol::Namespace:
 			Mdm::paintNamespaceGlyph(painter, module_symbol, ink);
+			break;
+		case ModuleSymbol::Translation:
+			Mdm::paintTranslationGlyph(painter, module_symbol, ink, false);
 			break;
 		case ModuleSymbol::None:
 			break;

@@ -105,7 +105,8 @@ set(SOURCES
     src/widgets/modeloverviewwidget.cpp src/widgets/modeloverviewwidget.h
     src/widgets/modelwidget.cpp src/widgets/modelwidget.h
     src/widgets/mdmverification.cpp src/widgets/mdmverification.h
-    src/widgets/mdmchangeregisterdialog.cpp src/widgets/mdmchangeregisterdialog.h
+    src/widgets/mdmprojection.cpp src/widgets/mdmprojection.h
+    src/widgets/mdmchangeregisterpanel.cpp src/widgets/mdmchangeregisterpanel.h
     src/widgets/mdmmoduleform.cpp src/widgets/mdmmoduleform.h
     src/widgets/mdmexternalform.cpp src/widgets/mdmexternalform.h
     src/widgets/mdmcolumnform.cpp src/widgets/mdmcolumnform.h

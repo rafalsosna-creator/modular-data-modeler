@@ -22,7 +22,15 @@ QString tr(const char *text)
 
 QString effectivityUniqueName(const QString &mnemonic, const QString &column_name)
 {
-	return mnemonic + '_' + column_name + QStringLiteral("_u");
+	return mnemonic + '_' + column_name + QStringLiteral("_au");
+}
+
+QString translatedUniqueName(Table *owner, const QString &column, const QString &mnemonic)
+{
+	if(owner && ((owner->getName().endsWith("_d") && column == "name") ||
+				 (owner->getName().endsWith("_e") && column == "label")))
+		return mnemonic + "_l_" + column + "_au";
+	return {};
 }
 
 Column *addColumn(Table *table, const QString &name, PgSqlType type, bool not_null, BaseObject *collation = nullptr,
@@ -38,29 +46,6 @@ Column *addColumn(Table *table, const QString &name, PgSqlType type, bool not_nu
 	if(operations)
 		operations->registerObject(column.get(), Operation::ObjCreated, -1, table);
 	return column.release();
-}
-
-void addTranslationOwnerKey(DatabaseModel *model, Table *table, const QString &name, Column *column,
-							Table *target, Column *target_key)
-{
-	if(name == table->getName() || name == table->getPrimaryKey()->getName() || table->getConstraint(name) ||
-			Mdm::foreignKeyIndexName(name).size() > BaseObject::ObjectNameMaxLength ||
-			Mdm::relationNameExists(model, table->getSchema(), Mdm::foreignKeyIndexName(name)))
-		throw std::runtime_error(tr("The generated index name %1 is invalid or already in use in the schema.").arg(Mdm::foreignKeyIndexName(name)).toUtf8().constData());
-
-	auto constraint = std::make_unique<Constraint>();
-	constraint->setName(name);
-	constraint->setConstraintType(ConstraintType::ForeignKey);
-	constraint->setReferencedTable(target);
-	constraint->addColumn(column, Constraint::SourceCols);
-	constraint->addColumn(target_key, Constraint::ReferencedCols);
-	constraint->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
-	table->addConstraint(constraint.get());
-	constraint.release();
-
-	auto index = Mdm::makeForeignKeyIndex(name, column);
-	table->addIndex(index.get());
-	index.release();
 }
 
 void addUnique(DatabaseModel *model, Table *table, const QString &name, std::initializer_list<Column *> columns,
@@ -126,7 +111,10 @@ void addColumnGroup(DatabaseModel *model, Table *table, Mdm::TableKind kind, con
 		const bool mandatory = !source && not_null.value_or(Mdm::isRequiredDictionaryColumn(kind, name));
 		auto *column = addColumn(table, name, type, mandatory, source ? source->getCollation() : nullptr, operations);
 		if(kind == Mdm::TableKind::Dictionary && name == "ordinal")
-			addUnique(model, table, mnemonic + QStringLiteral("_ordinal_u"), {column}, operations);
+			addUnique(model, table, mnemonic + QStringLiteral("_ordinal_au"), {column}, operations);
+		if(source)
+			if(const auto unique = translatedUniqueName(dynamic_cast<Table *>(source->getParentTable()), name, mnemonic); !unique.isEmpty())
+				addUnique(model, table, unique, {table->getColumn("languageCode"), column}, operations);
 	}
 }
 
@@ -211,8 +199,10 @@ void Mdm::configureEffectivityOptions(const std::vector<QCheckBox *> &columns, Q
 		}
 		const bool single_bound = names.size() == 1;
 		unique->setText(single_bound ? tr("UNIQUE (%1)").arg(names.front()) : tr("UNIQUE"));
-		unique->setEnabled(editable && single_bound);
-		no_overlap->setEnabled(editable && hasEffectivityPair(names));
+		unique->setChecked(single_bound);
+		unique->setEnabled(false);
+		no_overlap->setChecked(hasEffectivityPair(names));
+		no_overlap->setEnabled(false);
 	};
 	for(auto *column : columns)
 		QObject::connect(column, &QCheckBox::toggled, no_overlap, update);
@@ -252,13 +242,26 @@ bool Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operati
 	std::vector<Column *> keys;
 	std::vector<Constraint *> foreign_keys;
 	table->getForeignKeys(foreign_keys, true);
+	const auto module = describe(table);
+	auto *parent = module ? findModule(model, table->getSchema(), module->path) : nullptr;
+	auto *owner = parent ? physicalTarget(model, parent) : nullptr;
+	std::vector<Column *> owners;
 	for(auto *key : foreign_keys)
-		if(const auto link = describeForeignKey(key); link && link->kind == Kind::Ownership)
-		{
-			auto *column = key->getColumn(0, Constraint::SourceCols);
-			if(std::find(keys.cbegin(), keys.cend(), column) == keys.cend())
-				keys.push_back(column);
-		}
+		if(key->getReferencedTable() == owner)
+			if(const auto link = describeForeignKey(key); link && link->kind == Kind::Ownership)
+			{
+				auto *column = key->getColumn(0, Constraint::SourceCols);
+				if(link->role.isEmpty())
+				{
+					owners = {column};
+					break;
+				}
+				owners.push_back(column);
+			}
+	if(owners.size() > 1)
+		throw std::runtime_error(tr("Several ownership foreign keys match the main structural owner.").toStdString());
+	if(owners.size() == 1 && owners.front()->isNotNull())
+		keys.push_back(owners.front());
 	auto draft = noOverlapDraft(model, effectivityConstraintName(table), keys, lower, upper, date);
 	for(auto &element : draft.elements)
 		if(!element.getOperator())
@@ -342,8 +345,7 @@ std::vector<Mdm::OptionalColumnGroup> Mdm::optionalColumnGroups(TableKind kind, 
 					{{"activeFlag"}, "boolean", &ColumnOptions::active_flag}};
 			break;
 		case TableKind::Enum:
-			return {{{"code"}, "varchar(30)", &ColumnOptions::code},
-					{{"description"}, "text", &ColumnOptions::description}};
+			return {{{"description"}, "text", &ColumnOptions::description}};
 		case TableKind::Business:
 			groups = {{{"stdusr_changed", "changedDati"}, {}, &ColumnOptions::changes}};
 			break;
@@ -404,10 +406,10 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 	if((period_columns != original_period || effectivity_constraint) && mixesEffectivityTypes(period_columns))
 		return tr("Choose Date or Dati effectivity columns for this module.");
 	auto *current_effectivity = standardEffectivityConstraint(table);
-	const bool use_effectivity = hasEffectivityPair(period_columns) && effectivity_constraint.value_or(current_effectivity != nullptr);
+	const bool use_effectivity = hasEffectivityPair(period_columns);
 	const QString single_bound = period_columns.size() == 1 ? period_columns.front() : QString();
 	auto *current_unique = standardEffectivityUnique(table, single_bound);
-	const bool use_unique = !effectivityColumnType(kind, single_bound).isEmpty() && effectivity_constraint.value_or(current_unique != nullptr);
+	const bool use_unique = !effectivityColumnType(kind, single_bound).isEmpty();
 	if(effectivity_constraint || period_columns != original_period)
 	{
 		for(const auto &name : original_period)
@@ -444,7 +446,7 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 		{
 			if(kind == TableKind::Dictionary && group.enabled == &ColumnOptions::ordinal && !table->getColumn("ordinal"))
 			{
-				const auto name = mnemonic + QStringLiteral("_ordinal_u");
+				const auto name = mnemonic + QStringLiteral("_ordinal_au");
 				if(name.size() > BaseObject::ObjectNameMaxLength || table->getConstraint(name) || relationNameExists(model, table->getSchema(), name))
 					return tr("The generated index name %1 is invalid or already in use in the schema.").arg(name);
 			}
@@ -461,6 +463,9 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 			if(group.translated_from && (!owner || owner->getColumn(group.names.front()) != group.translated_from ||
 										!isTranslatableColumn(owner, group.translated_from)))
 				return tr("The selected column %1 is no longer available for translation.").arg(group.names.front());
+			if(const auto unique = translatedUniqueName(owner, group.names.front(), mnemonic); !unique.isEmpty() &&
+				!table->getColumn(group.names.front()) && relationNameExists(model, table->getSchema(), unique))
+				return tr("The generated index name %1 is invalid or already in use in the schema.").arg(unique);
 			continue;
 		}
 
@@ -473,6 +478,12 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 				return tr("Column %1 is protected or used by a partition key.").arg(name);
 			if(name == "ordinal")
 				if(auto *key = standardDictionaryUnique(table, name); key && !key->isProtected() && !key->isAddedByRelationship())
+					removed_keys.insert(key);
+			if(const auto unique = translatedUniqueName(owner, name, mnemonic); !unique.isEmpty())
+				if(auto *key = table->getConstraint(unique); key && key->getConstraintType() == ConstraintType::Unique &&
+						key->getColumnCount(Constraint::SourceCols) == 2 &&
+						key->getColumn(0, Constraint::SourceCols) == table->getColumn("languageCode") &&
+						key->getColumn(1, Constraint::SourceCols) == column)
 					removed_keys.insert(key);
 			if(audit && name == group.names.front())
 			{
@@ -548,44 +559,6 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 	}
 }
 
-std::unique_ptr<Index> Mdm::makeForeignKeyIndex(const QString &name, Column *column)
-{
-	auto index = std::make_unique<Index>();
-	index->setName(foreignKeyIndexName(name));
-	index->setIndexingType(IndexingType(IndexingType::Btree));
-	index->addIndexElement(column, nullptr, nullptr, false, true, false);
-	return index;
-}
-
-bool Mdm::relationNameExists(DatabaseModel *model, BaseObject *schema, const QString &name)
-{
-	for(auto type : {ObjectType::Table, ObjectType::View, ObjectType::ForeignTable, ObjectType::Sequence})
-	{
-		for(auto *object : *model->getObjectList(type))
-		{
-			if(object->getSchema() != schema)
-				continue;
-			if(object->getName() == name)
-				return true;
-			if(type != ObjectType::Table && type != ObjectType::View)
-				continue;
-
-			auto *relation = static_cast<BaseTable *>(object);
-			if(relation->getObject(name, ObjectType::Index))
-				return true;
-			if(type == ObjectType::Table)
-			{
-				auto *constraint = static_cast<Constraint *>(relation->getObject(name, ObjectType::Constraint));
-				if(constraint && (constraint->getConstraintType() == ConstraintType::PrimaryKey ||
-								  constraint->getConstraintType() == ConstraintType::Unique ||
-								  constraint->getConstraintType() == ConstraintType::Exclude))
-					return true;
-			}
-		}
-	}
-	return false;
-}
-
 bool Mdm::isTranslatableColumn(Table *owner, Column *column)
 {
 	if(!owner || !column || column->isGenerated() || column->getName() == QStringLiteral("languageCode"))
@@ -648,7 +621,7 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 	if(kind == TableKind::Namespace)
 	{
 		auto empty = std::make_unique<Constraint>();
-		empty->setName(mnemonic + QStringLiteral("_empty_c"));
+		empty->setName(mnemonic + QStringLiteral("_empty_ac"));
 		empty->setConstraintType(ConstraintType::Check);
 		empty->setExpression(QStringLiteral("false"));
 		table->addConstraint(empty.get());
@@ -666,24 +639,29 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 		auto language_type = PgSqlType(QStringLiteral("varchar"));
 		language_type.setLength(35);
 		auto *language = addColumn(table, QStringLiteral("languageCode"), language_type, true);
-		addUnique(model, table, mnemonic + QStringLiteral("_l_language_u"), {owner_key, language});
-		addTranslationOwnerKey(model, table, translationForeignKeyName(mnemonic, owner_key->getName()), owner_key, translation_owner, target_key);
+		addUnique(model, table, mnemonic + QStringLiteral("_l_language_au"), {owner_key, language});
+		addTranslationOwnerKey(model, table, translation_owner, owner_key);
 		for(const auto &name : translated_columns)
 		{
 			auto *source = translation_owner->getColumn(name);
 			if(!isTranslatableColumn(translation_owner, source))
 				throw std::runtime_error(tr("The selected column %1 is no longer available for translation.").arg(name).toUtf8().constData());
-			addColumn(table, source->getName(), source->getType(), false, source->getCollation());
+			auto *translated = addColumn(table, source->getName(), source->getType(), false, source->getCollation());
+			if(const auto unique = translatedUniqueName(translation_owner, name, mnemonic); !unique.isEmpty())
+				addUnique(model, table, unique, {language, translated});
 		}
 	}
 	if(kind == TableKind::Dictionary)
 	{
 		auto *name = addColumn(table, QStringLiteral("name"), PgSqlType::parseString(QStringLiteral("varchar(120)")), true);
-		addUnique(model, table, mnemonic + QStringLiteral("_name_u"), {name});
+		addUnique(model, table, mnemonic + QStringLiteral("_name_au"), {name});
 	}
 	if(kind == TableKind::Enum)
 	{
-		addColumn(table, QStringLiteral("label"), PgSqlType::parseString(QStringLiteral("varchar(60)")), true);
+		auto *code = addColumn(table, QStringLiteral("code"), PgSqlType(QStringLiteral("text")), true);
+		auto *label = addColumn(table, QStringLiteral("label"), PgSqlType::parseString(QStringLiteral("varchar(60)")), true);
+		addUnique(model, table, mnemonic + QStringLiteral("_code_au"), {code});
+		addUnique(model, table, mnemonic + QStringLiteral("_label_au"), {label});
 	}
 	if(kind == TableKind::Business || kind == TableKind::Register)
 		addAuditPair(model, table, kind, mnemonic, QStringLiteral("created"), true);
@@ -692,7 +670,7 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 			addColumnGroup(model, table, kind, mnemonic, group, nullptr, options.required_effectivity.contains(group.names.front()));
 		else if(group.enabled && options.*group.enabled)
 			addColumnGroup(model, table, kind, mnemonic, group);
-	if(options.unique_effectivity && options.effectivity.size() == 1)
+	if(options.effectivity.size() == 1)
 		if(auto *column = table->getColumn(options.effectivity.front()))
 			addUnique(model, table, effectivityUniqueName(mnemonic, column->getName()), {column});
 	if(kind == TableKind::Dictionary || kind == TableKind::Translation)

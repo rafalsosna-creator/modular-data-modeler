@@ -292,7 +292,7 @@ class __libgui ModelWidget: public QWidget {
 		QPoint mdm_drag_origin;
 		bool mdm_drag_moved = false;
 		QPointer<BaseGraphicObject> diagram_drag_object;
-		enum class DiagramTableField { None, ModuleIdentity, FoldedCatalogName };
+		enum class DiagramTableField { None, ModuleIdentity, FoldedCatalogName, RootVisibility, MigrationStatus };
 		struct DiagramField
 		{
 			QPointer<BaseObjectView> view;
@@ -677,6 +677,7 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Returns the loaded database model filename
 		QString getFilename();
+		void loadProjectionCopy(const QString &copy, const QString &original_filename);
 
 		//! \brief Returns the temporary (security copy) of the currently loaded model
 		QString getTempFilename();
@@ -702,10 +703,10 @@ class __libgui ModelWidget: public QWidget {
 		DatabaseModel *getDatabaseModel();
 		void verifyMdm();
 		void showMdmVerification();
-		void showMdmChangeRegister();
 
 		//! \brief Returns the currently active object scene used by the model
 		ObjectsScene *getScene();
+		void toggleMigrationDraft(Table *table);
 
 		//! \brief Returns the scene at the given index in the scenes collection (nullptr if idx is out of bounds)
 		ObjectsScene *getScene(int idx);

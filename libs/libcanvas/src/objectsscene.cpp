@@ -395,6 +395,9 @@ void ObjectsScene::setActiveLayers(QList<unsigned> layer_ids)
 					}
 				}
 
+				if(Mdm::isRootHidden(dynamic_cast<Table *>(obj_view->getUnderlyingObject())))
+					is_in_layer = false;
+
 				if(!obj_view->isVisible() && is_in_layer)
 				{
 					if(!sch_view ||
@@ -1005,6 +1008,13 @@ void ObjectsScene::setMdmHoveredConstraint(Constraint *constraint)
 
 void ObjectsScene::helpEvent(QGraphicsSceneHelpEvent *event)
 {
+	for(auto *item : items(event->scenePos()))
+		if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()); table && table->rootVisibilityControlAt(event->scenePos()))
+		{
+			QToolTip::showText(event->screenPos(), tr("Hide root module on the diagram"), event->widget());
+			event->accept();
+			return;
+		}
 	if(auto *constraint = mdmConstraintAt(event->scenePos()))
 	{
 		QString definition;
@@ -1200,17 +1210,21 @@ void ObjectsScene::updateModuleMemberships()
 	}
 
 	QSet<QPair<BaseObject *, BaseObject *>> physical_hierarchy;
-	for(auto *view : rel_views)
+	for(const auto &[view, module] : visible_modules)
 	{
-		auto *relationship = view->getUnderlyingObject();
-		const auto link = Mdm::describeLink(relationship);
-		if(!link || !link->in_path)
-			continue;
-		auto *source = relationship->getTable(BaseRelationship::SrcTable);
-		if(link->kind == Mdm::Kind::Ownership)
-			physical_hierarchy.insert({link->graphical_target, source});
-		else if(link->kind == Mdm::Kind::Descriptive)
-			physical_hierarchy.insert({source, relationship->getTable(BaseRelationship::DstTable)});
+		auto *source = static_cast<Table *>(view->getUnderlyingObject());
+		std::vector<Constraint *> keys;
+		source->getForeignKeys(keys);
+		for(auto *key : keys)
+		{
+			const auto link = Mdm::describeForeignKey(key);
+			if(!link || !link->in_path)
+				continue;
+			if(link->kind == Mdm::Kind::Ownership)
+				physical_hierarchy.insert({link->graphical_target, source});
+			else if(link->kind == Mdm::Kind::Descriptive)
+				physical_hierarchy.insert({source, key->getReferencedTable()});
+		}
 	}
 
 	const auto pen = RelationshipView::mdmLinePen();

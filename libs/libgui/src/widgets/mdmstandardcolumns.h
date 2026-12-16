@@ -19,11 +19,9 @@ struct ColumnOptions
 	bool description;
 	bool ordinal;
 	bool active_flag;
-	bool code;
 	bool changes;
 	QStringList effectivity;
 	QStringList required_effectivity;
-	bool unique_effectivity = false;
 };
 
 struct OptionalColumnGroup
@@ -60,10 +58,8 @@ QString updateOptionalColumns(DatabaseModel *model, OperationList *operations, T
 
 QString tableSuffix(TableKind kind);
 QString primaryKeyType(TableKind kind);
-bool relationNameExists(DatabaseModel *model, BaseObject *schema, const QString &name);
 std::unique_ptr<Table> makeDefaultRoot(DatabaseModel *model, BaseObject *schema, const QString &name, const QString &mnemonic);
 std::unique_ptr<Table> makeRootMirror(DatabaseModel *model, BaseObject *schema, Table *root);
-std::unique_ptr<Index> makeForeignKeyIndex(const QString &name, Column *column);
 bool isTranslatableColumn(Table *owner, Column *column);
 Column *translatedMainColumn(Table *extension, const QString &name);
 void addStandardColumns(DatabaseModel *model, Table *table, TableKind kind, const QString &mnemonic,

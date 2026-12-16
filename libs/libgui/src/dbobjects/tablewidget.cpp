@@ -349,7 +349,7 @@ void TableWidget::configureStandardColumns(Table *table)
 			auto *checkbox = new QCheckBox(title, options);
 			checkbox->setObjectName("mdm_standard_" + group.names.front());
 			checkbox->setCheckState(state);
-			checkbox->setEnabled(editable);
+			checkbox->setEnabled(editable && group.enabled != &Mdm::ColumnOptions::changes);
 			connect(checkbox, &QCheckBox::clicked, this, [checkbox]() {
 				if(checkbox->checkState() == Qt::PartiallyChecked)
 					checkbox->setChecked(true);
@@ -650,13 +650,19 @@ void TableWidget::handleObject()
 
 		if(obj_type==ObjectType::Column)
 		{
+			if(object && Mdm::isAuditColumn(object->getName()))
+				return;
 			auto *module = dynamic_cast<Table *>(this->object);
 			if(object || !Mdm::canAddColumn(module) ||
 					Mdm::createColumn(this, model, op_list, module) == Mdm::ColumnDialogResult::Advanced)
 				openEditingForm<Column, ColumnWidget>(object);
 		}
 		else if(obj_type==ObjectType::Constraint)
+		{
+			if(Mdm::isAuditForeignKey(dynamic_cast<Constraint *>(object)))
+				return;
 			openEditingForm<Constraint, ConstraintWidget>(object);
+		}
 		else if(obj_type==ObjectType::Trigger)
 			openEditingForm<Trigger, TriggerWidget>(object);
 		else if(obj_type==ObjectType::Index)
@@ -899,6 +905,8 @@ void TableWidget::removeObjects()
 			object=table->getObject(0, obj_type);
 
 			if(!object->isProtected() &&
+					!(obj_type == ObjectType::Column && Mdm::isAuditColumn(object->getName())) &&
+					!Mdm::isAuditForeignKey(dynamic_cast<Constraint *>(object)) &&
 					!dynamic_cast<TableObject *>(object)->isAddedByRelationship())
 			{
 				if(auto *column = dynamic_cast<Column *>(object); column && Mdm::removeStandardConstraintForColumn(op_list, column))
@@ -956,6 +964,8 @@ void TableWidget::removeObject(int row)
 		object=table->getObject(row, obj_type);
 
 		if(!object->isProtected() &&
+				!(obj_type == ObjectType::Column && Mdm::isAuditColumn(object->getName())) &&
+				!Mdm::isAuditForeignKey(dynamic_cast<Constraint *>(object)) &&
 				!dynamic_cast<TableObject *>(object)->isAddedByRelationship())
 		{
 			if(auto *column = dynamic_cast<Column *>(object); column && Mdm::removeStandardConstraintForColumn(op_list, column))

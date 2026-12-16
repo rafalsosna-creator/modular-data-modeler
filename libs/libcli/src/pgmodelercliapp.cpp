@@ -21,6 +21,7 @@
 
 #include "pgmodelercliapp.h"
 #include "modelwidget.h"
+#include "mdmprojection.h"
 #include "utilsns.h"
 #include "settings/appearanceconfigwidget.h"
 #include "tableview.h"
@@ -273,6 +274,11 @@ PgModelerCliApp::PgModelerCliApp(int argc, char **argv) : Application(argc, argv
 		rel_conf = nullptr;
 		general_conf = nullptr;
 
+		if(args.contains("--migration-projection") || args.contains("--create-mdm-model"))
+		{
+			projection_args = args;
+			return;
+		}
 		loadPlugins();
 
 		// We extract the options values only if the help option is not present
@@ -680,6 +686,8 @@ void PgModelerCliApp::showMenu()
 	menu_items.append(MenuItem(ListConns, "", tr("Lists the available connections. File location: %1.").arg(GlobalAttributes::ConnectionsConf + GlobalAttributes::ConfigurationExt)));
 	menu_items.append(MenuItem(FixModel, "", tr("Tries to fix the structure of the input model file to make it loadable again.")));
 	menu_items.append(MenuItem(CreateConfigs, "", tr("Creates pgModeler's configuration folder and files. Stored in the user's local storage.")));
+	menu_items.append(MenuItem("--create-mdm-model", "", tr("Creates an empty MDM model. Use --project, --roots and --output.")));
+	menu_items.append(MenuItem("--migration-projection", "[reset|update]", tr("Synchronizes an MDM model with a Migration Projection. Use --migration-projection --help for options.")));
 	
 	#ifndef Q_OS_MACOS
 		menu_items.append(MenuItem(DbmMimeType, "[ACTION]", tr("Handles the DBM file association to pgModeler binaries. Available actions: [%1 | %2].").arg(Install, Uninstall)));
@@ -1228,6 +1236,8 @@ void PgModelerCliApp::parseOptions(attribs_map &opts)
 
 int PgModelerCliApp::exec()
 {
+	if(!projection_args.isEmpty())
+		return Mdm::runProjectionBatch(projection_args);
 	try
 	{
 		if(parsed_opts.count(Version) > 0)

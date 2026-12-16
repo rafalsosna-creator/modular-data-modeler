@@ -279,7 +279,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	standard_columns.setWordWrap(true);
 	standard_columns.setTextFormat(Qt::PlainText);
 	QCheckBox description(tr("description")), enum_description(tr("description")), ordinal(tr("ordinal")),
-		active_flag(tr("activeFlag")), code(tr("code"));
+		active_flag(tr("activeFlag"));
 	QCheckBox business_changes(tr("Last-change audit (stdusr_changed and changedDati)"));
 	QCheckBox register_changes(business_changes.text());
 	business_changes.setChecked(true);
@@ -290,7 +290,6 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	enum_description.setObjectName(QStringLiteral("mdm_optional_enum_description"));
 	ordinal.setObjectName(QStringLiteral("mdm_optional_ordinal"));
 	active_flag.setObjectName(QStringLiteral("mdm_optional_active"));
-	code.setObjectName(QStringLiteral("mdm_optional_code"));
 	business_changes.setObjectName(QStringLiteral("mdm_business_last_change"));
 	register_changes.setObjectName(QStringLiteral("mdm_register_last_change"));
 	QWidget effectivity_options;
@@ -411,35 +410,13 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		layout.addRow(tr("Label"), &role);
 	}
 	layout.addRow(tr("Standard columns"), &standard_columns);
-	for(auto *option : {&description, &enum_description, &ordinal, &active_flag, &code, &business_changes, &register_changes})
+	for(auto *option : {&description, &enum_description, &ordinal, &active_flag, &business_changes, &register_changes})
 		layout.addRow(option);
 	layout.addRow(tr("Effectivity"), &effectivity_options);
 	layout.addRow(tr("Text columns to translate"), &translated_columns);
 	layout.addRow(&preview);
 	layout.addRow(&error);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-	if(extension)
-	{
-		auto *remove = buttons.addButton(tr("Remove language extension"), QDialogButtonBox::DestructiveRole);
-		remove->setObjectName(QStringLiteral("mdm_remove_language_extension"));
-		QObject::connect(remove, &QPushButton::clicked, &form, [&]() {
-			try
-			{
-				const auto result = removeLanguageExtension(model, operations, extension);
-				require(result.isEmpty(), result);
-				changed = true;
-				form.accept();
-			}
-			catch(const std::runtime_error &failure)
-			{
-				error.setText(QString::fromUtf8(failure.what()));
-			}
-			catch(Exception &failure)
-			{
-				error.setText(failure.getErrorMessage());
-			}
-		});
-	}
 	layout.addRow(&buttons);
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, update_preview);
@@ -467,7 +444,6 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		layout.setRowVisible(&enum_description, selected == TableKind::Enum);
 		layout.setRowVisible(&ordinal, selected == TableKind::Dictionary);
 		layout.setRowVisible(&active_flag, selected == TableKind::Dictionary);
-		layout.setRowVisible(&code, selected == TableKind::Enum);
 		layout.setRowVisible(&business_changes, selected == TableKind::Business);
 		layout.setRowVisible(&register_changes, selected == TableKind::Register);
 		layout.setRowVisible(&effectivity_options, selected == TableKind::Business || selected == TableKind::Dictionary);
@@ -633,7 +609,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			table->addConstraint(primary.get());
 			primary.release();
 			ColumnOptions options {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
-											ordinal.isChecked(), active_flag.isChecked(), code.isChecked(),
+											ordinal.isChecked(), active_flag.isChecked(),
 											selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
 			for(const auto &[include, not_null] : effectivity_checkboxes)
 			{
@@ -642,7 +618,6 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				if(not_null->isChecked())
 					options.required_effectivity << include->text();
 			}
-			options.unique_effectivity = unique_effectivity.isChecked();
 			addStandardColumns(model, table.get(), selected, full, options, translated_owner, selected_columns);
 			const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&
 					no_overlap.isChecked() && hasEffectivityPair(options.effectivity);

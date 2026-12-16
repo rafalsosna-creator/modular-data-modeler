@@ -4,9 +4,15 @@
 
 #include <QPainter>
 #include <algorithm>
+#include "mdmchangeregister.h"
 
 namespace Mdm
 {
+
+inline QColor migrationTableStatusColor(MigrationTableStatus status)
+{
+	return QColor(status == MigrationTableStatus::New ? "#237653" : "#626870");
+}
 
 inline void paintCatalogGlyph(QPainter *painter, const QRectF &bounds, const QColor &ink, bool enumeration)
 {
@@ -26,19 +32,35 @@ inline void paintCatalogGlyph(QPainter *painter, const QRectF &bounds, const QCo
 	painter->restore();
 }
 
-inline void paintTranslationGlyph(QPainter *painter, const QRectF &bounds, const QColor &ink, bool enabled)
+inline void paintLetterGlyph(QPainter *painter, const QRectF &bounds, const QColor &ink, QChar letter, bool filled = false)
 {
 	painter->save();
 	painter->setPen(QPen(ink, 1));
-	painter->setBrush(enabled ? QBrush(ink) : QBrush(Qt::NoBrush));
+	painter->setBrush(filled ? QBrush(ink) : QBrush(Qt::NoBrush));
 	painter->drawRoundedRect(bounds, 2, 2);
-	if(enabled)
+	if(filled)
 		painter->setPen(ink.lightness() > 127 ? Qt::black : Qt::white);
 	auto font = painter->font();
 	font.setBold(true);
 	font.setPixelSize(std::max(1, qRound(bounds.height() * 0.83)));
 	painter->setFont(font);
-	painter->drawText(bounds, Qt::AlignCenter, QStringLiteral("L"));
+	painter->drawText(bounds, Qt::AlignCenter, QString(letter));
+	painter->restore();
+}
+
+inline void paintTranslationGlyph(QPainter *painter, const QRectF &bounds, const QColor &ink, bool enabled)
+{
+	paintLetterGlyph(painter, bounds, ink, QLatin1Char('L'), enabled);
+}
+
+inline void paintFoldCatalogGlyph(QPainter *painter, const QRectF &bounds, const QColor &ink)
+{
+	painter->save();
+	painter->setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+	const QPointF tip(bounds.left() + bounds.width() * 0.18, bounds.center().y());
+	const double wing = bounds.height() * 0.23;
+	painter->drawLine(tip, QPointF(bounds.right() - bounds.width() * 0.18, tip.y()));
+	painter->drawPolyline(QPolygonF{tip + QPointF(wing, -wing), tip, tip + QPointF(wing, wing)});
 	painter->restore();
 }
 

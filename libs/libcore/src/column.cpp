@@ -58,6 +58,9 @@ void Column::setName(const QString &name)
 
 		//Tries to define the new name to column
 		BaseObject::setName(name);
+		if(prev_name != obj_name)
+			for(auto *reference : getReferences())
+				reference->setCodeInvalidated(true);
 
 		/* Case no error is raised stored the old name on the
 		 respective column attribute */

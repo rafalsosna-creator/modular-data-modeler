@@ -28,6 +28,8 @@
 #include <QTreeWidget>
 #include <QToolTip>
 #include "mdmconstraints.h"
+#include "mdmchangeregister.h"
+#include "mdmprojection.h"
 #include "mdmsystemoperators.h"
 #include <QTabWidget>
 #include <QTimer>
@@ -42,6 +44,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
@@ -101,6 +104,19 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 	private slots:
 		void schemaAndItsTablesShareTheSameScene();
 		void mdmVerificationRepairsAnOpenedModel();
+		void migrationProjectionShowsSavedSettingsAndReport();
+		void changeRegisterPanelEditsAndRestoresTables();
+		void changeRegisterRestoresMainAndLanguageTablesTogether();
+		void rebasesColumnOrderWithoutLosingDraftEdits();
+		void registerTracksExistingAndNewTablesDifferently_data();
+		void registerTracksExistingAndNewTablesDifferently();
+		void registerRejectsOccupiedRestoreNamesAfterReload();
+		void registerRepairsLegacyIdentityAndIgnoresAudit();
+		void registerRestoresDescriptiveLinkAndUndoRedo_data();
+		void registerRestoresDescriptiveLinkAndUndoRedo();
+		void rebaseDoesNotMergeReplacementColumnIntoRenamedOriginal();
+		void draftTableStatusSurvivesSaveAndRebase();
+		void draftTableFooterAndRegisterStayInSync();
 		void differentSchemasGetDifferentScenes();
 		void discardingAndRecreatingRelationshipViewSurvivesModelClose();
 		void relocatingTablesTogetherPreservesTheirRelationship();
@@ -145,6 +161,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void createsRootAndNestedModulesFromToolbar();
 		void createsMdmColumnsWithTypeParameters();
 		void createsAndPersistsDefaultRoot();
+		void togglesAndPersistsPhysicalRootVisibility();
 		void showsAndEditsMdmConstraints();
 		void createsMdmConstraintsFromSelection();
 		void opensTableEditorAndContextMenuWithoutSelecting();
@@ -1212,6 +1229,11 @@ stay put until the model is actually reloaded, at which point the previously-sav
 the new active ones. */
 void ModelWidgetTest::pendingSegmentationChangesDoNotApplyUntilReload()
 {
+	const auto alert = GeneralConfigWidget::getConfigurationParam(Attributes::Configuration, Attributes::AlertSaveReloadModel);
+	GeneralConfigWidget::appendConfigurationSection(Attributes::Configuration, {{Attributes::AlertSaveReloadModel, Attributes::False}});
+	const auto restore_alert = qScopeGuard([&] {
+		GeneralConfigWidget::appendConfigurationSection(Attributes::Configuration, {{Attributes::AlertSaveReloadModel, alert}});
+	});
 	QString tmp_file = QDir::temp().absoluteFilePath("modelwidgettest_pending_seg.dbm");
 
 	try
@@ -4602,6 +4624,11 @@ void ModelWidgetTest::relocatingATableReclassifiesItsHiddenRelationships()
 active value (hide_rels) only follows the saved one after the reload */
 void ModelWidgetTest::hideRelationshipsOptionSurvivesSaveAndReload()
 {
+	const auto alert = GeneralConfigWidget::getConfigurationParam(Attributes::Configuration, Attributes::AlertSaveReloadModel);
+	GeneralConfigWidget::appendConfigurationSection(Attributes::Configuration, {{Attributes::AlertSaveReloadModel, Attributes::False}});
+	const auto restore_alert = qScopeGuard([&] {
+		GeneralConfigWidget::appendConfigurationSection(Attributes::Configuration, {{Attributes::AlertSaveReloadModel, alert}});
+	});
 	QString tmp_on = QDir::temp().absoluteFilePath("modelwidgettest_hide_rels_on.dbm"),
 					tmp_off = QDir::temp().absoluteFilePath("modelwidgettest_hide_rels_off.dbm");
 
@@ -5263,8 +5290,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 			const bool has_effectivity = scenario.kind == TableKind::Business || scenario.kind == TableKind::Dictionary;
 			auto *no_overlap = form->findChild<QCheckBox *>("mdm_optional_no_overlap");
 			auto *unique_effectivity = form->findChild<QCheckBox *>("mdm_optional_effectivity_unique");
-			effectivity_defaults_correct &= no_overlap && no_overlap->isChecked() && !no_overlap->isEnabled();
-			effectivity_defaults_correct &= unique_effectivity && unique_effectivity->isChecked() && !unique_effectivity->isEnabled();
+			effectivity_defaults_correct &= no_overlap && !no_overlap->isChecked() && !no_overlap->isEnabled();
+			effectivity_defaults_correct &= unique_effectivity && !unique_effectivity->isChecked() && !unique_effectivity->isEnabled();
 			for(const QString &column : {QString("effectiveDate"), QString("expiryDate"), QString("effectiveDati"), QString("expiryDati")})
 			{
 				auto *include = form->findChild<QCheckBox *>("mdm_optional_" + column);
@@ -5281,16 +5308,12 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 				}
 			}
 			if(scenario.name == "rating")
-				effectivity_defaults_correct &= no_overlap->isEnabled() && !unique_effectivity->isEnabled() &&
+				effectivity_defaults_correct &= no_overlap->isChecked() && !no_overlap->isEnabled() && !unique_effectivity->isEnabled() &&
 						!form->findChild<QCheckBox *>("mdm_optional_effectiveDate")->isEnabled();
 			if(scenario.name == "customer" || scenario.name == "postalAddress")
-				effectivity_defaults_correct &= !no_overlap->isEnabled() && unique_effectivity->isEnabled() && unique_effectivity->isChecked();
-			if(scenario.name == "postalAddress")
-				unique_effectivity->setChecked(false);
+				effectivity_defaults_correct &= !no_overlap->isEnabled() && !unique_effectivity->isEnabled() && unique_effectivity->isChecked();
 			if(scenario.name == "status")
 				form->findChild<QCheckBox *>("mdm_optional_active")->setChecked(false);
-			if(scenario.kind == TableKind::Enum)
-				form->findChild<QCheckBox *>("mdm_optional_code")->setChecked(true);
 			auto *paths = form->findChild<QComboBox *>("mdm_module_parent");
 			const int index = paths->findData(scenario.path);
 			path_found = index >= 0;
@@ -5374,12 +5397,12 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(Mdm::hasOnlyCatalogColumns(rating));
 	auto *customer = model->getTable("public.customer");
 	check_column(customer, "expiryDate", "date", true);
-	auto *customer_date_key = customer->getConstraint("cus_expiryDate_u");
+	auto *customer_date_key = customer->getConstraint("cus_expiryDate_au");
 	QVERIFY(customer_date_key && customer_date_key->getConstraintType() == ConstraintType::Unique);
 	QCOMPARE(customer_date_key->getColumns(Constraint::SourceCols), (std::vector<Column *>{customer->getColumn("expiryDate")}));
 	auto *postal_address = model->getTable("public.cusatr_postalAddress");
 	check_column(postal_address, "effectiveDati", "timestamptz", false);
-	QVERIFY(!postal_address->getConstraint("cusatradr_effectiveDati_u"));
+	QVERIFY(postal_address->getConstraint("cusatradr_effectiveDati_au"));
 	QVERIFY(!customer->getColumn("expiryDati"));
 	QVERIFY(!Mdm::standardEffectivityConstraint(customer));
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
@@ -5407,7 +5430,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	}
 	auto *category = model->getTable("public.category_e");
 	check_column(category, "label", "varchar(60)", true);
-	check_column(category, "code", "varchar(30)", false);
+	check_column(category, "code", "text", true);
 	QSet<QString> visible_columns;
 	for(auto *item : widget->getScene()->items())
 	{
@@ -5488,7 +5511,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	QVERIFY(!extension->getColumn("description"));
 	check_column(extension, "languageCode", "varchar(35)", true);
 	QVERIFY(!extension->getColumn("changedDati")->isNotNull());
-	QVERIFY(extension->getConstraint("sts_l_language_u"));
+	QVERIFY(extension->getConstraint("sts_l_language_au"));
 	QVERIFY(extension->getIndex("sts_l0___f"));
 
 	const auto edit_standard_columns = [&](Table *table, const std::initializer_list<std::pair<QString, bool>> &options) {
@@ -5532,20 +5555,12 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	};
 	edit_standard_columns(dictionary, {{"effectiveDate", true}, {"not_null_effectiveDate", true}});
 	check_column(dictionary, "effectiveDate", "date", true);
-	QVERIFY(dictionary->getConstraint("sts_effectiveDate_u"));
-	edit_standard_columns(dictionary, {{"effectivity_unique", false}});
-	QVERIFY(dictionary->getColumn("effectiveDate") && !dictionary->getConstraint("sts_effectiveDate_u"));
-	edit_standard_columns(dictionary, {{"effectivity_unique", true}});
-	QVERIFY(dictionary->getConstraint("sts_effectiveDate_u"));
+	QVERIFY(dictionary->getConstraint("sts_effectiveDate_au"));
 	edit_standard_columns(dictionary, {{"expiryDate", true}});
-	QVERIFY(!dictionary->getConstraint("sts_effectiveDate_u") && !dictionary->getConstraint("sts_expiryDate_u"));
+	QVERIFY(!dictionary->getConstraint("sts_effectiveDate_au") && !dictionary->getConstraint("sts_expiryDate_au"));
 	auto *effectivity = Mdm::standardEffectivityConstraint(dictionary);
 	QVERIFY(effectivity);
 	QCOMPARE(effectivity->getExcludeElement(0).getExpression(), QStringLiteral("daterange(\"effectiveDate\", \"expiryDate\", '[]')"));
-	edit_standard_columns(dictionary, {{"no_overlap", false}});
-	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
-	edit_standard_columns(dictionary, {{"no_overlap", true}});
-	QVERIFY(Mdm::standardEffectivityConstraint(dictionary));
 	edit_standard_columns(dictionary, {{"not_null_effectiveDate", false}});
 	check_column(dictionary, "effectiveDate", "date", false);
 	widget->getOperationList()->undoOperation();
@@ -5555,18 +5570,18 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	edit_standard_columns(dictionary, {{"effectiveDate", false}});
 	QVERIFY(!dictionary->getColumn("effectiveDate"));
 	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
-	QVERIFY(dictionary->getConstraint("sts_expiryDate_u"));
+	QVERIFY(dictionary->getConstraint("sts_expiryDate_au"));
 	widget->getOperationList()->undoOperation();
 	QVERIFY(dictionary->getColumn("effectiveDate") && Mdm::standardEffectivityConstraint(dictionary));
-	QVERIFY(!dictionary->getConstraint("sts_expiryDate_u"));
+	QVERIFY(!dictionary->getConstraint("sts_expiryDate_au"));
 	widget->getOperationList()->redoOperation();
 	QVERIFY(!Mdm::standardEffectivityConstraint(dictionary));
-	QVERIFY(dictionary->getConstraint("sts_expiryDate_u"));
+	QVERIFY(dictionary->getConstraint("sts_expiryDate_au"));
 	edit_standard_columns(dictionary, {{"expiryDate", false}});
-	QVERIFY(!dictionary->getColumn("expiryDate") && !dictionary->getConstraint("sts_expiryDate_u"));
+	QVERIFY(!dictionary->getColumn("expiryDate") && !dictionary->getConstraint("sts_expiryDate_au"));
 	edit_standard_columns(dictionary, {{"ordinal", false}, {"activeFlag", true}});
 	QVERIFY(!dictionary->getColumn("ordinal"));
-	QVERIFY(!dictionary->getConstraint("sts_ordinal_u"));
+	QVERIFY(!dictionary->getConstraint("sts_ordinal_au"));
 	check_column(dictionary, "activeFlag", "boolean", true);
 	widget->getOperationList()->undoOperation();
 	check_column(dictionary, "ordinal", "integer", true);
@@ -5616,7 +5631,7 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(restored.getTable("public.rating_d"), "effectiveDati", "timestamptz", false);
 	QVERIFY(Mdm::standardEffectivityConstraint(restored.getTable("public.rating_d")));
 	check_column(restored.getTable("public.customer"), "expiryDate", "date", true);
-	QVERIFY(restored.getTable("public.customer")->getConstraint("cus_expiryDate_u"));
+	QVERIFY(restored.getTable("public.customer")->getConstraint("cus_expiryDate_au"));
 	auto *restored_dictionary = restored.getTable("public.status_d");
 	check_column(restored_dictionary, "activeFlag", "boolean", true);
 	check_column(restored_dictionary, "ordinal", "integer", true);
@@ -5849,36 +5864,15 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 		QVERIFY2(configured, qPrintable(error));
 	};
 	const auto configure = [&](const std::vector<std::pair<QString, QString>> &settings) {
-		bool opened = false;
-		QTimer::singleShot(0, &widget, [&]() {
-			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-			if(!form)
-				return;
-			auto *roots = form->findChild<QTableWidget *>("mdm_default_roots");
-			auto *add = form->findChild<QPushButton *>("mdm_add_root");
-			auto *remove = form->findChild<QPushButton *>("mdm_remove_root");
-			opened = roots && add && remove;
-			if(!opened)
-			{
-				form->reject();
-				return;
-			}
-			while(roots->rowCount() > static_cast<int>(settings.size()))
-			{
-				roots->setCurrentCell(roots->rowCount() - 1, 0);
-				remove->click();
-			}
-			for(int row = 0; row < static_cast<int>(settings.size()); ++row)
-			{
-				if(row == roots->rowCount())
-					add->click();
-				roots->item(row, 0)->setText(settings[row].first);
-				roots->item(row, 1)->setText(settings[row].second);
-			}
-			form->findChild<QPushButton *>("accept_btn")->click();
-		});
-		widget.showObjectForm(ObjectType::Database, model);
-		QVERIFY(opened);
+		const auto existing = Mdm::defaultRoots(model);
+		std::vector<Mdm::RootSetting> roots;
+		for(size_t row = 0; row < settings.size(); ++row)
+		{
+			const auto previous = row < existing.size() ? Mdm::describe(existing[row])->mnemonic : QString();
+			roots.push_back({previous, settings[row].first, settings[row].second});
+		}
+		const auto error = Mdm::configureDefaultRoots(model, widget.getOperationList(), model->getSchema("public"), roots);
+		QVERIFY2(error.isEmpty(), qPrintable(error));
 	};
 	create_module("customer", "cus", "public", false);
 	create_module("catalog", "cat", "public", true);
@@ -5951,7 +5945,9 @@ void ModelWidgetTest::createsAndPersistsDefaultRoot() try
 
 	const auto edit_customer_root = [&](const QString &previous, const QString &selected) {
 		auto *customer_view = static_cast<TableView *>(customer->getOverlyingObject());
+		customer_view->setPos(1000, 750);
 		auto *viewport = widget.getViewport();
+		viewport->setSceneRect(viewport->sceneRect().united(customer_view->sceneBoundingRect().adjusted(-200, -200, 200, 200)));
 		viewport->centerOn(customer_view);
 		QCoreApplication::processEvents();
 		const auto header = customer_view->sceneBoundingRect().topLeft();
@@ -6884,7 +6880,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 			fk->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
 		owner->addConstraint(fk);
 		auto *index = new Index;
-		index->setName(name);
+		index->setName(Mdm::foreignKeyIndexName(name));
 		index->setIndexingType(IndexingType(IndexingType::Btree));
 		index->addIndexElement(column, nullptr, nullptr, false, true, false);
 		owner->addIndex(index);
@@ -7232,8 +7228,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 				columns.insert(column);
 		return columns;
 	};
-	auto *former_column = former_fk->getColumn(0, Constraint::SourceCols);
-	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{former_column, vendor_column}));
+		QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{vendor_column}));
 	const auto create_unique = [&](const QString &name, bool composite) {
 		auto *unique = new Constraint;
 		unique->setName(name);
@@ -7258,7 +7253,7 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QCOMPARE(employee->getConstraint("link_and_owner_u")->getColumnCount(Constraint::SourceCols), 1u);
 	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("emp_"));
 	QCOMPARE(Mdm::standardEffectivityConstraint(employee), employee_effectivity);
-	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{former_column}));
+	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{}));
 	QCOMPARE(billing->getName(), QStringLiteral("led_empadr_billing"));
 	QVERIFY(ledger->getIndex("led_empadr_billing_f"));
 	widget.getOperationList()->undoOperation();
@@ -7266,14 +7261,13 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	QVERIFY(employee->getConstraint("one_link_u"));
 	QCOMPARE(employee->getConstraint("link_and_owner_u")->getColumnCount(Constraint::SourceCols), 2u);
 	QCOMPARE(employee->getPrimaryKey()->getName(), QStringLiteral("venemp_"));
-	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{former_column, vendor_column}));
+	QCOMPARE(owner_columns(employee_effectivity), (QSet<Column *>{vendor_column}));
 
-	auto *second_owner = create_fk(company, vendor, "com_ven__billing", "ven__billing", true)->getColumn(0, Constraint::SourceCols);
+	create_fk(company, vendor, "com_ven__billing", "ven__billing", true);
 	enable_effectivity(company);
 	auto *company_effectivity = Mdm::standardEffectivityConstraint(company);
 	QVERIFY(company_effectivity);
-	QCOMPARE(company_effectivity->getExcludeElement(0).getColumn(), second_owner);
-	QCOMPARE(company_effectivity->getExcludeElements().size(), size_t(2));
+	QCOMPARE(company_effectivity->getExcludeElements().size(), size_t(1));
 	const auto company_pos = center(company);
 	const auto detour = company_pos + QPoint(40, 35);
 	found_form = false;
@@ -7290,8 +7284,8 @@ void ModelWidgetTest::connectsAndRewiresExistingMdmModules()
 	auto *self_relationship = model->getRelationship(company, company, self_fk);
 	const auto self_link = Mdm::describeLink(self_relationship);
 	QVERIFY(self_link && self_link->kind == Mdm::Kind::Ownership && !self_link->in_path);
-	QCOMPARE(company_effectivity->getExcludeElements().size(), size_t(3));
-	QCOMPARE(owner_columns(company_effectivity), (QSet<Column *>{second_owner, self_fk->getColumn(0, Constraint::SourceCols)}));
+	QCOMPARE(company_effectivity->getExcludeElements().size(), size_t(1));
+	QCOMPARE(owner_columns(company_effectivity), (QSet<Column *>{}));
 	bool found_label = false;
 	QTimer::singleShot(0, &widget, [&]() {
 		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -7703,15 +7697,25 @@ void ModelWidgetTest::drawsMembershipEndpointDuringTableDrag()
 	};
 	for(const auto &handle : handles)
 	{
+		// The outer band avoids footer controls. On vertical edges use the inner band beside the line endpoint.
+		const double inset = handle.y_sign ? -2 : 5;
 		const double x = handle.x_sign == 0 ? original_bounds.center().x() :
-					 handle.x_sign < 0 ? original_bounds.left() + 5 : original_bounds.right() - 5;
+					 handle.x_sign < 0 ? original_bounds.left() + inset : original_bounds.right() - inset;
 		const double y = handle.y_sign == 0 ? original_bounds.center().y() :
-					 handle.y_sign < 0 ? original_bounds.top() + 5 : original_bounds.bottom() - 5;
-		const auto resize_start = view->mapFromScene(QPointF(x, y));
+					 handle.y_sign < 0 ? original_bounds.top() + inset : original_bounds.bottom() - inset;
+		const auto midpoint = view->mapFromScene(QPointF(x, y));
+		auto resize_start = midpoint;
+		for(const int offset : {0, -5, 5, -10, 10, -15, 15})
+		{
+			// A line endpoint can share a table edge. Select a resize point beside it.
+			resize_start = midpoint + QPoint(handle.x_sign == 0 ? offset : 0, handle.y_sign == 0 ? offset : 0);
+			QMouseEvent hover(QEvent::MouseMove, resize_start, view->viewport()->mapToGlobal(resize_start),
+							  Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+			QApplication::sendEvent(view->viewport(), &hover);
+			if(view->viewport()->cursor().shape() == handle.cursor)
+				break;
+		}
 		const auto resize_end = resize_start + QPoint(36 * handle.x_sign, 29 * handle.y_sign);
-		QMouseEvent hover(QEvent::MouseMove, resize_start, view->viewport()->mapToGlobal(resize_start),
-						  Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-		QApplication::sendEvent(view->viewport(), &hover);
 		QCOMPARE(view->viewport()->cursor().shape(), handle.cursor);
 		QTest::mousePress(view->viewport(), Qt::LeftButton, Qt::NoModifier, resize_start);
 		QTest::mouseMove(view->viewport(), resize_end);
@@ -8224,7 +8228,7 @@ try
 		QMetaObject::invokeMethod(&widget, "removeObjects", Qt::DirectConnection, Q_ARG(bool, false));
 		return dialogs;
 	};
-	const auto choose_translations = [&](const auto &click, const QStringList &before, const QStringList &after, bool remove = false) {
+	const auto choose_translations = [&](const auto &click, const QStringList &before, const QStringList &after) {
 		bool applied = false;
 		QStringList checked;
 		QTimer::singleShot(0, &widget, [&]() {
@@ -8245,11 +8249,10 @@ try
 					checked << name;
 				item->setCheckState(after.contains(name) ? Qt::Checked : Qt::Unchecked);
 			}
-			if(!remove)
-				form->findChild<QPlainTextEdit *>("mdm_table_description")->setPlainText(
-										after.contains("summary") ? "Translated summary" : "Translated fields");
-			auto *button = remove ? form->findChild<QPushButton *>("mdm_remove_language_extension") :
-								   form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+			QVERIFY(!form->findChild<QPushButton *>("mdm_remove_language_extension"));
+			form->findChild<QPlainTextEdit *>("mdm_table_description")->setPlainText(
+									after.contains("summary") ? "Translated summary" : "Translated fields");
+			auto *button = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
 			if(button)
 				button->click();
 			applied = form->result() == QDialog::Accepted;
@@ -8417,7 +8420,7 @@ try
 		const auto primary = mnemonic + "_l_";
 		QCOMPARE(table->getColumn(0)->getName(), primary);
 		QCOMPARE(table->getPrimaryKey()->getName(), primary);
-		QVERIFY(table->getConstraint(mnemonic + "_l_language_u"));
+		QVERIFY(table->getConstraint(mnemonic + "_l_language_au"));
 		auto *owner_fk = table->getConstraint(Mdm::translationForeignKeyName(mnemonic, mnemonic + "__"));
 		QVERIFY(owner_fk && Mdm::foreignKeyIndex(table, owner_fk));
 		QVERIFY(model->getRelationship(table, owner_fk->getReferencedTable(), owner_fk));
@@ -8509,19 +8512,10 @@ try
 	QCOMPARE(dictionary_view->catalogParent(), owner_view);
 	QCOMPARE(enum_view->catalogParent(), owner_view);
 	QVERIFY(!dictionary_view->isVisible() && !enum_view->isVisible());
-	const auto deletion_start = operations->getCurrentIndex();
-	QVERIFY(choose_translations(click_translation, {"summary"}, {}, true));
-	QVERIFY(!Mdm::languageExtensionOf(owner));
-	check_detached(extension);
-	QVERIFY(model->getObjectIndex(owner_sequence) < 0);
-	QVERIFY(model->getObjectIndex(permission) < 0);
-	QVERIFY(!model->getTable("public.document_l"));
-	operations->undoOperation();
-	QCOMPARE(operations->getCurrentIndex(), deletion_start);
-	QVERIFY(Mdm::languageExtensionOf(owner));
 	check_extension_keys(extension, "doc");
 	QVERIFY(model->getObjectIndex(owner_sequence) >= 0);
 	QVERIFY(model->getObjectIndex(permission) >= 0);
+	const auto deletion_start = operations->getCurrentIndex();
 	DiagramLayout manual_route;
 	manual_route.anchors = {DiagramAnchor{DiagramSide::Top, 0.3}, DiagramAnchor{DiagramSide::Bottom, 0.6}};
 	descriptive->setDiagramLayout(manual_route);
@@ -8844,7 +8838,7 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 		QVERIFY(fk);
 		auto *index = Mdm::foreignKeyIndex(owner, fk);
 		QVERIFY(index);
-		QCOMPARE(index->getName(), constraint_name);
+		QCOMPARE(index->getName(), Mdm::foreignKeyIndexName(constraint_name));
 		QCOMPARE(fk->getReferencedTable(), target);
 		QCOMPARE(owner->getColumn(fk_name)->isNotNull(), mandatory);
 		if(effectivity)
@@ -8905,16 +8899,23 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 					target_view->setLayoutPosition(position);
 					relationship_view->invalidateRoute();
 					const auto route = relationship_view->getDiagramRoute();
-					QCOMPARE(route.size(), size_t(2));
-					QCOMPARE(std::abs(label->rotation()), vertical ? 90.0 : 0.0);
-					const auto direction = (route.back() - route.front()) / QLineF(route.front(), route.back()).length();
+					QVERIFY(route.size() >= 2);
+					// The label follows the outgoing leg even when the automatic route bends.
+					const QLineF first_segment(route[0], route[1]);
+					QVERIFY(first_segment.length() > 0);
+					const auto direction = (first_segment.p2() - first_segment.p1()) / first_segment.length();
+					QCOMPARE(std::abs(label->rotation()), qFuzzyIsNull(direction.x()) ? 90.0 : 0.0);
 					const auto center = label->mapToScene(label->boundingRect().center());
 					const auto delta = center - relationship_view->getMdmEndpoint(BaseRelationship::SrcTable);
 					const double gap = std::abs(direction.x() * delta.y() - direction.y() * delta.x()) - label->boundingRect().height() / 2;
 					const double factor = std::max(0.5, BaseObjectView::getFontFactor()) * BaseObjectView::getScreenDpiFactor();
-					QVERIFY(std::abs(gap - 3 * factor) < 0.1);
+					const double leg_length = QLineF(relationship_view->getMdmEndpoint(BaseRelationship::SrcTable), first_segment.p2()).length();
+					const double expected_start = std::clamp(leg_length - label->boundingRect().width() - 3 * factor,
+															 0.0, 17 * factor);
+					const double expected_gap = expected_start < 14 * factor ? 9 * factor : 3 * factor;
+					QVERIFY(std::abs(gap - expected_gap) < 0.1);
 					const double near_end = QPointF::dotProduct(delta, direction) - label->boundingRect().width() / 2;
-					QVERIFY(std::abs(near_end - 17 * factor) < 0.1);
+					QVERIFY(std::abs(near_end - expected_start) < 0.1);
 
 					const auto pos = label->pos();
 					const auto hit = view->mapFromScene(center);
@@ -8948,12 +8949,12 @@ void ModelWidgetTest::creatingModuleByDraggingMdmRelationship()
 				QCOMPARE(Mdm::describeLink(relationship)->role, QStringLiteral("billingItem"));
 				const auto renamed_fk = QString(constraint_name).replace("relatedItem", "billingItem");
 				QCOMPARE(fk->getName(), renamed_fk);
-				QCOMPARE(index->getName(), renamed_fk);
+				QCOMPARE(index->getName(), Mdm::foreignKeyIndexName(renamed_fk));
 				QVERIFY(owner->getColumn(QString(fk_name).replace("relatedItem", "billingItem"))->isNotNull());
 				operations->undoOperation();
 				QCOMPARE(Mdm::describeLink(relationship)->role, QStringLiteral("relatedItem"));
 				QCOMPARE(fk->getName(), constraint_name);
-				QCOMPARE(index->getName(), constraint_name);
+				QCOMPARE(index->getName(), Mdm::foreignKeyIndexName(constraint_name));
 			}
 		}
 	}
@@ -9654,6 +9655,10 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		no_overlap->addExcludeElement(period);
 		subscription->addConstraint(no_overlap);
 		add_column(subscription, "cus__", "bigint", true);
+		auto *membership = add_table("cus_membership", "cusmbr_", "bigint");
+		add_column(membership, "cus__", "bigint", true);
+		add_column(membership, "effectiveDate", "date", false);
+		add_column(membership, "expiryDate", "date", false);
 		model.saveModel(filename, SchemaParser::XmlCode);
 
 		ModelWidget widget;
@@ -9665,7 +9670,7 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(widget.isModified());
 		QCOMPARE(invoice->getPrimaryKey()->getName(), QString("inv_"));
 		QVERIFY(invoice->getConstraint("inv_valid_c"));
-		QVERIFY(verified->getTable("public.namespace_m")->getConstraint("nsp_empty_c"));
+		QVERIFY(verified->getTable("public.namespace_m")->getConstraint("nsp_empty_ac"));
 		const auto fk_name = Mdm::foreignKeyConstraintName("inv", "cus__");
 		auto *key = invoice->getConstraint(fk_name);
 		QVERIFY(key);
@@ -9674,7 +9679,7 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(!invoice->getIndex("inv_customer_i"));
 		auto *language = verified->getTable("public.category_l");
 		QVERIFY(language);
-		QVERIFY(language->getConstraint("cat_l_language_u"));
+		QVERIFY(language->getConstraint("cat_l_language_au"));
 		for(auto *object : *language->getObjectList(ObjectType::Constraint))
 			QVERIFY(static_cast<Constraint *>(object)->getConstraintType() != ConstraintType::Check);
 		QVERIFY(language->getColumn("cat__")->isNotNull());
@@ -9692,7 +9697,7 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(!existing_table->getIndex("acc_stdusr_created_f"));
 		QVERIFY(!existing_table->getIndex("acc_stdusr_changed_f"));
 		QVERIFY(!invoice->getConstraint("inv_stdusr_created"));
-		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(5));
+		QCOMPARE(verified->getObjectList(ObjectType::BaseRelationship)->size(), size_t(6));
 		auto *user = verified->getTable("public.std_user");
 		QVERIFY(user);
 		auto *audit_link = verified->getRelationship(existing_table, user, existing_keys.front());
@@ -9724,13 +9729,22 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QVERIFY(repairs->toPlainText().contains("inv_customer_i"));
 		QVERIFY(repairs->toPlainText().contains("inv_valid_c"));
 		QVERIFY(repairs->toPlainText().contains("Made column name nullable"));
-		QVERIFY(repairs->toPlainText().contains("Updated the ownership columns of effectivity constraint sub_effectivnes_e."));
+		QVERIFY(repairs->toPlainText().contains("Renamed constraint sub_effectivnes_e to sub_noOverlap_ae."));
 		auto *verified_subscription = verified->getTable("public.subscription");
 		QVERIFY(verified_subscription);
 		auto *effectivity = Mdm::standardEffectivityConstraint(verified_subscription);
 		QVERIFY(effectivity);
-		QCOMPARE(effectivity->getExcludeElements().size(), size_t(2));
-		QCOMPARE(effectivity->getExcludeElement(0).getColumn(), verified_subscription->getColumn("cus__"));
+		QCOMPARE(effectivity->getExcludeElements().size(), size_t(1));
+		QVERIFY(!effectivity->getExcludeElement(0).getColumn());
+		auto *verified_membership = verified->getTable("public.cus_membership");
+		QVERIFY(verified_membership);
+		auto *membership_overlap = verified_membership->getConstraint("cusmbr_noOverlap_ae");
+		QVERIFY(membership_overlap);
+		QCOMPARE(membership_overlap->getExcludeElements().size(), size_t(2));
+		QCOMPARE(membership_overlap->getExcludeElement(0).getColumn(), verified_membership->getColumn("cus__"));
+		QVERIFY(verified->getExtension("btree_gist"));
+		QCOMPARE(widget.getOperationList()->getCurrentSize(), 0u);
+		QVERIFY(repairs->toPlainText().contains("cusmbr_noOverlap_ae"));
 		QVERIFY(repairs->toPlainText().contains("inv_stdusr_approver"));
 		QVERIFY(!repairs->toPlainText().contains("stdusr_created"));
 		QVERIFY(!repairs->toPlainText().contains("stdusr_changed"));
@@ -9774,6 +9788,504 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		QFAIL(qPrintable(error.getExceptionsText()));
 	}
 }
+
+void ModelWidgetTest::togglesAndPersistsPhysicalRootVisibility()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("current.dbm");
+	ModelWidget widget;
+	auto *model = widget.getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto add_namespace = [&](const QString &name, const QString &id, const QPointF &position) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model->getSchema("public"));
+		table->setPosition(position);
+		auto *column = new Column;
+		column->setName(id + '_');
+		column->setType(PgSqlType("integer"));
+		column->setNotNull(true);
+		table->addColumn(column);
+		auto *primary = new Constraint;
+		primary->setName(column->getName());
+		primary->setConstraintType(ConstraintType::PrimaryKey);
+		primary->addColumn(column, Constraint::SourceCols);
+		table->addConstraint(primary);
+		auto *empty = new Constraint;
+		empty->setName(id + "_empty_ac");
+		empty->setConstraintType(ConstraintType::Check);
+		empty->setExpression("false");
+		table->addConstraint(empty);
+		model->addTable(table);
+		return table;
+	};
+	auto *table = add_namespace("standard_m", "std", {150, 150});
+	add_namespace("std_child_m", "stdcld", {410, 200});
+	widget.resize(700, 500);
+	widget.show();
+
+	auto *view = dynamic_cast<TableView *>(table->getOverlyingObject());
+	QVERIFY(view && view->isVisible());
+	auto *viewport = widget.getViewport();
+	viewport->centerOn(view);
+	QCoreApplication::processEvents();
+	auto *diagram = qobject_cast<ObjectsScene *>(view->scene());
+	QVERIFY(diagram);
+	diagram->refreshModuleMemberships();
+	QCOMPARE(diagram->moduleMemberships().size(), 1);
+	const auto bounds = view->sceneBoundingRect();
+	QPoint click;
+	for(int y = 1; y < 25 && click.isNull(); ++y)
+		for(int x = 1; x < 35 && click.isNull(); ++x)
+		{
+			const auto position = bounds.bottomRight() - QPointF(x, y);
+			if(view->rootVisibilityControlAt(position))
+				click = viewport->mapFromScene(position);
+		}
+	QVERIFY(!click.isNull() && viewport->viewport()->rect().contains(click));
+	QTest::mouseClick(viewport->viewport(), Qt::LeftButton, Qt::NoModifier, click);
+	QVERIFY(Mdm::isRootHidden(table));
+	QVERIFY(!view->isVisible());
+	QVERIFY(diagram->moduleMemberships().isEmpty());
+	QCOMPARE(Mdm::rootModules(model).size(), size_t(1));
+
+	widget.getOperationList()->undoOperation();
+	QVERIFY(view->isVisible());
+	widget.getOperationList()->redoOperation();
+	QVERIFY(!view->isVisible());
+	widget.saveModel(filename);
+
+	ModelWidget reopened;
+	reopened.getDatabaseModel()->createSystemObjects(false);
+	reopened.loadModel(filename);
+	auto *loaded_model = reopened.getDatabaseModel();
+	auto *loaded = loaded_model->getTable("public.standard_m");
+	QVERIFY(loaded && Mdm::isRootHidden(loaded));
+	QVERIFY(!dynamic_cast<TableView *>(loaded->getOverlyingObject())->isVisible());
+	int enabled_operations = 0;
+	QTimer::singleShot(0, &reopened, [&]() {
+		if(auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget()))
+		{
+			for(auto *button : form->findChildren<QPushButton *>())
+				if(button->isEnabled() && (button->text() == "Reset" || button->text() == "Update"))
+					++enabled_operations;
+			form->reject();
+		}
+	});
+	QVERIFY(Mdm::showProjectionDialog(&reopened, directory.path()).isEmpty());
+	QCOMPARE(enabled_operations, 2);
+
+	bool showed_root = false;
+	QTimer::singleShot(0, &reopened, [&]() {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		const auto close = qScopeGuard([&] { if(form->result() != QDialog::Accepted) form->reject(); });
+		auto *roots = form->findChild<QTableWidget *>("mdm_root_modules");
+		QVERIFY(roots);
+		QCOMPARE(roots->rowCount(), 1);
+		QCOMPARE(roots->item(0, 0)->text(), QStringLiteral("public.standard_m"));
+		QCOMPARE(roots->item(0, 1)->text(), QStringLiteral("std"));
+		QVERIFY(!(roots->item(0, 1)->flags() & Qt::ItemIsEditable));
+		QCOMPARE(roots->item(0, 2)->checkState(), Qt::Unchecked);
+		roots->item(0, 2)->setCheckState(Qt::Checked);
+		form->findChild<QPushButton *>("accept_btn")->click();
+		showed_root = form->result() == QDialog::Accepted;
+	});
+	reopened.showObjectForm(ObjectType::Database, loaded_model);
+	QVERIFY(showed_root);
+	QVERIFY(!Mdm::isRootHidden(loaded));
+	QVERIFY(dynamic_cast<TableView *>(loaded->getOverlyingObject())->isVisible());
+}
+
+void ModelWidgetTest::migrationProjectionShowsSavedSettingsAndReport()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	ModelWidget widget;
+	const QJsonObject settings{
+		{"project", "reference"}, {"baseline", "000000000001"},
+		{"connection", QJsonObject{{"database", "mdm_projection_test"}}},
+		{"report", QJsonObject{{"severity", "Info"}, {"operation", "update"}}}
+	};
+	widget.getDatabaseModel()->setMigrationProjection(settings);
+	bool verified = false;
+	QTimer::singleShot(0, &widget, [&] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!dialog)
+			return;
+		const auto close = qScopeGuard([&] { dialog->reject(); });
+		auto *tabs = dialog->findChild<QTabWidget *>();
+		QVERIFY(tabs);
+		QCOMPARE(tabs->count(), 2);
+		for(auto *button : tabs->widget(0)->findChildren<QPushButton *>())
+			if(button->text() == "Reset" || button->text() == "Update")
+				QVERIFY(!button->isEnabled());
+		auto *report = tabs->widget(1)->findChild<QPlainTextEdit *>();
+		if(!report)
+			report = qobject_cast<QPlainTextEdit *>(tabs->widget(1));
+		QVERIFY(report && report->toPlainText().contains("update"));
+		const auto fields = tabs->widget(0)->findChildren<QLineEdit *>();
+		QVERIFY(std::any_of(fields.begin(), fields.end(), [](const QLineEdit *field) {
+			return field->text() == "mdm_projection_test";
+		}));
+		verified = true;
+	});
+	QVERIFY(Mdm::showProjectionDialog(&widget, directory.path()).isEmpty());
+	QVERIFY(verified);
+	QCOMPARE(widget.getDatabaseModel()->getMigrationProjection(), settings);
+}
+
+void ModelWidgetTest::changeRegisterPanelEditsAndRestoresTables()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("changes.dbm");
+	DatabaseModel seed;
+	seed.createSystemObjects(true);
+	auto *table = new Table;
+	table->setName("invoice");
+	table->setSchema(seed.getSchema("public"));
+	auto *column = new Column;
+	column->setName("label");
+	column->setType(PgSqlType("text"));
+	table->addColumn(column);
+	auto *index = new Index;
+	index->setName("invoice_label_i");
+	index->setIndexingType(IndexingType(IndexingType::Btree));
+	index->addIndexElement(column, nullptr, nullptr, false, true, false);
+	table->addIndex(index);
+	auto *check = new Constraint;
+	check->setName("invoice_label_c");
+	check->setConstraintType(ConstraintType::Check);
+	check->setExpression("label <> ''");
+	table->addConstraint(check);
+	seed.addTable(table);
+	seed.saveModel(filename, SchemaParser::XmlCode);
+
+	MainWindow window;
+	window.initMainWindow();
+	QString warning;
+	QTimer modal_guard;
+	connect(&modal_guard, &QTimer::timeout, &window, [&] {
+		if(auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+		{
+			warning = message->text();
+			message->reject();
+		}
+	});
+	modal_guard.start(10);
+	window.loadModel(filename);
+	QVERIFY2(warning.isEmpty(), qPrintable(warning));
+	window.show();
+	auto *model = window.getCurrentModel();
+	QVERIFY(model);
+	auto *live = model->getDatabaseModel()->getTable("public.invoice");
+	QVERIFY(live);
+	live->setName("revisedInvoice");
+	auto &reg = model->getDatabaseModel()->getChangeRegister();
+	reg.refresh();
+	const auto free = reg.addInstruction("Normalize old records.");
+	model->setModified(true);
+
+	auto *button = window.findChild<QPushButton *>("change_register_btn");
+	auto *panel = window.findChild<QWidget *>("mdm_change_register_panel");
+	QVERIFY(button && panel);
+	button->click();
+	QTRY_VERIFY(panel->isVisible());
+	auto *cards = panel->findChild<QListWidget *>("mdm_register_cards");
+	QVERIFY(cards);
+	QTRY_COMPARE(cards->count(), 2);
+
+	auto *instruction_card = cards->itemWidget(cards->item(1));
+	QVERIFY(instruction_card);
+	QTest::mouseClick(instruction_card, Qt::LeftButton, Qt::NoModifier, instruction_card->rect().center());
+	QCOMPARE(cards->currentRow(), 1);
+	auto *up = panel->findChild<QToolButton *>("mdm_register_move_up");
+	QVERIFY(up && up->isEnabled());
+	up->click();
+	QCOMPARE(cards->item(0)->data(Qt::UserRole).toString(), free);
+
+	cards->setCurrentRow(1);
+	bool saw_details = false;
+	QTimer::singleShot(0, &window, [&] {
+		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!dialog)
+			return;
+		const auto cancel = qScopeGuard([&] { if(!saw_details) dialog->reject(); });
+		auto *details = dialog->findChild<QPlainTextEdit *>("mdm_register_change_details");
+		auto *instruction = dialog->findChild<QPlainTextEdit *>("mdm_register_instruction");
+		QVERIFY(details && instruction);
+		QVERIFY(details->toPlainText().contains("public.invoice"));
+		QVERIFY(details->toPlainText().contains("revisedInvoice"));
+		instruction->setPlainText("Preserve the invoice history.");
+		saw_details = true;
+		dialog->accept();
+	});
+	auto *rename_card = cards->itemWidget(cards->item(1));
+	QVERIFY(rename_card);
+	QTest::mouseDClick(rename_card, Qt::LeftButton, Qt::NoModifier, rename_card->rect().center());
+	QVERIFY(saw_details);
+	QCOMPARE(reg.entries(false).at(1).instruction, QString("Preserve the invoice history."));
+	auto *status = cards->itemWidget(cards->item(1))->findChild<QLabel *>("mdm_register_instruction_badge");
+	QVERIFY(status && status->text() == "Migration instruction added");
+	QVERIFY(!panel->findChild<QAbstractButton *>("mdm_register_clear"));
+	QVERIFY(up->text().isEmpty());
+
+	auto *free_card = cards->itemWidget(cards->item(0));
+	QVERIFY(!free_card->findChild<QToolButton *>("mdm_register_remove"));
+	cards->setCurrentRow(0);
+	QTimer::singleShot(0, &window, [] {
+		auto *dialog = QApplication::activeModalWidget();
+		if(auto *remove = dialog ? dialog->findChild<QPushButton *>("mdm_register_remove") : nullptr)
+			remove->click();
+		else if(auto *editor = qobject_cast<QDialog *>(dialog))
+			editor->reject();
+	});
+	QTest::mouseDClick(free_card, Qt::LeftButton, Qt::NoModifier, free_card->rect().center());
+	QCOMPARE(cards->count(), 1);
+	QCOMPARE(reg.entries(false).at(0).instruction, QString("Preserve the invoice history."));
+
+	auto *db = model->getDatabaseModel();
+	const auto restored_name = live->getSignature();
+	db->removeTable(live);
+	model->setModified(true);
+	QTRY_COMPARE(reg.entries(false).at(0).kind, QString("delete-table"));
+	QTRY_COMPARE(cards->count(), 1);
+	auto *deleted = cards->itemWidget(cards->item(0));
+	QVERIFY(deleted);
+	int names = 0;
+	for(auto *label : deleted->findChildren<QLabel *>())
+		names += label->text() == restored_name;
+	QCOMPARE(names, 1);
+	auto *restore = deleted->findChild<QToolButton *>("mdm_register_restore");
+	QVERIFY(restore && restore->isEnabled());
+	restore->click();
+	QVERIFY2(warning.isEmpty(), qPrintable(warning));
+	auto *restored = db->getTable(restored_name);
+	QVERIFY(restored);
+	QVERIFY(restored->getIndex("invoice_label_i"));
+	QCOMPARE(restored->getIndexCount(), 1u);
+	QVERIFY(restored->getConstraint("invoice_label_c"));
+	QCOMPARE(reg.entries(false).at(0).kind, QString("rename-table"));
+
+	auto *objects = window.findChild<QPushButton *>("objects_btn");
+	QVERIFY(objects);
+	objects->click();
+	QVERIFY(!panel->isVisible());
+	QVERIFY(!button->isChecked());
+	model->setModified(false);
+}
+
+void ModelWidgetTest::changeRegisterRestoresMainAndLanguageTablesTogether()
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("changes.dbm");
+	DatabaseModel seed;
+	seed.createSystemObjects(true);
+	const auto create_table = [&](const QString &name, const QString &key_name, const QString &type) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(seed.getSchema("public"));
+		auto *column = new Column;
+		column->setName(key_name);
+		column->setType(PgSqlType(type));
+		column->setNotNull(true);
+		table->addColumn(column);
+		auto *key = new Constraint;
+		key->setName(key_name);
+		key->setConstraintType(ConstraintType::PrimaryKey);
+		key->addColumn(column, Constraint::SourceCols);
+		table->addConstraint(key);
+		return table;
+	};
+	const auto add_column = [](Table *table, const QString &name, const QString &type) {
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(PgSqlType::parseString(type));
+		table->addColumn(column);
+		return column;
+	};
+	auto *main = create_table("closeReason_e", "cre_", "smallint");
+	add_column(main, "code", "text")->setNotNull(true);
+	add_column(main, "label", "varchar(60)")->setNotNull(true);
+	add_column(main, "description", "varchar(2000)");
+	seed.addTable(main);
+	auto *language = create_table("closeReason_l", "cre_l_", "bigint");
+	auto *owner_key = add_column(language, "cre__", "smallint");
+	owner_key->setNotNull(true);
+	add_column(language, "languageCode", "varchar(35)")->setNotNull(true);
+	add_column(language, "label", "varchar(60)");
+	add_column(language, "description", "varchar(2000)");
+	Mdm::addTranslationOwnerKey(&seed, language, main, owner_key);
+	seed.addTable(language);
+	const auto main_name = main->getSignature();
+	const auto language_name = language->getSignature();
+	auto &original = seed.getChangeRegister();
+	original.enable(filename);
+	language->getColumn("description")->setType(PgSqlType::parseString("varchar(1800)"));
+	original.refresh();
+	for(const auto &row : original.entries(false))
+		original.setInstruction(row.id, "Preserve translated descriptions.");
+
+	// Older drafts saved the owner index and detached the FK before recording the deletion.
+	auto *owner_fk = language->getConstraint("cre_l0__");
+	language->removeObject(owner_fk);
+	seed.updateTableFKRelationships(language);
+	delete owner_fk;
+	seed.removeTable(language);
+	seed.removeTable(main);
+	delete language;
+	delete main;
+	QVERIFY(!seed.getTable(main_name) && !seed.getTable(language_name));
+	seed.saveModel(filename, SchemaParser::XmlCode);
+
+	MainWindow window;
+	window.initMainWindow();
+	QString warning;
+	QTimer modal_guard;
+	connect(&modal_guard, &QTimer::timeout, &window, [&] {
+		if(auto *message = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+		{
+			warning = message->text();
+			message->reject();
+		}
+	});
+	modal_guard.start(10);
+	window.loadModel(filename);
+	QVERIFY2(warning.isEmpty(), qPrintable(warning));
+	window.show();
+	auto *model = window.getCurrentModel();
+	QVERIFY(model);
+	auto *db = model->getDatabaseModel();
+	auto &reg = db->getChangeRegister();
+	window.findChild<QPushButton *>("change_register_btn")->click();
+	auto *cards = window.findChild<QListWidget *>("mdm_register_cards");
+	QVERIFY(cards);
+	QTRY_COMPARE(cards->count(), 2);
+	QToolButton *restore = nullptr;
+	for(int i = 0; i < cards->count(); ++i)
+	{
+		const auto id = cards->item(i)->data(Qt::UserRole).toString();
+		auto *action = cards->itemWidget(cards->item(i))->findChild<QToolButton *>("mdm_register_restore");
+		if(reg.canRestoreTable(id))
+			restore = action;
+		else
+		{
+			QVERIFY(!action);
+			QVERIFY(!reg.restoreTable(id));
+		}
+	}
+	QVERIFY(restore);
+	restore->click();
+	QVERIFY2(warning.isEmpty(), qPrintable(warning));
+	main = db->getTable(main_name);
+	language = db->getTable(language_name);
+	QVERIFY(main && language);
+	QCOMPARE(main->getColumnCount(), 4u);
+	QVERIFY(main->getColumn("code") && main->getColumn("label") && main->getColumn("description"));
+	QVERIFY(language->getColumn("label") && language->getColumn("description"));
+	QVERIFY(!language->getColumn("label")->isNotNull());
+	QCOMPARE(language->getColumn("description")->getType().getLength(), 1800u);
+	QCOMPARE(Mdm::languageExtensionOf(main), language);
+	auto *fk = language->getConstraint("cre_l0__");
+	QVERIFY(fk && Mdm::foreignKeyIndex(language, fk));
+	QVERIFY(fk->getActionType(Constraint::DeleteAction) == ActionType::Cascade);
+	QCOMPARE(language->getIndexCount(), 1u);
+	QTRY_COMPARE(cards->count(), 1);
+	QCOMPARE(reg.entries(false).constFirst().instruction, QString("Preserve translated descriptions."));
+
+	auto *view = dynamic_cast<TableView *>(main->getOverlyingObject());
+	QVERIFY(view && view->isVisible());
+	const auto bounds = view->sceneBoundingRect();
+	QStringList rows;
+	for(double y = bounds.top(); y < bounds.bottom(); ++y)
+		if(auto *row = view->columnRowAt(QPointF(bounds.center().x(), y)))
+			if(auto *object = row->selectableObject(); object && !rows.contains(object->getName()))
+				rows.append(object->getName());
+	QVERIFY(rows.contains("code") && rows.contains("label") && rows.contains("description"));
+	auto *language_view = dynamic_cast<TableView *>(language->getOverlyingObject());
+	QVERIFY(language_view && !language_view->isVisible());
+	model->getOperationList()->undoOperation();
+	reg.refresh(true);
+	QVERIFY(!db->getTable(main_name) && !db->getTable(language_name));
+	model->getOperationList()->redoOperation();
+	reg.refresh(true);
+	main = db->getTable(main_name);
+	language = db->getTable(language_name);
+	QVERIFY(main && language && Mdm::languageExtensionOf(main) == language);
+	model->setModified(false);
+}
+
+void ModelWidgetTest::rebasesColumnOrderWithoutLosingDraftEdits()
+{
+	DatabaseModel model;
+	model.createSystemObjects(true);
+	const auto add_column = [](Table *table, const QString &name) {
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(PgSqlType(name == "ord_" ? "bigint" : "text"));
+		table->addColumn(column);
+		return column;
+	};
+	auto *table = new Table;
+	table->setName("ordered");
+	table->setSchema(model.getSchema("public"));
+	auto *pk = new Constraint;
+	pk->setName("ord_");
+	pk->setConstraintType(ConstraintType::PrimaryKey);
+	pk->addColumn(add_column(table, "ord_"), Constraint::SourceCols);
+	table->addConstraint(pk);
+	auto *start = add_column(table, "label");
+	auto *end = add_column(table, "retired");
+	add_column(table, "details");
+	model.addTable(table);
+	auto &reg = model.getChangeRegister();
+	reg.enable("changes.dbm");
+	start->setName("draftLabel");
+	table->removeObject(end);
+	delete end;
+	add_column(table, "local");
+	add_column(table, "adopted");
+	reg.refresh();
+	for(const auto &row : reg.entries(false))
+		if(row.kind == "rename-column")
+			reg.setInstruction(row.id, "Keep the label values.");
+
+	Table projected;
+	projected.setName(table->getName());
+	projected.setSchema(table->getSchema());
+	auto *projected_pk = new Constraint;
+	projected_pk->setName("ord_");
+	projected_pk->setConstraintType(ConstraintType::PrimaryKey);
+	projected_pk->addColumn(add_column(&projected, "ord_"), Constraint::SourceCols);
+	projected.addConstraint(projected_pk);
+	for(const auto &name : {"details", "adopted", "upstream", "retired", "label"})
+		add_column(&projected, name);
+	projected.getColumn("retired")->setType(PgSqlType::parseString("varchar(42)"));
+
+	QStringList actions;
+	reg.rebaseColumns(table, &projected, actions);
+	reg.refresh(true);
+	QStringList columns;
+	for(auto *column : *table->getObjectList(ObjectType::Column))
+		columns.append(column->getName());
+	QCOMPARE(columns, (QStringList{"ord_", "details", "adopted", "upstream", "draftLabel", "local"}));
+	QVERIFY(actions.join('\n').contains("Aligned column order"));
+	const auto entries = reg.entries(false);
+	QCOMPARE(entries.size(), 3);
+	QCOMPARE(entries.constFirst().instruction, QString("Keep the label values."));
+	for(const auto &row : entries)
+		if(row.kind == "delete-column")
+			QCOMPARE(reg.revert(row.id), table);
+	QCOMPARE(table->getColumn(4u)->getName(), QString("retired"));
+	QCOMPARE(table->getColumn(4u)->getType().getLength(), 42u);
+	QCOMPARE(reg.entries(false).size(), 2);
+}
+
+#include "mdmregisterscenarios.inc"
 
 QTEST_MAIN(ModelWidgetTest)
 #include "modelwidgettest.moc"

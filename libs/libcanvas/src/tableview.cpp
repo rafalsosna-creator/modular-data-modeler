@@ -24,6 +24,8 @@
 #include "baserelationship.h"
 #include "mdmconstraintmarkers.h"
 #include "mdmdiagramglyphs.h"
+#include "databasemodel.h"
+#include "objectsscene.h"
 #include "utilsns.h"
 #include <algorithm>
 
@@ -38,8 +40,8 @@ public:
 	}
 
 	QString mnemonic, external_label;
-	QRectF catalog, translation;
-	bool catalog_is_enum = false;
+	QRectF catalog, translation, root_visibility, status_bounds;
+	Mdm::MigrationTableStatus status = Mdm::MigrationTableStatus::Existing;
 	bool translation_present = false;
 
 	QRectF textBounds() const
@@ -58,6 +60,15 @@ public:
 		painter->setPen(ink);
 		const auto text_bounds = textBounds();
 		painter->drawText(text_bounds, Qt::AlignVCenter | Qt::AlignLeft, mnemonic);
+		if(!status_bounds.isEmpty())
+		{
+			painter->setPen(Qt::NoPen);
+			painter->setBrush(Mdm::migrationTableStatusColor(status));
+			painter->drawRoundedRect(status_bounds, 4, 4);
+			painter->setPen(Qt::white);
+			painter->drawText(status_bounds, Qt::AlignCenter, Mdm::migrationTableStatusLabel(status));
+			painter->setPen(ink);
+		}
 		if(!external_label.isEmpty())
 		{
 			auto font = style.font();
@@ -66,9 +77,21 @@ public:
 			painter->drawText(text_bounds, Qt::AlignVCenter | Qt::AlignRight, external_label);
 		}
 		if(!catalog.isEmpty())
-			Mdm::paintCatalogGlyph(painter, catalog, ink, catalog_is_enum);
+			Mdm::paintFoldCatalogGlyph(painter, catalog, ink);
 		if(!translation.isEmpty())
 			Mdm::paintTranslationGlyph(painter, translation, ink, translation_present);
+		if(!root_visibility.isEmpty())
+		{
+			const auto &eye = root_visibility;
+			const auto center = eye.center();
+			QPainterPath outline;
+			outline.moveTo(eye.left(), center.y());
+			outline.quadTo(center.x(), eye.top(), eye.right(), center.y());
+			outline.quadTo(center.x(), eye.bottom(), eye.left(), center.y());
+			painter->setBrush(Qt::NoBrush);
+			painter->drawPath(outline);
+			painter->drawEllipse(center, eye.width() / 8, eye.height() / 8);
+		}
 		painter->restore();
 	}
 };
@@ -114,7 +137,7 @@ TableView::TableView(PhysicalTable *table) : BaseTableView(table)
 	constraint_border->setAcceptedMouseButtons(Qt::NoButton);
 	constraint_markers = new MdmConstraintMarkers(this);
 	connect(table, &PhysicalTable::s_objectModified, this, &TableView::configureObject);
-	if(Mdm::isDefaultRoot(dynamic_cast<Table *>(table)) || Mdm::isLanguageExtension(dynamic_cast<Table *>(table)))
+	if(Mdm::isRootHidden(dynamic_cast<Table *>(table)) || Mdm::isLanguageExtension(dynamic_cast<Table *>(table)))
 		setVisible(false);
 	this->configureObject();
 }
@@ -124,7 +147,7 @@ QVariant TableView::itemChange(GraphicsItemChange change, const QVariant &value)
 	if(change == ItemVisibleChange && value.toBool())
 	{
 		auto *table = dynamic_cast<Table *>(getUnderlyingObject());
-		if(catalog_hidden || Mdm::isDefaultRoot(table) || Mdm::isLanguageExtension(table))
+		if(catalog_hidden || Mdm::isRootHidden(table) || Mdm::isLanguageExtension(table))
 			return false;
 	}
 	return BaseTableView::itemChange(change, value);
@@ -187,9 +210,29 @@ bool TableView::footerCatalogControlAt(const QPointF &scene_position) const
 	return mdm_footer->isVisible() && mdm_footer->catalog.contains(mdm_footer->mapFromScene(scene_position));
 }
 
+bool TableView::rootVisibilityControlAt(const QPointF &scene_position) const
+{
+	return mdm_footer->isVisible() && mdm_footer->root_visibility.contains(mdm_footer->mapFromScene(scene_position));
+}
+
+void TableView::refreshRootVisibility()
+{
+	auto *table = static_cast<Table *>(getUnderlyingObject());
+	auto *diagram = qobject_cast<ObjectsScene *>(scene());
+	setVisible(!Mdm::isRootHidden(table) && (!diagram || diagram->isLayersActive(getLayers())) &&
+			   (!table->isFadedOut() || opacity() > 0));
+	if(diagram)
+		diagram->refreshModuleMemberships();
+}
+
 bool TableView::translationControlAt(const QPointF &scene_position) const
 {
 	return mdm_footer->isVisible() && mdm_footer->translation.contains(mdm_footer->mapFromScene(scene_position));
+}
+
+bool TableView::migrationStatusControlAt(const QPointF &scene_position) const
+{
+	return mdm_footer->isVisible() && mdm_footer->status_bounds.contains(mdm_footer->mapFromScene(scene_position));
 }
 
 TableObjectView *TableView::columnRowAt(const QPointF &scene_position) const
@@ -264,7 +307,7 @@ Qt::Edges TableView::resizeEdgesAt(const QPointF &scene_position, double toleran
 	const double horizontal = std::min(tolerance, bounds.width() / 3);
 	const double vertical = std::min(tolerance, bounds.height() / 3);
 	if(!isVisible() || !isEnabled() || getUnderlyingObject()->isProtected() ||
-			translationControlAt(scene_position) || catalogIconAt(scene_position) ||
+			translationControlAt(scene_position) || migrationStatusControlAt(scene_position) || catalogIconAt(scene_position) ||
 			!bounds.adjusted(-horizontal, -vertical, horizontal, vertical).contains(scene_position))
 		return {};
 
@@ -284,20 +327,32 @@ Qt::Edges TableView::resizeEdgesAt(const QPointF &scene_position, double toleran
 void TableView::configureObject()
 {
 	PhysicalTable *table = dynamic_cast<PhysicalTable *>(this->getUnderlyingObject());
+	auto *module = dynamic_cast<Table *>(table);
+	auto *database = dynamic_cast<DatabaseModel *>(table->getDatabase());
+	const auto migration_status = database ? database->getChangeRegister().tableStatus(module) : Mdm::MigrationTableStatus::Existing;
 
 	if(!BaseGraphicObject::isUpdatesEnabled() ||
 			(!pending_geom_update &&
+			 mdm_footer->status == migration_status &&
 			 !curr_hash_code.isEmpty() &&
 			 (curr_hash_code == table->getHashCode())))
 		return;
 
 	curr_hash_code = table->getHashCode();
-	auto *module = dynamic_cast<Table *>(table);
 	const auto &catalog_columns = Mdm::catalogColumns(module);
 	const bool complete_catalog = !catalog_columns.isEmpty() &&
 			std::all_of(catalog_columns.cbegin(), catalog_columns.cend(), [module](const auto &name) { return module->getColumn(name); });
+	const auto *physical_columns = table->getObjectList(ObjectType::Column);
+	const bool hide_catalog_columns = complete_catalog &&
+		(catalog_foldable || std::any_of(physical_columns->cbegin(), physical_columns->cend(), [&](auto *object) {
+			auto *column = static_cast<Column *>(object);
+			const auto name = column->getName();
+			return !catalog_columns.contains(name) && !Mdm::isAuditColumn(name) &&
+				!module->isConstraintRefColumn(column, ConstraintType::PrimaryKey) &&
+				!module->isConstraintRefColumn(column, ConstraintType::ForeignKey);
+		}));
 	auto constraints = Mdm::diagramConstraints(module);
-	if(complete_catalog)
+	if(hide_catalog_columns)
 	{
 		const auto *name_key = Mdm::standardDictionaryUnique(module, "name");
 		const auto *ordinal_key = Mdm::standardDictionaryUnique(module, "ordinal");
@@ -382,7 +437,7 @@ void TableView::configureObject()
 				key_columns.insert(column);
 		columns.erase(std::remove_if(columns.begin(), columns.end(), [&](auto *column) {
 			const auto name = column->getName();
-			return key_columns.contains(column) || Mdm::isAuditColumn(name) || (complete_catalog && catalog_columns.contains(name));
+			return key_columns.contains(column) || Mdm::isAuditColumn(name) || (hide_catalog_columns && catalog_columns.contains(name));
 		}), columns.end());
 	}
 	QHash<TableObject *, const InlineCatalog *> inline_columns;
@@ -531,10 +586,21 @@ void TableView::configureObject()
 	const double external_width = external ? QFontMetricsF(external_font).horizontalAdvance(external_label) + 2 * badge_gap : 0;
 	const bool show_catalog = mdm_table && catalog_foldable && !external;
 	const bool show_translation = mdm_table && Mdm::canTranslate(module);
+	const bool show_root_visibility = Mdm::isRootModule(module);
 	const bool translated = show_translation && Mdm::languageExtensionOf(module);
 	const double icon_size = constraint_metrics.height() * 0.75;
-	const double footer_width = mdm_table ? name_metrics.horizontalAdvance(mnemonic) + 4 * badge_gap +
-											   external_width + (show_catalog + show_translation) * (icon_size + 2 * badge_gap) : 0;
+	const bool show_status = migration_status != Mdm::MigrationTableStatus::Existing;
+	const bool show_footer = mdm_table || show_status;
+	double status_width = 0;
+	if(show_status)
+	{
+		for(auto status : {Mdm::MigrationTableStatus::New, Mdm::MigrationTableStatus::Draft, Mdm::MigrationTableStatus::InheritedDraft})
+			status_width = std::max(status_width, name_metrics.horizontalAdvance(Mdm::migrationTableStatusLabel(status)));
+		status_width += 4 * badge_gap;
+	}
+	const double footer_width = show_footer ? name_metrics.horizontalAdvance(mnemonic) + 4 * badge_gap +
+		external_width + (show_catalog + show_translation + show_root_visibility) * (icon_size + 2 * badge_gap) +
+		(show_status ? status_width + 2 * badge_gap : 0) : 0;
 	double panel_width = 0;
 	const double kind_width = MdmConstraintMarkers::kindWidth();
 	for(const auto &entry : diagram_constraints)
@@ -624,9 +690,11 @@ void TableView::configureObject()
 
 	const double line_height = std::max(constraint_metrics.height(), badge_size) + 2 * VertSpacing;
 	const double panel_height = line_height * diagram_constraints.size();
-	const double footer_height = mdm_table ? std::max({line_height, name_metrics.height() + 2 * VertSpacing,
+	const double footer_height = show_footer ? std::max({line_height, name_metrics.height() + 2 * VertSpacing,
 															 18.0 * getFontFactor() * getScreenDpiFactor()}) : 0;
-	const bool height_retained = BaseTableView::__configureObject(width, panel_height, footer_height, retain_size ? old_height : 0);
+	const double native_footer_height = !mdm_table && show_status ? attribs_toggler->boundingRect().height() : 0;
+	const bool height_retained = BaseTableView::__configureObject(width, panel_height, footer_height + native_footer_height,
+																 retain_size ? old_height : 0);
 	if(width_retained || height_retained)
 	{
 		auto layout = table->getDiagramLayout();
@@ -634,22 +702,29 @@ void TableView::configureObject()
 		table->setDiagramLayout(layout);
 	}
 	last_layout_size = table->getDiagramLayout().table_size;
-	mdm_footer->setVisible(mdm_table);
+	mdm_footer->status = migration_status;
+	mdm_footer->setVisible(show_footer);
 	constraint_panel->setVisible(panel_height > 0);
-	if(mdm_table)
+	if(show_footer)
 	{
 		const double footer_y = bounding_rect.height() - footer_height;
 		mdm_footer->setRect(QRectF(0, 0, width, footer_height));
 		mdm_footer->setPos(0, footer_y);
+		if(native_footer_height > 0)
+			attribs_toggler->setY(footer_y - native_footer_height);
 		mdm_footer->setBrush(attribs_toggler->brush());
 		mdm_footer->setPen(attribs_toggler->pen());
 		mdm_footer->mnemonic = mnemonic;
 		mdm_footer->external_label = external_label;
+		const double status_height = name_metrics.height() + VertSpacing;
+		const double status_x = name_metrics.horizontalAdvance(mnemonic) + (mnemonic.isEmpty() ? 2 : 4) * badge_gap;
+		mdm_footer->status_bounds = show_status ?
+			QRectF(status_x, (footer_height - status_height) / 2, status_width, status_height) : QRectF();
 		mdm_footer->translation_present = translated;
 		const QRectF right_control(width - 2 * badge_gap - icon_size, (footer_height - icon_size) / 2, icon_size, icon_size);
 		mdm_footer->translation = show_translation ? right_control : QRectF();
+		mdm_footer->root_visibility = show_root_visibility ? right_control : QRectF();
 		mdm_footer->catalog = show_catalog ? right_control.translated(show_translation ? -icon_size - 2 * badge_gap : 0, 0) : QRectF();
-		mdm_footer->catalog_is_enum = show_catalog && module->getName().endsWith("_e");
 		mdm_footer->update();
 		if(panel_height > 0)
 		{

@@ -74,12 +74,13 @@ struct DiagramLayout
 	std::array<DiagramAnchor, 2> anchors;
 	std::vector<QPointF> route;
 	bool catalog_folded = false;
+	std::optional<bool> root_hidden;
 	std::optional<DiagramRouteSnapshot> route_snapshot;
 	std::optional<ExternalTable> external_table;
 
 	bool isEmpty() const
 	{
-		return !table_size.isValid() && route.empty() && !catalog_folded && !route_snapshot && !external_table &&
+		return !table_size.isValid() && route.empty() && !catalog_folded && !root_hidden && !route_snapshot && !external_table &&
 				anchors[0].side == DiagramSide::Automatic && anchors[1].side == DiagramSide::Automatic;
 	}
 };

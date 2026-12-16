@@ -20,6 +20,9 @@
 */
 
 #include "mainwindow.h"
+#include "mdmprojection.h"
+#include "mdmchangeregisterpanel.h"
+#include <QTemporaryDir>
 #include "utilsns.h"
 #include "guiutilsns.h"
 #include "tools/bugreportform.h"
@@ -585,6 +588,7 @@ void MainWindow::connectSignalsToSlots()
 			current_model->adjustSceneRect(false);
 	});
 
+	addActions({action_undo, action_redo});
 	connect(action_undo, &QAction::triggered, oper_list_wgt, &OperationListWidget::undoOperation);
 	connect(action_redo, &QAction::triggered, oper_list_wgt, &OperationListWidget::redoOperation);
 
@@ -1514,7 +1518,25 @@ void MainWindow::setCurrentModel(int idx)
 		edit_menu->addAction(current_model->action_cascade_del);
 		edit_menu->addSeparator();
 		edit_menu->addAction(tr("MDM verification"), current_model, &ModelWidget::showMdmVerification);
-		edit_menu->addAction(tr("Change register"), current_model, &ModelWidget::showMdmChangeRegister);
+		edit_menu->addAction(tr("Migration Projection"), this, [this] {
+			QTemporaryDir workspace;
+			if(!workspace.isValid())
+				return;
+			auto *original = current_model;
+			const auto result = Mdm::showProjectionDialog(original, workspace.path());
+			if(result.isEmpty())
+				return;
+			__trycatch(
+				auto replacement = std::make_unique<ModelWidget>();
+				replacement->loadProjectionCopy(result, original->getFilename());
+				const auto index = models_tbw->indexOf(original);
+				closeModel(index, false);
+				addModel(replacement.release());
+			)
+		});
+		edit_menu->addAction(tr("Change register"), this, [this] {
+			change_register_btn->setChecked(true);
+		});
 
 		connect(current_model, &ModelWidget::s_modelModified, model_nav_wgt, &ModelNavigationWidget::setCurrentModelModified, Qt::UniqueConnection);
 
@@ -1613,6 +1635,13 @@ void MainWindow::setCurrentModel(int idx)
 
 	oper_list_wgt->setModel(current_model);
 	model_objs_wgt->setModel(current_model);
+	if(change_register_panel)
+	{
+		change_register_panel->setModel(current_model);
+		change_register_btn->setEnabled(current_model != nullptr);
+		if(!current_model)
+			change_register_btn->setChecked(false);
+	}
 	model_valid_wgt->setModel(current_model);
 	obj_finder_wgt->setModel(current_model);
 	changelog_wgt->setModel(current_model);
@@ -2878,6 +2907,21 @@ void MainWindow::installPluginWidgets()
 
 	connect(objects_btn, &QPushButton::toggled, this, uncheck_btns_in_group_lmb);
 	connect(operations_btn, &QPushButton::toggled, this, uncheck_btns_in_group_lmb);
+
+	change_register_btn = new QPushButton(tr("Change register"), this);
+	change_register_btn->setObjectName("change_register_btn");
+	change_register_btn->setToolTip(tr("Toggle the change register panel"));
+	change_register_btn->setIcon(GuiUtilsNs::getIcon("changelog"));
+	change_register_btn->setIconSize(objects_btn->iconSize());
+	change_register_btn->setFont(objects_btn->font());
+	change_register_btn->setSizePolicy(objects_btn->sizePolicy());
+	change_register_btn->setCheckable(true);
+	change_register_btn->setEnabled(false);
+	vert_wgts_btns_layout->insertWidget(1, change_register_btn);
+
+	change_register_panel = new Mdm::ChangeRegisterPanel(side_widgets_stw);
+	change_register_btn->setProperty(Attributes::Index.toStdString().c_str(), side_widgets_stw->addWidget(change_register_panel));
+	connect(change_register_btn, &QPushButton::toggled, this, check_btn_in_group_lmb);
 
 	QPushButton *act_btn = nullptr;
 	QToolButton *welc_wgt_btn = nullptr;
