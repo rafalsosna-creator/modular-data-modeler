@@ -551,6 +551,8 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 
 		//! \brief Copies the model's current XML and diagram metadata into an independent model for verification.
 		std::unique_ptr<DatabaseModel> verificationSnapshot(const QString &filename, bool include_change_register = false);
+		void loadVerificationSnapshot(DatabaseModel &snapshot, const QString &filename, bool include_change_register = false);
+		QJsonArray diagramLayoutMetadata(const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes = {});
 
 		//! \brief Sets the database encoding
 		void setEncoding(EncodingType encod);

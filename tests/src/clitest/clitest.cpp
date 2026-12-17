@@ -1083,6 +1083,38 @@ void CliTest::editsOpenMdmDiagram() try
 	compareEdit(redo, {"requester"});
 	QCOMPARE(invoke(QStringList{"diagram.inspect"} + edit_diagram +
 					QStringList{"--table", "public.requester"}).exit_code, 0);
+	const QStringList requester_table {"--table", "public.requester"};
+	compareEdit(QStringList{"layout.place"} + edit_diagram + requester_table +
+				QStringList{"--x", "480", "--y", "160"}, {"public.requester", "480", "160"});
+	compareEdit(QStringList{"layout.resize"} + edit_diagram + requester_table +
+				QStringList{"--width", "260", "--height", "220"}, {"size", "260", "220"});
+	QCOMPARE(invoke(QStringList{"layout.resize"} + edit_diagram + requester_table +
+					QStringList{"--width", "-1", "--height", "220", "--preview"}).exit_code, 2);
+
+	const auto route_file = tmp_dir.filePath("layout-route.json");
+	QFile route_spec(route_file);
+	QVERIFY(route_spec.open(QIODevice::WriteOnly));
+	QVERIFY(route_spec.write(R"JSON({"points": [{"x":480,"y":220}, {"x":350,"y":220},
+												  {"x":350,"y":50}, {"x":150,"y":50}]})JSON") > 0);
+	route_spec.close();
+	const QStringList fk_selector {"--fk-table", "public.requester", "--fk-constraint", "req_par_"};
+	compareEdit(QStringList{"layout.route"} + edit_diagram + fk_selector + QStringList{"--spec-json", route_file},
+				{"req_par_", "anchors"});
+	compareEdit(QStringList{"layout.reset-route"} + edit_diagram + fk_selector, {"req_par_", "anchors"});
+	const QStringList membership_selector {"--parent", "public.\"sampleRoot_m\"", "--child", "public.smr_category_d"};
+	compareEdit(QStringList{"layout.route"} + edit_diagram + membership_selector + QStringList{"--spec-json", route_file},
+				{"smr_category_d", "anchors"});
+	compareEdit(QStringList{"layout.reset-route"} + edit_diagram + membership_selector, {"smr_category_d", "anchors"});
+
+	QVERIFY(link_spec.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QVERIFY(link_spec.write(R"JSON({"relationship": {"kind": "descriptive", "newModuleEnd": "to",
+		"relatedTable": "public.invoice"}})JSON") > 0);
+	link_spec.close();
+	compareEdit(create_module + QStringList{"--kind", "dictionary", "--name", "criterion", "--mnemonic", "crt",
+										   "--spec-json", link_spec_file}, {"inv_criterion_d"});
+	const QStringList fold = QStringList{"layout.fold"} + edit_diagram + QStringList{"--table", "public.inv_criterion_d"};
+	compareEdit(fold + QStringList{"--folded", "true"}, {"catalog-folded"});
+	compareEdit(fold + QStringList{"--folded", "false"}, {"catalog-folded"});
 }
 catch(Exception &error)
 {

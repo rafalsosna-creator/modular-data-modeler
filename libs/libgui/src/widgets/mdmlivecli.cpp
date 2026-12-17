@@ -4,6 +4,8 @@
 #include "mdmchangeregister.h"
 #include "mdmchangeregisterpanel.h"
 #include "objectsscene.h"
+#include "relationshipview.h"
+#include "tableview.h"
 #include "mdmcolumnform.h"
 #include "mdmconstraintform.h"
 #include "mdmexternalform.h"
@@ -45,6 +47,7 @@
 #include <QTimer>
 #include <QTemporaryDir>
 #include <QUuid>
+#include <cmath>
 #include <cstdio>
 #include <stdexcept>
 
@@ -168,6 +171,12 @@ bool isExternalEdit(const QString &action)
 bool isHistoryAction(const QString &action)
 {
 	return action == "diagram.undo" || action == "diagram.redo";
+}
+
+bool isLayoutAction(const QString &action)
+{
+	return action == "layout.place" || action == "layout.resize" || action == "layout.fold" ||
+		   action == "layout.route" || action == "layout.reset-route";
 }
 
 bool isReadAction(const QString &action)
@@ -1433,6 +1442,169 @@ QJsonObject editHistory(const QJsonObject &request, ModelWidget &diagram)
 	return result;
 }
 
+VerificationDefinitions layoutDefinitions(ModelWidget &diagram, const QString &filename)
+{
+	VerificationDefinitions result;
+	auto *model = diagram.getDatabaseModel();
+	for(auto *object : *model->getObjectList(ObjectType::Table))
+	{
+		auto *table = static_cast<Table *>(object);
+		const auto name = table->getSignature();
+		const auto position = table->getPosition();
+		result.insert("position " + name, QJsonObject{{"kind", "position"}, {"name", name}, {"table", name},
+													 {"x", position.x()}, {"y", position.y()}});
+	}
+	for(const auto &item : model->diagramLayoutMetadata(filename))
+	{
+		auto entry = item.toObject();
+		const auto name = entry.value("object").toString();
+		const auto key = QStringLiteral("layout %1 %2 %3 %4").arg(entry.value("type").toInt()).arg(
+			name, entry.value("fk-source").toString(), entry.value("fk-name").toString());
+		entry.insert("kind", "layout");
+		entry.insert("name", name);
+		result.insert(key, entry);
+	}
+	return result;
+}
+
+struct LayoutLink
+{
+	BaseGraphicObject *object;
+	BaseTableView *first, *second;
+};
+
+LayoutLink layoutLink(const QJsonObject &request, DatabaseModel *model)
+{
+	BaseGraphicObject *object = nullptr;
+	BaseTableView *first = nullptr, *second = nullptr;
+	if(request.contains("parent"))
+	{
+		auto *parent = model->getTable(request.value("parent").toString());
+		auto *child = model->getTable(request.value("child").toString());
+		if(!parent || !child || !Mdm::isModuleMembership(model, parent, child))
+			throw MissingMdmObject("The selected module membership was not found.");
+		object = child;
+		first = dynamic_cast<BaseTableView *>(parent->getOverlyingObject());
+		second = dynamic_cast<BaseTableView *>(child->getOverlyingObject());
+	}
+	else
+	{
+		auto *table = model->getTable(request.value("fk-table").toString());
+		auto *key = table ? table->getConstraint(request.value("fk-constraint").toString()) : nullptr;
+		auto *link = key && key->getConstraintType() == ConstraintType::ForeignKey ?
+					 model->getRelationship(table, key->getReferencedTable(), key) : nullptr;
+		if(!Mdm::describeLink(link))
+			throw MissingMdmObject("The selected MDM foreign key relationship was not found.");
+		object = link;
+		auto *view = dynamic_cast<RelationshipView *>(link->getOverlyingObject());
+		if(view)
+		{
+			first = view->getDiagramTable(BaseRelationship::SrcTable);
+			second = view->getDiagramTable(BaseRelationship::DstTable);
+		}
+	}
+	return {object, first, second};
+}
+
+bool applyLayoutAction(const QJsonObject &request, ModelWidget &diagram, ModelWidget &live)
+{
+	auto *model = diagram.getDatabaseModel();
+	const auto action = request.value("action").toString();
+	if(action == "layout.place" || action == "layout.resize" || action == "layout.fold")
+	{
+		auto *table = model->getTable(request.value("table").toString());
+		if(!table)
+			throw MissingMdmObject("The selected table was not found.");
+		if(table->isProtected() || table->getSchema()->isProtected())
+			throw std::runtime_error("The selected table is protected.");
+		auto *view = dynamic_cast<TableView *>(table->getOverlyingObject());
+		if(!view || !view->scene())
+			throw std::runtime_error("The table is not on a diagram scene.");
+		if(action == "layout.fold")
+		{
+			if(!view->isCatalogFoldable())
+				throw std::runtime_error("Only a descriptive catalog connected to a module can be folded.");
+			return diagram.setDiagramCatalogFolded(view, request.value("folded").toBool());
+		}
+		if(view->catalogParent())
+			throw std::runtime_error("Unfold the catalog before changing its geometry.");
+		if(action == "layout.place")
+			return diagram.setTableDiagramGeometry(view, QPointF(request.value("x").toDouble(), request.value("y").toDouble()), {});
+		return diagram.setTableDiagramGeometry(view, {}, QSizeF(request.value("width").toDouble(), request.value("height").toDouble()));
+	}
+
+	const auto link = layoutLink(request, model);
+	const auto source = &diagram == &live ? link : layoutLink(request, live.getDatabaseModel());
+	auto *object = link.object;
+	auto *first = source.first;
+	auto *second = source.second;
+	if(object->isProtected() || (first && first->getUnderlyingObject()->isProtected()) ||
+	   (second && second->getUnderlyingObject()->isProtected()))
+		throw std::runtime_error("The selected link is protected.");
+	if(action == "layout.reset-route")
+		return diagram.setDiagramRoute(object, nullptr, nullptr, {});
+	if(!first || !second || !first->scene() || first->scene() != second->scene() ||
+	   !first->isVisible() || !second->isVisible())
+		throw std::runtime_error("Both link endpoints must be visible on the same diagram scene.");
+	std::vector<QPointF> points;
+	for(const auto &point : request.value("spec-json").toObject().value("points").toArray())
+	{
+		const auto value = point.toObject();
+		points.emplace_back(value.value("x").toDouble(), value.value("y").toDouble());
+	}
+	return diagram.setDiagramRoute(object, first, second, std::move(points));
+}
+
+QJsonObject editLayout(const QJsonObject &request, ModelWidget &diagram)
+{
+	if(diagram.getDatabaseModel()->isProtected())
+		return response(request, 7, "validation_rejected", "The model is protected.", &diagram);
+	if(diagram.getOperationList()->isOperationChainStarted())
+		return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", &diagram);
+
+	try
+	{
+		const auto filename = diagram.getFilename();
+		const bool preview = request.value("preview").toBool();
+		std::unique_ptr<ModelWidget> snapshot;
+		if(preview)
+		{
+			snapshot = std::make_unique<ModelWidget>();
+			diagram.getDatabaseModel()->loadVerificationSnapshot(*snapshot->getDatabaseModel(), filename);
+			for(auto *scene : snapshot->getScenes())
+				scene->refreshModuleMemberships();
+		}
+		auto &target = snapshot ? *snapshot : diagram;
+		const auto before = layoutDefinitions(target, filename);
+		QJsonArray changes;
+		if(applyLayoutAction(request, target, diagram))
+		{
+			changes = verificationChanges(before, layoutDefinitions(target, filename));
+			if(!preview)
+			{
+				diagram.adjustSceneRect(false);
+				diagram.markMdmCliEdit();
+				emit diagram.s_objectModified();
+			}
+		}
+		auto result = response(request, 0, "ok", {}, &diagram);
+		result.insert("changes", changes);
+		return result;
+	}
+	catch(const MissingMdmObject &error)
+	{
+		return response(request, 4, "object_not_found", QString::fromUtf8(error.what()), &diagram);
+	}
+	catch(const std::runtime_error &error)
+	{
+		return response(request, 7, "validation_rejected", QString::fromUtf8(error.what()), &diagram);
+	}
+	catch(Exception &error)
+	{
+		return response(request, 7, "validation_rejected", error.getErrorMessage(), &diagram);
+	}
+}
+
 QJsonObject projectOpenDiagram(const QJsonObject &request, MainWindow &window, ModelWidget &diagram)
 {
 	const bool preview = request.value("preview").toBool();
@@ -1643,7 +1815,7 @@ class LiveCliServer : public QObject
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" && action != "column.remove" &&
 		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
 		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action) &&
-		   !isDeclarationEdit(action) && !isIndexEdit(action) && !isConstraintEdit(action) && !isExternalEdit(action) && !isHistoryAction(action))
+		   !isDeclarationEdit(action) && !isIndexEdit(action) && !isConstraintEdit(action) && !isExternalEdit(action) && !isHistoryAction(action) && !isLayoutAction(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -1653,6 +1825,8 @@ class LiveCliServer : public QObject
 
 		if(isHistoryAction(action))
 			return editHistory(request, *diagram);
+		if(isLayoutAction(action))
+			return editLayout(request, *diagram);
 		if(isProjectionEdit(action))
 			return projectOpenDiagram(request, window, *diagram);
 		if(isRegisterEdit(action))
@@ -2118,7 +2292,7 @@ QJsonObject forward(QJsonObject request)
 	QJsonObject reply;
 	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
 		action == "column.update" || action == "column.remove" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
-		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action) ||
+		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action) || isLayoutAction(action) ||
 		(action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
 	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
 	if(exchange(endpoint, request, reply, timeout) != ExchangeStatus::Ok)
@@ -2219,6 +2393,26 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	}
 	else if(isProjectionEdit(action))
 		allowed = {"diagram", "connection-info", "roots", "preview", "if-session", "if-revision"};
+	else if(isLayoutAction(action))
+	{
+		allowed = {"diagram", "preview", "if-session", "if-revision"};
+		if(action == "layout.route" || action == "layout.reset-route")
+		{
+			allowed << "parent" << "child" << "fk-table" << "fk-constraint";
+			if(action == "layout.route")
+				allowed << "spec-json";
+		}
+		else
+		{
+			allowed << "table";
+			if(action == "layout.fold")
+				allowed << "folded";
+			else if(action == "layout.resize")
+				allowed << "width" << "height";
+			else
+				allowed << "x" << "y";
+		}
+	}
 	else if(isHistoryAction(action))
 		allowed = {"diagram", "preview", "if-session", "if-revision"};
 	else if(action == "diagram.save")
@@ -2450,6 +2644,45 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		}
 	}
 
+	if(isLayoutAction(action))
+	{
+		if(action == "layout.route" || action == "layout.reset-route")
+		{
+			const bool membership = request.contains("parent") || request.contains("child");
+			const bool physical = request.contains("fk-table") || request.contains("fk-constraint");
+			if(membership == physical ||
+			   (membership && (parser.value("parent").isEmpty() || parser.value("child").isEmpty())) ||
+			   (physical && (parser.value("fk-table").isEmpty() || parser.value("fk-constraint").isEmpty())))
+				return response(base, 2, "invalid_request", "Select one relationship by its membership or foreign key.");
+			if(action == "layout.route" && !request.contains("spec-json"))
+				return response(base, 2, "invalid_request", "Supply the diagram route points.");
+		}
+		else
+		{
+			if(parser.value("table").isEmpty())
+				return response(base, 2, "invalid_request", "Select a table.");
+			if(action == "layout.fold")
+			{
+				const auto folded = request.value("folded").toString();
+				if(folded != "true" && folded != "false")
+					return response(base, 2, "invalid_request", "Folded must be true or false.");
+				request.insert("folded", folded == "true");
+			}
+			else
+			{
+				const bool resize = action == "layout.resize";
+				for(const auto *flag : {resize ? "width" : "x", resize ? "height" : "y"})
+				{
+					bool valid = false;
+					const auto value = parser.value(flag).toDouble(&valid);
+					if(!valid || !std::isfinite(value) || (resize && value < 1))
+						return response(base, 2, "invalid_request", "Supply finite coordinates or sizes of at least one unit.");
+					request.insert(flag, value);
+				}
+			}
+		}
+	}
+
 	if(request.contains("spec-json"))
 	{
 		const auto filepath = parser.value("spec-json");
@@ -2467,6 +2700,20 @@ QJsonObject parseAndRun(const QStringList &arguments)
 				return response(base, 2, "invalid_request", error);
 			if((action == "index.create" || definition.contains("keys")) && definition.value("keys").toArray().isEmpty())
 				return response(base, 2, "invalid_request", "Specify at least one index key.");
+		}
+		else if(action == "layout.route")
+		{
+			const auto points = definition.value("points").toArray();
+			if(definition.size() != 1 || points.size() < 2)
+				return response(base, 2, "invalid_request", "Supply at least two route points.");
+			for(const auto &point : points)
+			{
+				const auto xy = point.toObject();
+				if(xy.size() != 2 || !xy.value("x").isDouble() || !xy.value("y").isDouble())
+					return response(base, 2, "invalid_request", "Each route point requires numeric x and y values.");
+			}
+			if(points.first() == points.last())
+				return response(base, 2, "invalid_request", "Choose distinct first and last route points.");
 		}
 		else if(action == "module.create")
 		{
@@ -2522,7 +2769,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	if(action == "column.add" || action == "column.update" || action == "column.remove" || action == "diagram.save" ||
 	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
 	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) ||
-	   isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action) || isHistoryAction(action))
+	   isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action) || isHistoryAction(action) || isLayoutAction(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

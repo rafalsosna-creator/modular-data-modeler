@@ -72,7 +72,7 @@ QJsonArray diagramRouteToJson(const std::vector<QPointF> &points)
 	return route;
 }
 
-QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+QJsonArray buildDiagramLayoutMetadata(DatabaseModel *model, const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
 {
 	QJsonArray entries;
 	if(const auto root = Mdm::lastRootMnemonic(model); !root.isNull())
@@ -139,6 +139,12 @@ QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, cons
 			entries.append(entry);
 		}
 	}
+	return entries;
+}
+
+QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+{
+	const auto entries = model->diagramLayoutMetadata(filename, rendered_routes);
 	if(entries.isEmpty())
 		return {};
 	// An XML comment keeps the layout in the DBM without changing its DTD.
@@ -3909,7 +3915,19 @@ int DatabaseModel::getObjectIndex(BaseObject *object)
 	return -1;
 }
 
+QJsonArray DatabaseModel::diagramLayoutMetadata(const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+{
+	return buildDiagramLayoutMetadata(this, filename, rendered_routes);
+}
+
 std::unique_ptr<DatabaseModel> DatabaseModel::verificationSnapshot(const QString &filename, bool include_change_register)
+{
+	auto snapshot = std::make_unique<DatabaseModel>();
+	loadVerificationSnapshot(*snapshot, filename, include_change_register);
+	return snapshot;
+}
+
+void DatabaseModel::loadVerificationSnapshot(DatabaseModel &snapshot, const QString &filename, bool include_change_register)
 {
 	const QString path = filename.isEmpty() ? QStringLiteral("verification.dbm") : filename;
 	auto xml = getSourceCode(SchemaParser::XmlCode);
@@ -3922,10 +3940,8 @@ std::unique_ptr<DatabaseModel> DatabaseModel::verificationSnapshot(const QString
 		xml.insert(root, QString::fromUtf8(metadata));
 	}
 
-	auto snapshot = std::make_unique<DatabaseModel>();
-	snapshot->createSystemObjects(false);
-	snapshot->loadModel(path, false, NoSegmentation, 0, false, {}, false, xml);
-	return snapshot;
+	snapshot.createSystemObjects(false);
+	snapshot.loadModel(path, false, NoSegmentation, 0, false, {}, false, xml);
 }
 
 void DatabaseModel::configureDatabase(attribs_map &attribs)

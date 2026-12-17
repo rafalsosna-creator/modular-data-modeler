@@ -681,6 +681,10 @@ class __libgui ModelWidget: public QWidget {
 		//! \brief Set the model as modified forcing it to be redrawn
 		void setModified(bool value);
 		void markMdmCliEdit();
+		bool setTableDiagramGeometry(TableView *view, std::optional<QPointF> position, std::optional<QSizeF> size);
+		bool setDiagramCatalogFolded(TableView *view, bool folded);
+		bool setDiagramRoute(BaseGraphicObject *object, BaseTableView *first, BaseTableView *second,
+							 std::vector<QPointF> points);
 
 		//! \brief Returns the loaded database model filename
 		QString getFilename();

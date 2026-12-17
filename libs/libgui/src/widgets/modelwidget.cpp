@@ -142,6 +142,15 @@ void clearDiagramRoute(BaseGraphicObject *object)
 	}
 }
 
+void anchorDiagramRoute(DiagramLayout &layout, const QRectF &first, const QRectF &second, std::vector<QPointF> &points)
+{
+	layout.anchors[0] = RelationshipView::anchorAt(first, points.front());
+	layout.anchors[1] = RelationshipView::anchorAt(second, points.back());
+	const auto center = (points.front() + points.back()) / 2;
+	for(auto &point : points)
+		point -= center;
+}
+
 Qt::CursorShape resizeCursor(Qt::Edges edges)
 {
 	const bool horizontal = edges.testFlag(Qt::LeftEdge) || edges.testFlag(Qt::RightEdge);
@@ -1456,21 +1465,31 @@ void ModelWidget::toggleDiagramRelationshipOptionality(BaseRelationship *relatio
 
 void ModelWidget::toggleDiagramCatalog(TableView *view)
 {
+	if(setDiagramCatalogFolded(view, !view->catalogParent()))
+	{
+		setModified(true);
+		emit s_objectModified();
+	}
+}
+
+bool ModelWidget::setDiagramCatalogFolded(TableView *view, bool folded)
+{
 	auto *table = static_cast<Table *>(view->getUnderlyingObject());
 	auto *parent = view->catalogParent();
-	if(!view->isCatalogFoldable())
-		return;
+	auto *diagram = static_cast<ObjectsScene *>(view->scene());
+	if(!diagram || !view->isCatalogFoldable() || folded == (parent != nullptr))
+		return false;
 
 	op_list->startOperationChain();
 	op_list->registerObject(table, Operation::ObjMoved);
 	auto layout = table->getDiagramLayout();
-	layout.catalog_folded = !parent;
+	layout.catalog_folded = folded;
 	if(!parent)
 		layout.catalog_offset = view->scenePos() - view->catalogOwner()->scenePos();
 	table->setDiagramLayout(layout);
 	if(parent)
 	{
-		for(auto *edge : scene->getRelationshipViews())
+		for(auto *edge : diagram->getRelationshipViews())
 		{
 			auto *relation = edge->getUnderlyingObject();
 			if(relation->getTable(BaseRelationship::SrcTable) != parent->getUnderlyingObject() ||
@@ -1484,7 +1503,7 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 			}
 		}
 		// Configure the unfolded table before measuring its full width.
-		scene->refreshModuleMemberships();
+		diagram->refreshModuleMemberships();
 		const auto bounds = parent->sceneBoundingRect();
 		const double step = ObjectsScene::getGridSize();
 		const bool align = ObjectsScene::isAlignObjectsToGrid();
@@ -1496,7 +1515,7 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 		if(!layout.catalog_offset)
 		{
 			std::vector<QRectF> obstacles;
-			for(auto *other : scene->getTableViews())
+			for(auto *other : diagram->getTableViews())
 				if(other->isVisible() && other != view)
 					obstacles.push_back(other->sceneBoundingRect());
 			std::sort(obstacles.begin(), obstacles.end(), [](const QRectF &first, const QRectF &second) {
@@ -1513,9 +1532,8 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 	}
 	op_list->finishOperationChain();
 	table->setModified(true);
-	scene->refreshModuleMemberships();
-	setModified(true);
-	emit s_objectModified();
+	diagram->refreshModuleMemberships();
+	return true;
 }
 
 void ModelWidget::editDiagramTranslation(Table *table)
@@ -1945,6 +1963,75 @@ bool ModelWidget::resetDiagramRoute(const QPointF &position, RelationshipView *k
 	return true;
 }
 
+bool ModelWidget::setDiagramRoute(BaseGraphicObject *object, BaseTableView *first, BaseTableView *second,
+								  std::vector<QPointF> points)
+{
+	auto *relationship = dynamic_cast<BaseRelationship *>(object);
+	auto *view = dynamic_cast<RelationshipView *>(object->getOverlyingObject());
+	if(points.empty())
+	{
+		if(!hasSavedDiagramRoute(object))
+		{
+			if(view)
+				view->invalidateRoute();
+			return false;
+		}
+		op_list->registerObject(object, Operation::ObjModified);
+		clearDiagramRoute(object);
+	}
+	else
+	{
+		auto layout = object->getDiagramLayout();
+		anchorDiagramRoute(layout, first->sceneBoundingRect(), second->sceneBoundingRect(), points);
+		if(layout.route == points && layout.anchors == object->getDiagramLayout().anchors &&
+		   !layout.route_snapshot && (!relationship || relationship->getSegmentShifts().empty()))
+			return false;
+		op_list->registerObject(object, Operation::ObjModified);
+		layout.route = std::move(points);
+		layout.route_snapshot.reset();
+		object->setDiagramLayout(layout);
+		if(relationship)
+			relationship->resetSegmentShifts();
+	}
+	if(view)
+		view->invalidateRoute();
+	else if(auto *child_view = dynamic_cast<TableView *>(object->getOverlyingObject()))
+		if(auto *diagram = static_cast<ObjectsScene *>(child_view->scene()))
+			diagram->refreshModuleMemberships();
+	return true;
+}
+
+bool ModelWidget::setTableDiagramGeometry(TableView *view, std::optional<QPointF> position, std::optional<QSizeF> size)
+{
+	auto *diagram = static_cast<ObjectsScene *>(view->scene());
+	auto *table = static_cast<Table *>(view->getUnderlyingObject());
+	if(position && ObjectsScene::isAlignObjectsToGrid())
+		position = ObjectsScene::alignPointToGrid(*position);
+	if(!diagram || (position && *position == view->scenePos()) ||
+	   (size && *size == table->getDiagramLayout().table_size))
+		return false;
+
+	op_list->startOperationChain();
+	op_list->registerObject(table, size ? Operation::ObjModified : Operation::ObjMoved);
+	prepareMdmTableRouting(diagram, {view});
+	if(size)
+	{
+		auto layout = table->getDiagramLayout();
+		layout.table_size = *size;
+		table->setDiagramLayout(layout);
+		table->resetHashCode();
+		table->setModified(true);
+	}
+	if(position)
+		view->setLayoutPosition(*position);
+	updateMdmTableRouting(diagram);
+	table_route_edits.clear();
+	op_list->finishOperationChain();
+	static_cast<Schema *>(table->getSchema())->setModified(true);
+	diagram->refreshModuleMemberships();
+	return true;
+}
+
 bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
 	if(diagram_drag_object)
@@ -2029,11 +2116,8 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 														translated_ends, diagram_drag_object.data());
 			if(routed.points.size() < 2)
 				return true;
-			layout.anchors[0] = RelationshipView::anchorAt(diagram_route_tables[0]->sceneBoundingRect(), routed.points.front());
-			layout.anchors[1] = RelationshipView::anchorAt(diagram_route_tables[1]->sceneBoundingRect(), routed.points.back());
-			const auto center = (routed.points.front() + routed.points.back()) / 2;
-			for(auto &point : routed.points)
-				point -= center;
+			anchorDiagramRoute(layout, diagram_route_tables[0]->sceneBoundingRect(),
+							   diagram_route_tables[1]->sceneBoundingRect(), routed.points);
 			if(layout.anchors == old_layout.anchors && routed.points == old_layout.route)
 				return true;
 			layout.route = std::move(routed.points);
