@@ -221,7 +221,10 @@ QString Mdm::prepareNewColumn(DatabaseModel *model, Table *table, NewColumn &def
 		{
 			if(!definition.default_value.isEmpty())
 				return tr("The modeling standard defines this column.");
-			definition.type = table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType().getAliasType();
+			auto *key = table->getPrimaryKey();
+			if(!key || key->getColumnCount(Constraint::SourceCols) != 1)
+				return tr("The dictionary needs a single-column primary key.");
+			definition.type = key->getColumn(0, Constraint::SourceCols)->getType().getAliasType();
 		}
 		else
 			definition.type = PgSqlType("boolean");

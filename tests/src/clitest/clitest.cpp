@@ -400,6 +400,29 @@ void CliTest::editsOpenMdmDiagram() try
 	QCOMPARE(repaired_verify.exit_code, 7);
 	QVERIFY(repaired_verify.json.value("changes").toArray().isEmpty());
 	QCOMPARE(repaired_verify.json.value("diagram"), repaired.json.value("diagram"));
+
+	const QStringList ordinal {"column.add", "--diagram", path, "--table", "public.colour_d",
+		"--column", "ordinal", "--type", "varchar(80)", "--description", "Display order"};
+	const auto ordinal_preview = invoke(ordinal + QStringList{"--preview"});
+	QVERIFY2(ordinal_preview.exit_code == 0, ordinal_preview.output.constData());
+	QCOMPARE(ordinal_preview.json.value("diagram"), repaired.json.value("diagram"));
+	const auto ordinal_changes = ordinal_preview.json.value("changes").toArray();
+	QVERIFY(std::any_of(ordinal_changes.cbegin(), ordinal_changes.cend(), [](const QJsonValue &item) {
+		const auto object = item.toObject();
+		const auto column = object.value("after").toObject().value("column").toObject();
+		return object.value("name") == "ordinal" && column.value("mandatory").toBool() &&
+			   column.value("type") == "integer" && column.value("description") == "Display order";
+	}));
+	QVERIFY(std::any_of(ordinal_changes.cbegin(), ordinal_changes.cend(), [](const QJsonValue &item) {
+		const auto object = item.toObject();
+		return object.value("name") == "col_ordinal_au" && object.value("kind") == "constraint";
+	}));
+	const auto ordinal_state = ordinal_preview.json.value("diagram").toObject();
+	const auto ordinal_add = invoke(ordinal + QStringList{"--if-session",
+		ordinal_state.value("sessionId").toString(), "--if-revision",
+		QString::number(ordinal_state.value("revision").toInteger())});
+	QVERIFY2(ordinal_add.exit_code == 0, ordinal_add.output.constData());
+	QCOMPARE(ordinal_add.json.value("changes"), ordinal_preview.json.value("changes"));
 }
 catch(Exception &error)
 {

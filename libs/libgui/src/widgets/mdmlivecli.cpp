@@ -121,6 +121,8 @@ VerificationDefinitions verificationDefinitions(DatabaseModel &model)
 								 {"definition", object.getSourceCode(SchemaParser::XmlCode)}};
 		if(position >= 0)
 			entry.insert("position", position);
+		if(auto *column = dynamic_cast<Column *>(&object))
+			entry.insert("column", describeColumn(*column));
 		result.insert(kind + QChar(0x1f) + table + QChar(0x1f) + name, entry);
 	};
 	for(auto *object : *model.getObjectList(ObjectType::Table))
@@ -384,7 +386,26 @@ class LiveCliServer : public QObject
 			if(!failure.isEmpty())
 				return response(request, 7, "validation_rejected", failure, diagram);
 			if(Mdm::standardColumnKind(table) == Mdm::TableKind::Dictionary && definition.name == "ordinal")
-				return response(request, 2, "invalid_request", "This CLI operation does not yet support generated ordinal constraints.", diagram);
+			{
+				std::unique_ptr<DatabaseModel> snapshot;
+				if(preview)
+					snapshot = model->verificationSnapshot(diagram->getFilename());
+				auto *target = snapshot ? snapshot.get() : model;
+				const auto before = verificationDefinitions(*target);
+				QString error;
+				if(snapshot)
+				{
+					OperationList operations(target);
+					error = Mdm::addColumn(target, &operations, target->getTable(table_name), definition);
+				}
+				else
+					error = diagram->addMdmColumn(table, definition);
+				if(!error.isEmpty())
+					return response(request, 7, "validation_rejected", error, diagram);
+				auto result = response(request, 0, "ok", {}, diagram);
+				result.insert("changes", verificationChanges(before, verificationDefinitions(*target)));
+				return result;
+			}
 
 			QJsonObject after {{"type", *definition.type}, {"mandatory", definition.mandatory},
 							   {"description", definition.description}, {"default", definition.default_value}};
@@ -666,7 +687,8 @@ QJsonObject forward(QJsonObject request)
 	request.insert("targetSession", target.value("sessionId"));
 	request.insert("path", path);
 	QJsonObject reply;
-	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair") ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair" ||
+		(action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
