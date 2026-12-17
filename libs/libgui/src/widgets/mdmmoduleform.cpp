@@ -42,6 +42,37 @@ void require(bool valid, const QString &message)
 		throw std::runtime_error(message.toUtf8().constData());
 }
 
+std::unique_ptr<Table> makeModuleTable(DatabaseModel *model, BaseObject *schema, const QString &physical_name,
+									   const QString &primary_name, Mdm::TableKind kind, const QPointF &position,
+									   int scene_index, const QString &description)
+{
+	auto table = std::make_unique<Table>();
+	table->setName(physical_name);
+	table->setDiagramDescription(description);
+	table->setSchema(schema);
+	table->setPosition(ObjectsScene::isAlignObjectsToGrid() ? ObjectsScene::alignPointToGrid(position) : position);
+	table->setSceneIndex(scene_index);
+	if(Mdm::isNamespace(table.get()))
+		table->setCollapseMode(BaseTable::AllAttribsCollapsed);
+	require(!Mdm::relationNameExists(model, schema, physical_name),
+			tr("The generated table name is already in use in the schema."));
+	require(primary_name != physical_name && !Mdm::relationNameExists(model, schema, primary_name),
+			tr("The generated primary key index name is already in use in the schema."));
+	auto key = std::make_unique<Column>();
+	key->setName(primary_name);
+	key->setType(PgSqlType(Mdm::primaryKeyType(kind)));
+	key->setNotNull(true);
+	auto primary = std::make_unique<Constraint>();
+	primary->setName(primary_name);
+	primary->setConstraintType(ConstraintType::PrimaryKey);
+	primary->addColumn(key.get(), Constraint::SourceCols);
+	table->addColumn(key.get());
+	key.release();
+	table->addConstraint(primary.get());
+	primary.release();
+	return table;
+}
+
 void addTableWithLink(DatabaseModel *model, OperationList *operations, std::unique_ptr<Table> table,
 					  Table *owner, std::unique_ptr<Column> column, std::unique_ptr<Constraint> foreign_key,
 					  std::unique_ptr<Index> index, std::unique_ptr<Table> default_root, bool no_overlap)
@@ -116,6 +147,75 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 	operations->finishOperationChain();
 }
 
+}
+
+void Mdm::createLanguageExtension(DatabaseModel *model, OperationList *operations, Table *owner,
+								  const QStringList &columns, const QPointF &position, int scene_index,
+								  const QString &description)
+{
+	require(!model->isProtected() && canTranslate(owner) && owner->getDatabase() == model &&
+			!owner->isProtected() && !owner->getSchema()->isProtected(),
+			tr("Choose a data-bearing module to translate."));
+	require(!languageExtensionOf(owner), tr("The module already has a language extension."));
+	const auto mnemonic = describe(owner)->fullMnemonic();
+	const auto name = translationTableName(owner->getName());
+	const auto primary = mnemonic + QStringLiteral("_l_");
+	require(name.toUtf8().size() <= BaseObject::ObjectNameMaxLength &&
+			primary.toUtf8().size() <= BaseObject::ObjectNameMaxLength,
+			tr("The generated table or key name is longer than PostgreSQL allows."));
+
+	QStringList ordered_columns;
+	for(const auto &column : columns)
+		require(isTranslatableColumn(owner, owner->getColumn(column)),
+				tr("The selected column %1 is no longer available for translation.").arg(column));
+	for(const auto &group : optionalColumnGroups(TableKind::Translation, owner))
+		if(columns.contains(group.names.front()))
+			ordered_columns << group.names.front();
+
+	auto table = makeModuleTable(model, owner->getSchema(), name, primary, TableKind::Translation, position,
+								 scene_index, description);
+	addStandardColumns(model, table.get(), TableKind::Translation, mnemonic, {}, owner, ordered_columns);
+	addTableWithLink(model, operations, std::move(table), nullptr, {}, {}, {}, {}, false);
+}
+
+bool Mdm::updateLanguageExtension(DatabaseModel *model, OperationList *operations, Table *owner,
+								  const QStringList &columns, const std::optional<QString> &description)
+{
+	auto *extension = languageExtensionOf(owner);
+	require(!model->isProtected() && extension && owner->getDatabase() == model && !owner->isProtected() &&
+			!extension->isProtected() && !owner->getSchema()->isProtected(),
+			tr("The language extension is unavailable or protected."));
+	for(const auto &column : columns)
+		require(isTranslatableColumn(owner, owner->getColumn(column)),
+				tr("The selected column %1 is no longer available for translation.").arg(column));
+
+	std::vector<OptionalColumnChange> changes;
+	for(auto &group : optionalColumnGroups(TableKind::Translation, owner))
+	{
+		const auto &name = group.names.front();
+		const bool selected = columns.contains(name);
+		auto *existing = extension->getColumn(name);
+		if(selected != bool(existing) || (selected && existing->isNotNull()))
+			changes.push_back({std::move(group), selected});
+	}
+	const bool change_description = description && *description != extension->getDiagramDescription();
+	if(changes.empty() && !change_description)
+		return false;
+
+	operations->startOperationChain(true);
+	const auto finish = qScopeGuard([&]() { operations->finishOperationChain(); });
+	if(!changes.empty())
+	{
+		const auto result = updateOptionalColumns(model, operations, extension, TableKind::Translation, changes);
+		require(result.isEmpty(), result);
+	}
+	if(change_description)
+	{
+		operations->registerObject(extension, Operation::ObjModified);
+		extension->setDiagramDescription(*description);
+	}
+	extension->setModified(true);
+	return true;
 }
 
 bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,
@@ -520,42 +620,20 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			auto *schema = selected_schema();
 			require(schema && !schema->isProtected(), tr("Choose an editable schema."));
 			const auto selected = table_kind();
-			const bool translation = translating();
-			auto *translated_owner = translation ? translation_owner() : nullptr;
-			const auto translated_module = describe(translated_owner);
-			require(!translation || (translated_module && !isNamespace(translated_owner) && translated_owner->getSchema() == schema),
-					tr("Choose a data-bearing module to translate."));
-			const auto selected_columns = translation ? selected_translations() : QStringList();
-			if(extension)
+			if(translating())
 			{
-				require(extension == languageExtensionOf(translated_owner) && !extension->isProtected(),
-						tr("The language extension is unavailable or protected."));
-				std::vector<OptionalColumnChange> changes;
-				for(auto &group : optionalColumnGroups(TableKind::Translation, translated_owner))
+				auto *owner = translation_owner();
+				const auto selected_columns = selected_translations();
+				require(owner && owner->getSchema() == schema, tr("Choose a data-bearing module to translate."));
+				if(extension)
 				{
-					const auto &name = group.names.front();
-					const bool selected = selected_columns.contains(name);
-					auto *existing = extension->getColumn(name);
-					if(selected != bool(existing) || (selected && existing && existing->isNotNull()))
-						changes.push_back({std::move(group), selected});
+					require(extension == languageExtensionOf(owner), tr("The language extension is unavailable or protected."));
+					changed = updateLanguageExtension(model, operations, owner, selected_columns, diagram_description.toPlainText());
 				}
-				const auto description_text = diagram_description.toPlainText();
-				const bool change_description = description_text != extension->getDiagramDescription();
-				if(!changes.empty() || change_description)
+				else
 				{
-					operations->startOperationChain();
-					const auto finish = qScopeGuard([&]() { operations->finishOperationChain(); });
-					if(!changes.empty())
-					{
-						const auto result = updateOptionalColumns(model, operations, extension, TableKind::Translation, changes);
-						require(result.isEmpty(), result);
-					}
-					if(change_description)
-					{
-						operations->registerObject(extension, Operation::ObjModified);
-						extension->setDiagramDescription(description_text);
-					}
-					extension->setModified(true);
+					createLanguageExtension(model, operations, owner, selected_columns, position, scene_index,
+											diagram_description.toPlainText());
 					changed = true;
 				}
 				form.accept();
@@ -563,20 +641,20 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			}
 			static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
 			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
-			require(translation || name_pattern.match(name.text().trimmed()).hasMatch(),
+			require(name_pattern.match(name.text().trimmed()).hasMatch(),
 					tr("Use camelCase without underscores for the module name."));
-			require(translation || mnemonic_pattern.match(mnemonic.text()).hasMatch(), tr("Enter a three-character mnemonic beginning with a letter."));
-			const auto path = translated_module ? translated_module->path : current_path();
-			require(translation || !outside_path.isChecked() || path != starting_module->fullMnemonic(),
+			require(mnemonic_pattern.match(mnemonic.text()).hasMatch(), tr("Enter a three-character mnemonic beginning with a letter."));
+			const auto path = current_path();
+			require(!outside_path.isChecked() || path != starting_module->fullMnemonic(),
 					tr("Choose a namespace outside the starting module's path."));
-			const auto full = translated_module ? translated_module->fullMnemonic() : path + mnemonic.text();
+			const auto full = path + mnemonic.text();
 			const auto physical_name = table_name();
-			const auto primary_name = full + (translation ? QStringLiteral("_l_") : QStringLiteral("_"));
+			const auto primary_name = full + '_';
 			require(physical_name.size() <= BaseObject::ObjectNameMaxLength && primary_name.size() <= BaseObject::ObjectNameMaxLength,
 					tr("The generated table or key name is longer than PostgreSQL allows."));
 			auto *path_parent = findModule(model, schema, path);
 			std::unique_ptr<Table> new_root;
-			const bool selected_root = !translation && (standalone || reference || outside_path.isChecked()) &&
+			const bool selected_root = (standalone || reference || outside_path.isChecked()) &&
 									   path_choice.currentData(root_path_role).toBool();
 			if(selected_root && !path.isEmpty())
 			{
@@ -585,44 +663,19 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				new_root = makeRootMirror(model, schema, root);
 				path_parent = new_root ? new_root.get() : defaultRoot(model, schema, path);
 			}
-			if(!translation)
-			{
-				require(path.isEmpty() || (path_parent && !isExternal(path_parent)), tr("The module path has no unique local parent in this schema."));
-				require(selected != TableKind::Business || !QRegularExpression(QStringLiteral("_[medrl]$")).match(physical_name).hasMatch(),
-						tr("Select the corresponding table type to use a reserved module suffix."));
-				bool ambiguous = false;
-				const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
-				require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
-			}
+			require(path.isEmpty() || (path_parent && !isExternal(path_parent)), tr("The module path has no unique local parent in this schema."));
+			require(selected != TableKind::Business || !QRegularExpression(QStringLiteral("_[medrl]$")).match(physical_name).hasMatch(),
+					tr("Select the corresponding table type to use a reserved module suffix."));
+			bool ambiguous = false;
+			const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
+			require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
 			const auto role_name = role.text().trimmed();
 			static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
-			require(translation || role_name.isEmpty() || role_pattern.match(role_name).hasMatch(),
+			require(role_name.isEmpty() || role_pattern.match(role_name).hasMatch(),
 					tr("Use camelCase without underscores for the label."));
 
-			auto table = std::make_unique<Table>();
-			table->setName(physical_name);
-			table->setDiagramDescription(diagram_description.toPlainText());
-			table->setSchema(schema);
-			table->setPosition(ObjectsScene::isAlignObjectsToGrid() ? ObjectsScene::alignPointToGrid(position) : position);
-			table->setSceneIndex(scene_index);
-			if(isNamespace(table.get()))
-				table->setCollapseMode(BaseTable::AllAttribsCollapsed);
-			require(!relationNameExists(model, schema, physical_name),
-					tr("The generated table name is already in use in the schema."));
-			require(primary_name != physical_name && !relationNameExists(model, schema, primary_name),
-					tr("The generated primary key index name is already in use in the schema."));
-			auto key = std::make_unique<Column>();
-			key->setName(primary_name);
-			key->setType(PgSqlType(primaryKeyType(selected)));
-			key->setNotNull(true);
-			auto primary = std::make_unique<Constraint>();
-			primary->setName(primary_name);
-			primary->setConstraintType(ConstraintType::PrimaryKey);
-			primary->addColumn(key.get(), Constraint::SourceCols);
-			table->addColumn(key.get());
-			key.release();
-			table->addConstraint(primary.get());
-			primary.release();
+			auto table = makeModuleTable(model, schema, physical_name, primary_name, selected, position,
+										 scene_index, diagram_description.toPlainText());
 			ColumnOptions options {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
 											ordinal.isChecked(), active_flag.isChecked(),
 											selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
@@ -633,7 +686,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				if(not_null->isChecked())
 					options.required_effectivity << include->text();
 			}
-			addStandardColumns(model, table.get(), selected, full, options, translated_owner, selected_columns);
+			addStandardColumns(model, table.get(), selected, full, options, nullptr, {});
 			const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&
 					no_overlap.isChecked() && hasEffectivityPair(options.effectivity);
 			if(add_no_overlap)
@@ -647,7 +700,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			std::unique_ptr<Constraint> foreign_key;
 			std::unique_ptr<Index> fk_index;
 			Table *owner = nullptr;
-			if(physical_link && !translation)
+			if(physical_link)
 			{
 				owner = ownership ? table.get() : start;
 				require(!isNamespace(owner) && !owner->isProtected(), tr("The foreign key needs an editable, data-bearing owner."));

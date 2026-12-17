@@ -9591,6 +9591,9 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>MdmModuleForm</name>
+    <message><source>The module already has a language extension.</source><translation>Moduł ma już tabelę językową.</translation></message>
+    <message><source>The language extension is unavailable or protected.</source><translation>Tabela językowa jest niedostępna lub chroniona.</translation></message>
+    <message><source>The selected column %1 is no longer available for translation.</source><translation>Wybrana kolumna %1 nie jest już dostępna do tłumaczenia.</translation></message>
     <message><source>Remove language extension</source><translation>Usuń tabelę językową</translation></message>
     <message><source>Description</source><translation>Opis</translation></message>
     <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>

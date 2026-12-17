@@ -17,6 +17,12 @@ struct DragOrigin
 	bool outside_path = false;
 };
 
+void createLanguageExtension(DatabaseModel *model, OperationList *operations, Table *owner,
+							 const QStringList &columns, const QPointF &position, int scene_index,
+							 const QString &description = {});
+bool updateLanguageExtension(DatabaseModel *model, OperationList *operations, Table *owner,
+							 const QStringList &columns, const std::optional<QString> &description = {});
+
 bool createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,
 				  BaseObject *initial_schema, const QPointF &position, int scene_index,
 				  std::optional<DragOrigin> origin = {}, Table *translation_target = nullptr);

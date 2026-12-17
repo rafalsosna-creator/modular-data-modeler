@@ -3,6 +3,7 @@
 #include "mainwindow.h"
 #include "mdmchangeregister.h"
 #include "mdmcolumnform.h"
+#include "mdmmoduleform.h"
 #include "mdmrelationshipform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmverification.h"
@@ -28,9 +29,11 @@
 #include <QScopedValueRollback>
 #include <QPointer>
 #include <QStandardPaths>
+#include <QSet>
 #include <QTimer>
 #include <QUuid>
 #include <cstdio>
+#include <stdexcept>
 
 namespace
 {
@@ -80,6 +83,21 @@ QJsonObject describeDiagram(ModelWidget &diagram)
 			{"dirty", diagram.isModified()}};
 }
 
+bool isTranslationAction(const QString &action)
+{
+	return action == "translation.create" || action == "translation.update" || action == "translation.remove";
+}
+
+QStringList translationColumns(const QString &value)
+{
+	if(value.trimmed().isEmpty())
+		return {};
+	auto names = value.split(',');
+	for(auto &name : names)
+		name = name.trimmed();
+	return names;
+}
+
 bool isReadAction(const QString &action)
 {
 	return action == "diagram.list" || action == "diagram.inspect" || action == "diagram.verify" || action == "register.list";
@@ -113,7 +131,7 @@ QJsonObject describeColumn(Column &column)
 
 using VerificationDefinitions = QMap<QString, QJsonObject>;
 
-VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QString &removed_table = {})
+VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QString &translation_table = {})
 {
 	VerificationDefinitions result;
 	const auto add = [&](BaseObject &object, const QString &kind, const QString &table, int position = -1) {
@@ -141,9 +159,9 @@ VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QStr
 		add(*extension, "extension", {});
 	for(auto *relationship : *model.getObjectList(ObjectType::BaseRelationship))
 		add(*relationship, "relationship", {});
-	if(!removed_table.isEmpty())
+	if(!translation_table.isEmpty())
 	{
-		if(auto *table = model.getTable(removed_table))
+		if(auto *table = model.getTable(translation_table))
 			add(*table, "table", {});
 		for(auto *sequence : *model.getObjectList(ObjectType::Sequence))
 			add(*sequence, "sequence", {});
@@ -352,7 +370,7 @@ class LiveCliServer : public QObject
 		if(action == "diagram.verify")
 			return verifyDiagram(request, *diagram, table_name);
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
-		   action != "diagram.repair" && action != "translation.remove")
+		   action != "diagram.repair" && !isTranslationAction(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -385,32 +403,75 @@ class LiveCliServer : public QObject
 			}
 		}
 
-		if(action == "translation.remove")
+		if(isTranslationAction(action))
 		{
+			const bool creating = action == "translation.create";
+			const bool removing = action == "translation.remove";
+			if(!table)
+				return response(request, 2, "invalid_request", "A source table is required.", diagram);
 			auto *extension = Mdm::languageExtensionOf(table);
-			if(!extension)
+			if(!creating && !extension)
 				return response(request, 4, "object_not_found", "The source table has no language extension.", diagram);
 			if(!preview && diagram->getOperationList()->isOperationChainStarted())
 				return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", diagram);
-			const auto extension_name = extension->getSignature();
-			std::unique_ptr<DatabaseModel> snapshot;
-			if(preview)
-				snapshot = model->verificationSnapshot(diagram->getFilename());
-			auto *target = snapshot ? snapshot.get() : model;
-			const auto before = verificationDefinitions(*target, extension_name);
-			QString error;
-			if(snapshot)
+
+			const auto extension_name = extension ? extension->getSignature() : table->getSchema()->getName(true) + '.' +
+				BaseObject::formatName(Mdm::translationTableName(table->getName()));
+			auto columns = translationColumns(request.value("columns").toString());
+			if(!creating && !removing)
 			{
-				OperationList operations(target);
-				error = Mdm::removeLanguageExtension(target, &operations, target->getTable(extension_name));
+				const auto additions = translationColumns(request.value("add-columns").toString());
+				const auto removals = translationColumns(request.value("remove-columns").toString());
+				for(const auto &column : additions + removals)
+					if(!Mdm::isTranslatableColumn(table, table->getColumn(column)))
+						return response(request, 7, "validation_rejected",
+										QStringLiteral("The column %1 is unavailable for translation.").arg(column), diagram);
+				for(const auto &group : Mdm::optionalColumnGroups(Mdm::TableKind::Translation, table))
+				{
+					const auto &column = group.names.front();
+					if(additions.contains(column) || (extension->getColumn(column) && !removals.contains(column)))
+						columns << column;
+				}
 			}
-			else
-				error = diagram->removeMdmLanguageExtension(extension);
-			if(!error.isEmpty())
-				return response(request, 7, "validation_rejected", error, diagram);
-			auto result = response(request, 0, "ok", {}, diagram);
-			result.insert("changes", verificationChanges(before, verificationDefinitions(*target, extension_name)));
-			return result;
+
+			try
+			{
+				std::unique_ptr<DatabaseModel> snapshot;
+				if(preview)
+					snapshot = model->verificationSnapshot(diagram->getFilename());
+				auto *target = snapshot ? snapshot.get() : model;
+				const auto before = verificationDefinitions(*target, extension_name);
+				QString error;
+				if(snapshot)
+				{
+					OperationList operations(target);
+					auto *source = target->getTable(table_name);
+					if(creating)
+						Mdm::createLanguageExtension(target, &operations, source, columns, table->getPosition(),
+													 diagram->getActiveSceneIndex());
+					else if(removing)
+						error = Mdm::removeLanguageExtension(target, &operations, target->getTable(extension_name));
+					else
+						Mdm::updateLanguageExtension(target, &operations, source, columns);
+				}
+				else if(removing)
+					error = diagram->removeMdmLanguageExtension(extension);
+				else
+					diagram->setMdmLanguageColumns(table, columns, creating);
+				if(!error.isEmpty())
+					return response(request, 7, "validation_rejected", error, diagram);
+				auto result = response(request, 0, "ok", {}, diagram);
+				result.insert("changes", verificationChanges(before, verificationDefinitions(*target, extension_name)));
+				return result;
+			}
+			catch(Exception &error)
+			{
+				return response(request, 7, "validation_rejected", error.getErrorMessage(), diagram);
+			}
+			catch(const std::runtime_error &error)
+			{
+				return response(request, 7, "validation_rejected", QString::fromUtf8(error.what()), diagram);
+			}
 		}
 
 		if(action == "column.update")
@@ -773,7 +834,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("path", path);
 	QJsonObject reply;
 	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair" ||
-		action == "column.update" || action == "translation.remove" || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+		action == "column.update" || isTranslationAction(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -793,8 +854,14 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram", "include-inactive"};
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
-	else if(action == "diagram.repair" || action == "translation.remove")
+	else if(action == "diagram.repair" || isTranslationAction(action))
+	{
 		allowed = {"diagram", "table", "preview", "if-session", "if-revision"};
+		if(action == "translation.create")
+			allowed << "columns";
+		else if(action == "translation.update")
+			allowed << "add-columns" << "remove-columns";
+	}
 	else if(action == "column.add")
 		allowed = {"diagram", "table", "column", "type", "mandatory", "description", "default", "preview", "if-session", "if-revision"};
 	else if(action == "column.update")
@@ -847,11 +914,34 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			return response(base, 2, "invalid_request", "At least one new column property is required.");
 	}
 
-	if(action == "translation.remove" && parser.value("table").isEmpty())
-		return response(base, 2, "invalid_request", "A source table is required.");
+	if(isTranslationAction(action))
+	{
+		if(parser.value("table").isEmpty())
+			return response(base, 2, "invalid_request", "A source table is required.");
+		if(action == "translation.create" && !parser.isSet("columns"))
+			return response(base, 2, "invalid_request", "The columns parameter is required.");
+		if(action == "translation.update" && !parser.isSet("add-columns") && !parser.isSet("remove-columns"))
+			return response(base, 2, "invalid_request", "Specify columns to add or remove.");
+
+		QSet<QString> selected;
+		for(const auto &flag : {QStringLiteral("columns"), QStringLiteral("add-columns"), QStringLiteral("remove-columns")})
+		{
+			if(!request.contains(flag))
+				continue;
+			const auto names = translationColumns(request.value(flag).toString());
+			if(names.isEmpty() && flag != "columns")
+				return response(base, 2, "invalid_request", "A column list for an update cannot be empty.");
+			for(const auto &name : names)
+			{
+				if(name.isEmpty() || selected.contains(name))
+					return response(base, 2, "invalid_request", "Column lists must contain distinct non-empty names.");
+				selected.insert(name);
+			}
+		}
+	}
 
 	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
-	   action == "diagram.repair" || action == "translation.remove")
+	   action == "diagram.repair" || isTranslationAction(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

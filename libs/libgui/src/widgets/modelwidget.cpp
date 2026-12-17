@@ -960,6 +960,22 @@ QString ModelWidget::updateMdmColumn(Column *column, const Mdm::ColumnUpdate &up
 	return error;
 }
 
+void ModelWidget::setMdmLanguageColumns(Table *owner, const QStringList &columns, bool creating)
+{
+	if(creating)
+		Mdm::createLanguageExtension(db_model, op_list, owner, columns, owner->getPosition(), active_scene_idx);
+	else if(!Mdm::updateLanguageExtension(db_model, op_list, owner, columns))
+		return;
+
+	mdm_save_on_request = true;
+	scene->refreshModuleMemberships();
+	setModified(true);
+	if(creating)
+		emit s_objectCreated();
+	else
+		emit s_objectManipulated();
+}
+
 QString ModelWidget::removeMdmLanguageExtension(Table *extension)
 {
 	const auto error = Mdm::removeLanguageExtension(db_model, op_list, extension);

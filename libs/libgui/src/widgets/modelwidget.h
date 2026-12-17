@@ -763,6 +763,7 @@ class __libgui ModelWidget: public QWidget {
 		QString addMdmColumn(Table *table, const Mdm::NewColumn &definition);
 		QString updateMdmColumn(Column *column, const Mdm::ColumnUpdate &update);
 		QString removeMdmLanguageExtension(Table *extension);
+		void setMdmLanguageColumns(Table *owner, const QStringList &columns, bool creating);
 		const QString &mdmEditSessionId() const { return mdm_edit_session_id; }
 		qint64 mdmEditRevision() const { return mdm_edit_revision; }
 		bool requiresExplicitSave() const { return mdm_save_on_request; }

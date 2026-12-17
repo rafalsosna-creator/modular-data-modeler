@@ -103,6 +103,10 @@ void CliTest::editsOpenMdmDiagram() try
 	label->setName("label");
 	label->setType(PgSqlType::parseString("varchar(42)"));
 	table->addColumn(label);
+	auto *memo = new Column;
+	memo->setName("memo");
+	memo->setType(PgSqlType("text"));
+	table->addColumn(memo);
 	auto *language = new Table;
 	language->setName("invoice_l");
 	language->setSchema(table->getSchema());
@@ -525,6 +529,82 @@ void CliTest::editsOpenMdmDiagram() try
 	}));
 	QVERIFY(original.open(QIODevice::ReadOnly));
 	QVERIFY(original.readAll().contains("invoice_l"));
+	original.close();
+
+	const auto preconditions = [](const QJsonObject &result) {
+		const auto state = result.value("diagram").toObject();
+		return QStringList{"--if-session", state.value("sessionId").toString(),
+						   "--if-revision", QString::number(state.value("revision").toInteger())};
+	};
+	const QStringList create_translation {"translation.create", "--diagram", path, "--table", "public.invoice"};
+	QCOMPARE(invoke(create_translation + QStringList{"--preview"}).exit_code, 2);
+	QCOMPARE(invoke(create_translation + QStringList{"--columns", "inv_", "--preview"}).exit_code, 7);
+	const auto recreate = create_translation + QStringList{"--columns", "itemCode, displayLabel"};
+	const auto create_preview = invoke(recreate + QStringList{"--preview"});
+	QVERIFY2(create_preview.exit_code == 0, create_preview.output.constData());
+	QCOMPARE(create_preview.json.value("diagram"), removed.json.value("diagram"));
+	QCOMPARE(invoke({"diagram.inspect", "--diagram", path, "--table", "public.invoice_l"}).exit_code, 4);
+	const auto created_translation = invoke(recreate + preconditions(create_preview.json));
+	QVERIFY2(created_translation.exit_code == 0, created_translation.output.constData());
+	QCOMPARE(created_translation.json.value("changes"), create_preview.json.value("changes"));
+	QCOMPARE(invoke(recreate + QStringList{"--preview"}).exit_code, 7);
+
+	const auto translated_fields = [&](const QString &table_name) {
+		const auto inspected = invoke({"diagram.inspect", "--diagram", path, "--table", table_name});
+		return inspected.json.value("data").toObject().value("tables").toArray().at(0).toObject().value("columns").toArray();
+	};
+	const auto fields = translated_fields("public.invoice_l");
+	QVERIFY(fields.size() >= 5);
+	QCOMPARE(fields.at(0).toObject().value("name").toString(), QString("inv_l_"));
+	QCOMPARE(fields.at(1).toObject().value("name").toString(), QString("inv__"));
+	QCOMPARE(fields.at(2).toObject().value("name").toString(), QString("languageCode"));
+	QCOMPARE(fields.at(3).toObject().value("name").toString(), QString("displayLabel"));
+	QVERIFY(!fields.at(3).toObject().value("mandatory").toBool());
+	QCOMPARE(fields.at(4).toObject().value("name").toString(), QString("itemCode"));
+	QVERIFY(!fields.at(4).toObject().value("mandatory").toBool());
+
+	const QStringList update_translation {"translation.update", "--diagram", path, "--table", "public.invoice"};
+	QCOMPARE(invoke(update_translation + QStringList{"--preview"}).exit_code, 2);
+	QCOMPARE(invoke(update_translation + QStringList{"--add-columns", "memo", "--remove-columns", "memo", "--preview"}).exit_code, 2);
+	QCOMPARE(invoke(update_translation + QStringList{"--add-columns", "memo,missing", "--remove-columns", "displayLabel", "--preview"}).exit_code, 7);
+	const auto replace_fields = update_translation + QStringList{"--add-columns", "memo", "--remove-columns", "displayLabel"};
+	const auto fields_preview = invoke(replace_fields + QStringList{"--preview"});
+	QVERIFY2(fields_preview.exit_code == 0, fields_preview.output.constData());
+	QCOMPARE(fields_preview.json.value("diagram"), created_translation.json.value("diagram"));
+	QCOMPARE(translated_fields("public.invoice_l"), fields);
+	const auto changed_translation = invoke(replace_fields + preconditions(fields_preview.json));
+	QVERIFY2(changed_translation.exit_code == 0, changed_translation.output.constData());
+	QCOMPARE(changed_translation.json.value("changes"), fields_preview.json.value("changes"));
+	QCOMPARE(invoke(replace_fields + preconditions(fields_preview.json)).exit_code, 6);
+	const auto updated_fields = translated_fields("public.invoice_l");
+	const auto contains_field = [](const QJsonArray &values, const QString &name) {
+		return std::any_of(values.cbegin(), values.cend(), [&](const QJsonValue &item) {
+			return item.toObject().value("name") == name;
+		});
+	};
+	QVERIFY(contains_field(updated_fields, "memo") && contains_field(updated_fields, "itemCode"));
+	QVERIFY(!contains_field(updated_fields, "displayLabel"));
+	QVERIFY(contains_field(translated_fields("public.invoice"), "displayLabel"));
+
+	const auto unchanged = invoke(replace_fields + preconditions(changed_translation.json));
+	QVERIFY2(unchanged.exit_code == 0, unchanged.output.constData());
+	QVERIFY(unchanged.json.value("changes").toArray().isEmpty());
+	QCOMPARE(unchanged.json.value("diagram"), changed_translation.json.value("diagram"));
+
+	const QStringList translate_dictionary {"translation.create", "--diagram", path, "--table", "public.colour_d", "--columns", "name"};
+	const auto dictionary_translation = invoke(translate_dictionary + QStringList{"--preview"});
+	QVERIFY2(dictionary_translation.exit_code == 0, dictionary_translation.output.constData());
+	const auto dictionary_changes = dictionary_translation.json.value("changes").toArray();
+	QVERIFY(std::any_of(dictionary_changes.cbegin(), dictionary_changes.cend(), [](const QJsonValue &item) {
+		const auto change = item.toObject();
+		return change.value("table") == "public.colour_l" && change.value("kind") == "constraint" &&
+			   change.value("name") == "col_l_name_au";
+	}));
+	const auto dictionary_created = invoke(translate_dictionary + preconditions(dictionary_translation.json));
+	QVERIFY2(dictionary_created.exit_code == 0, dictionary_created.output.constData());
+	QCOMPARE(dictionary_created.json.value("changes"), dictionary_translation.json.value("changes"));
+	QVERIFY(original.open(QIODevice::ReadOnly));
+	QVERIFY(!original.readAll().contains("colour_l"));
 	original.close();
 
 }
