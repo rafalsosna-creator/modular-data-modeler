@@ -268,6 +268,12 @@ void CliTest::editsOpenMdmDiagram() try
 	const auto preview = invoke(edit + QStringList{"--preview"});
 	QVERIFY2(preview.exit_code == 0, preview.output.constData());
 	QCOMPARE(preview.json.value("mode").toString(), QString("preview"));
+	const auto proposed_register = preview.json.value("changes").toArray();
+	QVERIFY(std::any_of(proposed_register.begin(), proposed_register.end(), [](const auto &value) {
+		const auto change = value.toObject();
+		return change.value("kind") == "register-entry" &&
+			   change.value("after").toObject().value("entry").toObject().value("object") == "itemCode";
+	}));
 	const auto before = preview.json.value("diagram").toObject();
 	const auto condition = QStringList{"--if-session", before.value("sessionId").toString(),
 		"--if-revision", QString::number(before.value("revision").toInteger())};

@@ -293,6 +293,15 @@ VerificationDefinitions registerDefinitions(const Mdm::ChangeRegister &reg)
 	return result;
 }
 
+VerificationDefinitions editDefinitions(DatabaseModel &model, const QString &translation_table = {}, bool full_model = false)
+{
+	auto &change_register = model.getChangeRegister();
+	change_register.refresh();
+	auto definitions = verificationDefinitions(model, translation_table, full_model);
+	definitions.insert(registerDefinitions(change_register));
+	return definitions;
+}
+
 QJsonArray verificationChanges(const VerificationDefinitions &before, const VerificationDefinitions &after)
 {
 	auto keys = before.keys();
@@ -328,19 +337,19 @@ QJsonObject verifyDiagram(const QJsonObject &request, ModelWidget &diagram, cons
 		auto *model = diagram.getDatabaseModel();
 		std::unique_ptr<DatabaseModel> snapshot;
 		if(!apply)
-			snapshot = model->verificationSnapshot(diagram.getFilename());
+			snapshot = model->verificationSnapshot(diagram.getFilename(), true);
 		if(snapshot)
 			model = snapshot.get();
 		auto *table = table_name.isEmpty() ? nullptr : model->getTable(table_name);
 		if(!table_name.isEmpty() && !table)
 			return response(request, 4, "object_not_found", "The selected table was not found.", &diagram);
 
-		const auto before = verificationDefinitions(*model);
+		const auto before = editDefinitions(*model);
 		const auto verification = apply ? diagram.repairMdm(table) : Mdm::verify(model, table);
 		const bool clean = verification.problems.isEmpty() && verification.repairs.isEmpty();
 		const bool ok = repair || clean;
 		auto result = response(request, ok ? 0 : 7, ok ? "ok" : "verification_issues", {}, &diagram);
-		result.insert("changes", verificationChanges(before, verificationDefinitions(*model)));
+		result.insert("changes", verificationChanges(before, editDefinitions(*model)));
 		QJsonArray diagnostics;
 		for(const auto &message : verification.problems)
 			diagnostics.append(QJsonObject{{"severity", "error"}, {"code", "mdm_problem"}, {"message", message}});
@@ -1301,9 +1310,7 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 		if(table && !external_edit && (Mdm::isExternal(table) || Mdm::isLanguageExtension(table)))
 			return response(request, 7, "validation_rejected", "Select an MDM module.", &diagram);
 
-		auto &reg = target->getChangeRegister();
-		const auto before_model = verificationDefinitions(*target, {}, true);
-		const auto before_reg = registerDefinitions(reg);
+		const auto before = editDefinitions(*target, {}, true);
 		std::unique_ptr<OperationList> scratch_history;
 		if(snapshot)
 			scratch_history = std::make_unique<OperationList>(target);
@@ -1359,10 +1366,7 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 		QJsonArray changes;
 		if(changed)
 		{
-			reg.refresh();
-			changes = verificationChanges(before_model, verificationDefinitions(*target, {}, true));
-			for(const auto &change : verificationChanges(before_reg, registerDefinitions(reg)))
-				changes.append(change);
+			changes = verificationChanges(before, editDefinitions(*target, {}, true));
 			if(!preview)
 			{
 				for(auto *scene : diagram.getScenes())
@@ -1895,9 +1899,9 @@ class LiveCliServer : public QObject
 			{
 				std::unique_ptr<DatabaseModel> snapshot;
 				if(preview)
-					snapshot = model->verificationSnapshot(diagram->getFilename());
+					snapshot = model->verificationSnapshot(diagram->getFilename(), true);
 				auto *target = snapshot ? snapshot.get() : model;
-				const auto before = verificationDefinitions(*target, extension_name);
+				const auto before = editDefinitions(*target, extension_name);
 				QString error;
 				if(snapshot)
 				{
@@ -1918,7 +1922,7 @@ class LiveCliServer : public QObject
 				if(!error.isEmpty())
 					return response(request, 7, "validation_rejected", error, diagram);
 				auto result = response(request, 0, "ok", {}, diagram);
-				result.insert("changes", verificationChanges(before, verificationDefinitions(*target, extension_name)));
+				result.insert("changes", verificationChanges(before, editDefinitions(*target, extension_name)));
 				return result;
 			}
 			catch(Exception &error)
@@ -1952,9 +1956,9 @@ class LiveCliServer : public QObject
 
 				std::unique_ptr<DatabaseModel> snapshot;
 				if(preview)
-					snapshot = model->verificationSnapshot(diagram->getFilename());
+					snapshot = model->verificationSnapshot(diagram->getFilename(), true);
 				auto *target = snapshot ? snapshot.get() : model;
-				const auto before = verificationDefinitions(*target);
+				const auto before = editDefinitions(*target);
 				QString error;
 				if(snapshot)
 				{
@@ -1968,7 +1972,7 @@ class LiveCliServer : public QObject
 				if(!error.isEmpty())
 					return response(request, 7, "validation_rejected", error, diagram);
 				auto result = response(request, 0, "ok", {}, diagram);
-				result.insert("changes", verificationChanges(before, verificationDefinitions(*target)));
+				result.insert("changes", verificationChanges(before, editDefinitions(*target)));
 				return result;
 			}
 			catch(Exception &error)
@@ -1988,41 +1992,38 @@ class LiveCliServer : public QObject
 			const auto failure = Mdm::prepareNewColumn(model, table, definition);
 			if(!failure.isEmpty())
 				return response(request, 7, "validation_rejected", failure, diagram);
-			if(Mdm::standardColumnKind(table) == Mdm::TableKind::Dictionary && definition.name == "ordinal")
+			auto snapshot = preview ? model->verificationSnapshot(diagram->getFilename(), true) : nullptr;
+			auto *target = snapshot ? snapshot.get() : model;
+			auto *edited_table = snapshot ? target->getTable(table_name) : table;
+			const bool ordinal = Mdm::standardColumnKind(edited_table) == Mdm::TableKind::Dictionary && definition.name == "ordinal";
+			auto &change_register = target->getChangeRegister();
+			change_register.refresh();
+			const auto before = ordinal ? editDefinitions(*target) : registerDefinitions(change_register);
+			QString error;
+			if(snapshot)
 			{
-				std::unique_ptr<DatabaseModel> snapshot;
-				if(preview)
-					snapshot = model->verificationSnapshot(diagram->getFilename());
-				auto *target = snapshot ? snapshot.get() : model;
-				const auto before = verificationDefinitions(*target);
-				QString error;
-				if(snapshot)
-				{
-					OperationList operations(target);
-					error = Mdm::addColumn(target, &operations, target->getTable(table_name), definition);
-				}
-				else
-					error = diagram->addMdmColumn(table, definition);
-				if(!error.isEmpty())
-					return response(request, 7, "validation_rejected", error, diagram);
-				auto result = response(request, 0, "ok", {}, diagram);
-				result.insert("changes", verificationChanges(before, verificationDefinitions(*target)));
-				return result;
+				OperationList operations(target);
+				error = Mdm::addColumn(target, &operations, edited_table, definition);
 			}
-
-			QJsonObject after {{"type", *definition.type}, {"mandatory", definition.mandatory},
-							   {"description", definition.description}, {"default", definition.default_value}};
-			if(!preview)
+			else
+				error = diagram->addMdmColumn(table, definition);
+			if(!error.isEmpty())
+				return response(request, 7, "validation_rejected", error, diagram);
+			QJsonArray changes;
+			if(ordinal)
+				changes = verificationChanges(before, editDefinitions(*target));
+			else
 			{
-				const auto failure = diagram->addMdmColumn(table, definition);
-				if(!failure.isEmpty())
-					return response(request, 7, "validation_rejected", failure, diagram);
-				after = describeColumn(*table->getColumn(definition.name));
+				const auto after = describeColumn(*edited_table->getColumn(definition.name));
+				changes.append(QJsonObject{{"operation", "create"}, {"kind", "column"},
+										   {"table", edited_table->getSignature()}, {"name", definition.name},
+										   {"before", QJsonValue()}, {"after", after}});
+				change_register.refresh();
+				for(const auto &change : verificationChanges(before, registerDefinitions(change_register)))
+					changes.append(change);
 			}
-
 			auto result = response(request, 0, "ok", {}, diagram);
-			result.insert("changes", QJsonArray{QJsonObject{{"operation", "create"}, {"kind", "column"},
-				{"table", table->getSignature()}, {"name", definition.name}, {"before", QJsonValue()}, {"after", after}}});
+			result.insert("changes", changes);
 			return result;
 		}
 		catch(Exception &error)
@@ -2292,8 +2293,8 @@ QJsonObject forward(QJsonObject request)
 	QJsonObject reply;
 	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
 		action == "column.update" || action == "column.remove" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
-		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action) || isLayoutAction(action) ||
-		(action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
+		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) ||
+		isExternalEdit(action) || isLayoutAction(action) || action == "column.add";
 	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
 	if(exchange(endpoint, request, reply, timeout) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
