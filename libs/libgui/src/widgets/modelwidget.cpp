@@ -6879,7 +6879,10 @@ void ModelWidget::removeObjects(bool cascade)
 						try
 						{
 							if(auto *column = dynamic_cast<Column *>(tab_obj))
-								Mdm::removeStandardConstraintForColumn(op_list, column);
+							{
+								Mdm::removeColumn(db_model, op_list, column);
+								continue;
+							}
 							//Register the removed object on the operation list
 							op_list->registerObject(tab_obj, Operation::ObjRemoved, obj_idx, table);
 							table->removeObject(obj_idx, obj_type);
@@ -6900,9 +6903,6 @@ void ModelWidget::removeObjects(bool cascade)
 
 							if(aux_table)
 								db_model->validateRelationships(tab_obj, aux_table);
-
-							if(obj_type == ObjectType::Column)
-								db_model->updateViewsReferencingTable(aux_table);
 						}
 						catch(Exception &e)
 						{

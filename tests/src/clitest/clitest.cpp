@@ -987,6 +987,14 @@ void CliTest::editsOpenMdmDiagram() try
 	QVERIFY(fields_specification.write(R"JSON({"fields": {"expiryDate": {"enabled": false}}})JSON") > 0);
 	fields_specification.close();
 	compareEdit(edit_fields, {"expiryDate", "daterange"});
+
+	const auto remove_field = [&](const QString &field) {
+		return QStringList{"column.remove"} + invoice_table + QStringList{"--column", field};
+	};
+	const auto blocked_removal = invoke(remove_field("inv_") + QStringList{"--preview"});
+	QCOMPARE(blocked_removal.exit_code, 7);
+	compareEdit(remove_field("startDay"), {"startDay"});
+	compareEdit(remove_field("endDay"), {"endDay"});
 }
 catch(Exception &error)
 {

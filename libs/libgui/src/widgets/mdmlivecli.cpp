@@ -1123,6 +1123,13 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 			applyConstraintEdit(request, target, operations, table);
 		else if(action == "module.standard-fields")
 			changed = applyStandardFields(request, target, operations, table);
+		else if(action == "column.remove")
+		{
+			auto *column = table->getColumn(identifierName(request.value("column").toString()));
+			if(!column)
+				throw MissingMdmObject("The selected column was not found on the module.");
+			Mdm::removeColumn(target, operations, column);
+		}
 		else if(action == "module.move")
 		{
 			auto *parent = request.contains("parent") ? target->getTable(request.value("parent").toString()) : nullptr;
@@ -1392,7 +1399,7 @@ class LiveCliServer : public QObject
 
 		if(action == "diagram.verify")
 			return verifyDiagram(request, *diagram, table_name);
-		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
+		if(action != "diagram.save" && action != "column.add" && action != "column.update" && action != "column.remove" &&
 		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
 		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action) &&
 		   !isDeclarationEdit(action) && !isIndexEdit(action) && !isConstraintEdit(action))
@@ -1408,7 +1415,7 @@ class LiveCliServer : public QObject
 		if(isRegisterEdit(action))
 			return editRegister(request, *diagram);
 		if(isModuleEdit(action) || isRelationshipEdit(action) || isDeclarationEdit(action) ||
-		   isIndexEdit(action) || isConstraintEdit(action))
+		   isIndexEdit(action) || isConstraintEdit(action) || action == "column.remove")
 			return editStructure(request, *diagram, table_name);
 
 		if(action == "diagram.repair")
@@ -1867,7 +1874,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("path", path);
 	QJsonObject reply;
 	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
-		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
+		action == "column.update" || action == "column.remove" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
 		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) ||
 		(action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
 	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
@@ -1966,6 +1973,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	}
 	else if(action == "column.add")
 		allowed = {"diagram", "table", "column", "type", "mandatory", "description", "default", "preview", "if-session", "if-revision"};
+	else if(action == "column.remove")
+		allowed = {"diagram", "table", "column", "preview", "if-session", "if-revision"};
 	else if(action == "column.update")
 		allowed = {"diagram", "table", "column", "type", "new-name", "mandatory", "description", "default", "clear-default",
 				   "preview", "if-session", "if-revision"};
@@ -2005,10 +2014,11 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	if(action == "column.add" && (parser.value("table").isEmpty() || parser.value("column").isEmpty() || parser.value("type").isEmpty()))
 		return response(base, 2, "invalid_request", "A table, column and type are required.");
 
+	if((action == "column.update" || action == "column.remove") &&
+	   (parser.value("table").isEmpty() || parser.value("column").isEmpty()))
+		return response(base, 2, "invalid_request", "A table and column are required.");
 	if(action == "column.update")
 	{
-		if(parser.value("table").isEmpty() || parser.value("column").isEmpty())
-			return response(base, 2, "invalid_request", "A table and column are required.");
 		if(request.contains("default") && request.contains("clear-default"))
 			return response(base, 2, "invalid_request", "A default and a request to clear it are mutually exclusive.");
 		if(!request.contains("type") && !request.contains("new-name") && !request.contains("mandatory") &&
@@ -2204,7 +2214,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		request.insert("connection-info", QFileInfo(parser.value("connection-info")).absoluteFilePath());
 	}
 
-	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
+	if(action == "column.add" || action == "column.update" || action == "column.remove" || action == "diagram.save" ||
 	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
 	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) ||
 	   isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action))

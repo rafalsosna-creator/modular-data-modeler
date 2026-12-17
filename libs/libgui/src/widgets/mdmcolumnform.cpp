@@ -668,6 +668,58 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	return result;
 }
 
+void Mdm::removeColumn(DatabaseModel *model, OperationList *operations, Column *column)
+{
+	auto *table = column->getParentTable();
+	if(model->isProtected() || table->isProtected() || table->getSchema()->isProtected() ||
+	   column->isSystemObject() || column->isProtected() || column->isAddedByRelationship() ||
+	   isAuditColumn(column->getName()))
+		throw Exception(Exception::getErrorMessage(ErrorCode::RemProtectedObject)
+							.arg(column->getName(true), column->getTypeName()),
+						ErrorCode::RemProtectedObject, PGM_FUNC, PGM_FILE, PGM_LINE);
+
+	const bool start_chain = !operations->isOperationChainStarted();
+	if(start_chain)
+		operations->startOperationChain(true);
+	const auto finish = qScopeGuard([&] { if(start_chain) operations->finishOperationChain(); });
+	const auto before = operations->getCurrentIndex();
+	try
+	{
+		removeStandardConstraintForColumn(operations, column);
+		operations->registerObject(column, Operation::ObjRemoved, table->getObjectIndex(column), table);
+		try
+		{
+			table->removeObject(column);
+		}
+		catch(...)
+		{
+			operations->ignoreOperationChain(true);
+			operations->removeLastOperation();
+			operations->ignoreOperationChain(false);
+			throw;
+		}
+		model->removePermissions(column);
+		table->setModified(true);
+		static_cast<Schema *>(table->getSchema())->setModified(true);
+		auto *module = dynamic_cast<Table *>(table);
+		if(module)
+			model->validateRelationships(column, module);
+		model->updateViewsReferencingTable(module);
+	}
+	catch(...)
+	{
+		// If validation rejects the column, restore any already-removed standard constraint.
+		operations->ignoreOperationChain(true);
+		const auto restore = qScopeGuard([&] { operations->ignoreOperationChain(false); });
+		while(operations->getCurrentIndex() > before)
+		{
+			operations->undoOperation();
+			operations->removeLastOperation();
+		}
+		throw;
+	}
+}
+
 QString Mdm::updateColumn(DatabaseModel *model, OperationList *operations, Column *column,
 						  const ColumnUpdate &update, bool &changed)
 {

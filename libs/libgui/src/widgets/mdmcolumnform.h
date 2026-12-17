@@ -27,6 +27,8 @@ struct NewColumn
 QString prepareNewColumn(DatabaseModel *model, Table *table, NewColumn &definition);
 QString addColumn(DatabaseModel *model, OperationList *operations, Table *table, NewColumn definition);
 
+void removeColumn(DatabaseModel *model, OperationList *operations, Column *column);
+
 struct ColumnUpdate
 {
 	std::optional<QString> name;
