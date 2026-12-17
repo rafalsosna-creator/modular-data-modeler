@@ -1,0 +1,47 @@
+# Modular Data Modeler features
+
+Initial documented baseline for the Modular Data Modeling editor. Future changes link to their accepted tasks at the affected feature entries.
+
+## 1 Model authoring
+
+### 1.1 Modules and namespace hierarchy
+
+Create root and nested modules and preview the table and primary key names. The editor derives each module's identity and path from its physical definition and updates dependent names when a structural parent changes.
+
+### 1.2 Relationships and diagram gestures
+
+Create Module membership, Ownership, Descriptive and Reference links. The editor distinguishes namespace structure, diagram endpoints and physical foreign keys. A relationship drag to empty space can create a module and the relationship in one undoable edit.
+
+### 1.3 Columns and table editing
+
+Add or edit column names, data types and optionality. Native editors are available for advanced physical definitions. The editor also supports External tables and language extensions.
+
+## 2 Diagram verification and display
+
+### 2.1 MDM verification
+
+Verify diagram declarations, apply unambiguous repairs and report unresolved issues. The verification report shows the remaining problems and the changes applied to the model.
+
+### 2.2 Layout and relationship notation
+
+Render MDM relationship symbols and role labels, display constraint numbers, and maintain manually adjusted routes and diagram placement when saving the DBM.
+
+## 3 Change register
+
+### 3.1 Track and restore draft changes
+
+Track table and column changes from the draft baseline. Review entries in the change register and restore supported deletions or revert changes with undo and redo.
+
+### 3.2 Migration instructions and draft flags
+
+Add instructions to tracked operations or create standalone instructions. Set table and column draft flags to defer work from the migration scope while retaining it in the working draft.
+
+## 4 Migration Projection
+
+### 4.1 Reset and Update
+
+Use a verified Migration Projection to align the diagram with a migration baseline. Reset aligns declared objects and clears the change register. Update advances the baseline and carries forward applicable pending edits and migration instructions.
+
+### 4.2 Diagram scope and reports
+
+Use local root modules to select the comparison scope. Run operations in the editor or in batch and review the reported changes and unresolved findings.
