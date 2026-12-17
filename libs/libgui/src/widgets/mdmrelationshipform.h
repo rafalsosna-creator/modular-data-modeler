@@ -30,6 +30,15 @@ QString removeModule(DatabaseModel *model, OperationList *operations, Table *tab
 QString removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table);
 void applyProjectedModuleIdentity(DatabaseModel *model, Table *table, const QString &name, const QString &full_id,
 								  OperationList *operations = nullptr);
+enum class TableKind;
+
+struct ModuleIdentityUpdate
+{
+	std::optional<QString> name, mnemonic, path, description;
+	std::optional<TableKind> kind;
+};
+
+bool updateModuleIdentity(DatabaseModel *model, OperationList *operations, Table *table, const ModuleIdentityUpdate &update);
 bool editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table);
 QString removeFoldedCatalogLinks(DatabaseModel *model, OperationList *operations,
 								 const std::vector<BaseRelationship *> &relationships, const std::vector<Column *> &columns);

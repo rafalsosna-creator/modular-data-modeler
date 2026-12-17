@@ -676,6 +676,58 @@ void CliTest::editsOpenMdmDiagram() try
 	QCOMPARE(reverted.json.value("changes"), revert_preview.json.value("changes"));
 	QVERIFY(contains_field(translated_fields("public.invoice"), "label"));
 	QVERIFY(!contains_field(translated_fields("public.invoice"), "displayLabel"));
+
+	const QStringList mark_column_draft {"register.draft", "--diagram", path, "--table", "public.invoice",
+										 "--column", "itemCode", "--draft", "true"};
+	const auto column_draft_preview = invoke(mark_column_draft + QStringList{"--preview"});
+	QVERIFY2(column_draft_preview.exit_code == 0, column_draft_preview.output.constData());
+	const auto column_drafted = invoke(mark_column_draft + preconditions(column_draft_preview.json));
+	QVERIFY2(column_drafted.exit_code == 0, column_drafted.output.constData());
+	QCOMPARE(column_drafted.json.value("changes"), column_draft_preview.json.value("changes"));
+	const auto draft_entries = register_entries_now();
+	QVERIFY(std::any_of(draft_entries.cbegin(), draft_entries.cend(), [](const QJsonValue &item) {
+		const auto entry = item.toObject();
+		return entry.value("object") == "itemCode" && entry.value("columnDraft").toBool();
+	}));
+	const QStringList block_pk_draft {"register.draft", "--diagram", path, "--table", "public.invoice",
+									 "--column", "inv_", "--draft", "true", "--preview"};
+	QCOMPARE(invoke(block_pk_draft).exit_code, 7);
+
+	const QStringList convert {"module.update", "--diagram", path, "--table", "public.invoice", "--kind", "register"};
+	const auto convert_preview = invoke(convert + QStringList{"--preview"});
+	QVERIFY2(convert_preview.exit_code == 0, convert_preview.output.constData());
+	QVERIFY(contains_field(translated_fields("public.invoice"), "memo"));
+	const auto converted = invoke(convert + preconditions(convert_preview.json));
+	QVERIFY2(converted.exit_code == 0, converted.output.constData());
+	QCOMPARE(converted.json.value("changes"), convert_preview.json.value("changes"));
+	QCOMPARE(invoke({"diagram.inspect", "--diagram", path, "--table", "public.invoice"}).exit_code, 4);
+	QVERIFY(contains_field(translated_fields("public.invoice_r"), "inv_"));
+	QVERIFY(contains_field(translated_fields("public.invoice_l"), "itemCode"));
+	const auto invalid_kind = invoke({"module.update", "--diagram", path, "--table", "public.invoice_r",
+									  "--kind", "dictionary", "--preview"});
+	QCOMPARE(invalid_kind.exit_code, 2);
+	const QStringList return_to_business {"module.update", "--diagram", path, "--table", "public.invoice_r", "--kind", "business",
+										  "--description", "Customer invoice"};
+	const auto business_preview = invoke(return_to_business + QStringList{"--preview"});
+	QVERIFY2(business_preview.exit_code == 0, business_preview.output.constData());
+	const auto business = invoke(return_to_business + preconditions(business_preview.json));
+	QVERIFY2(business.exit_code == 0, business.output.constData());
+	QCOMPARE(business.json.value("changes"), business_preview.json.value("changes"));
+	QVERIFY(contains_field(translated_fields("public.invoice"), "inv_"));
+
+	const QStringList remove_module {"module.remove", "--diagram", path, "--table", "public.colour_d"};
+	const auto module_removal_preview = invoke(remove_module + QStringList{"--preview"});
+	QVERIFY2(module_removal_preview.exit_code == 0, module_removal_preview.output.constData());
+	QVERIFY(contains_field(translated_fields("public.colour_l"), "name"));
+	const auto module_removed = invoke(remove_module + preconditions(module_removal_preview.json));
+	QVERIFY2(module_removed.exit_code == 0, module_removed.output.constData());
+	QCOMPARE(module_removed.json.value("changes"), module_removal_preview.json.value("changes"));
+	QCOMPARE(invoke({"diagram.inspect", "--diagram", path, "--table", "public.colour_d"}).exit_code, 4);
+	QCOMPARE(invoke({"diagram.inspect", "--diagram", path, "--table", "public.colour_l"}).exit_code, 4);
+	QVERIFY(contains_field(translated_fields("public.invoice"), "inv_"));
+	QVERIFY(original.open(QIODevice::ReadOnly));
+	QVERIFY(original.readAll().contains("colour_d"));
+	original.close();
 }
 catch(Exception &error)
 {

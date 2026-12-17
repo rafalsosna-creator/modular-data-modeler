@@ -882,7 +882,7 @@ QByteArray Mdm::ChangeRegister::serialise(bool include_baseline) const
 		data->writeOperations(xml, table.id);
 		for(const auto &member : table.members)
 		{
-			if(table.is_new && !operation_entities.contains(member.id))
+			if(!include_baseline && table.is_new && !operation_entities.contains(member.id))
 				continue;
 			xml.writeStartElement(memberTag(member.type));
 			xml.writeAttribute("id", member.id);

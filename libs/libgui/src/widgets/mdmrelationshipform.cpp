@@ -1272,6 +1272,93 @@ void rollBackRemoval(OperationList *operations, int initial_operation)
 
 }
 
+bool Mdm::updateModuleIdentity(DatabaseModel *model, OperationList *operations, Table *table,
+							   const ModuleIdentityUpdate &update)
+{
+	const auto module = describe(table);
+	require(module && !model->isProtected() && !table->isProtected() && !table->getSchema()->isProtected() &&
+			!isExternal(table) && !isDefaultRoot(table) && !isLanguageExtension(table),
+			tr("The module is unavailable or protected."));
+	const auto local = module->path.isEmpty() ? table->getName() : table->getName().mid(module->path.size() + 1);
+	static const QRegularExpression purpose_suffix(QStringLiteral("_[derm]$"));
+	const auto suffix = purpose_suffix.match(local).captured();
+	const auto original_name = local.chopped(suffix.size());
+	const auto new_name = update.name.value_or(original_name).trimmed();
+	const auto input_mnemonic = update.mnemonic.value_or(module->mnemonic).trimmed();
+	const auto new_mnemonic = input_mnemonic == module->mnemonic ? input_mnemonic : input_mnemonic.toLower();
+	const auto path = update.path.value_or(module->path);
+	const auto description = update.description.value_or(table->getDiagramDescription());
+	const auto kind = standardColumnKind(table);
+	if(update.kind && update.kind != kind)
+		require((kind == TableKind::Business && update.kind == TableKind::Register) ||
+				(kind == TableKind::Register && update.kind == TableKind::Business),
+				tr("Only Business and Register modules can change between these two types."));
+	const auto new_suffix = update.kind ? tableSuffix(*update.kind) : suffix;
+	if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path && new_suffix == suffix)
+	{
+		if(description == table->getDiagramDescription())
+			return false;
+		operations->registerObject(table, Operation::ObjModified);
+		table->setDiagramDescription(description);
+		return true;
+	}
+	static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+	static const QRegularExpression mnemonic_pattern(QStringLiteral("^[a-z][a-z0-9]{2}$"));
+	require(new_name == original_name || name_pattern.match(new_name).hasMatch(),
+			tr("Use camelCase without underscores for the module name."));
+	require(new_mnemonic == module->mnemonic || mnemonic_pattern.match(new_mnemonic).hasMatch(),
+			tr("Enter a three-character mnemonic beginning with a letter."));
+	const auto new_local = new_name + new_suffix;
+	ModuleMoves moves;
+	Renames names;
+	LinkIntents intents;
+	QHash<Constraint *, Table *> retargeted;
+	std::unique_ptr<Table> new_root;
+	if(path != module->path && !path.isEmpty())
+	{
+		auto *root = defaultRoot(model, nullptr, path);
+		require(root, tr("The selected root module is unavailable."));
+		new_root = makeRootMirror(model, table->getSchema(), root);
+	}
+	if(new_mnemonic != module->mnemonic || path != module->path)
+	{
+		planModulePath(model, table, path, moves, new_mnemonic, new_local);
+		planNames(model, moves, nullptr, names, intents, retargeted);
+	}
+	else
+	{
+		moves.insert(table, {table, *module, path, new_mnemonic, new_local});
+		const auto physical_name = module->path.isEmpty() ? new_local : module->path + '_' + new_local;
+		names.insert(table, physical_name);
+		if(auto *extension = languageExtensionOf(table))
+			names.insert(extension, translationTableName(physical_name));
+	}
+	validateNames(model, moves, names, intents, {}, {});
+	const int initial_operation = operations->getCurrentIndex();
+	operations->startOperationChain(true);
+	try
+	{
+		if(new_root)
+		{
+			model->addTable(new_root.get());
+			operations->registerObject(new_root.release(), Operation::ObjCreated);
+		}
+		if(description != table->getDiagramDescription())
+		{
+			operations->registerObject(table, Operation::ObjModified);
+			table->setDiagramDescription(description);
+		}
+		applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
+		operations->finishOperationChain();
+	}
+	catch(...)
+	{
+		rollBackRemoval(operations, initial_operation);
+		throw;
+	}
+	return true;
+}
+
 bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
 {
 	const auto module = describe(table);
@@ -1336,79 +1423,17 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	bool changed = false;
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
-		const auto new_name = name.text().trimmed();
-		const auto input_mnemonic = mnemonic.text().trimmed();
-		const auto new_mnemonic = input_mnemonic == module->mnemonic ? input_mnemonic : input_mnemonic.toLower();
-		const auto path = can_change_root ? root_choice.currentData().toString() : module->path;
-		const auto new_suffix = can_change_kind ? tableSuffix(static_cast<TableKind>(kind_choice.currentData().toInt())) : suffix;
+		ModuleIdentityUpdate update;
+		update.name = name.text();
+		update.mnemonic = mnemonic.text();
+		update.description = description.toPlainText();
+		if(can_change_root)
+			update.path = root_choice.currentData().toString();
+		if(can_change_kind)
+			update.kind = static_cast<TableKind>(kind_choice.currentData().toInt());
 		try
 		{
-			if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path && new_suffix == suffix)
-			{
-				if(description.toPlainText() != table->getDiagramDescription())
-				{
-					operations->registerObject(table, Operation::ObjModified);
-					table->setDiagramDescription(description.toPlainText());
-					changed = true;
-				}
-				form.accept();
-				return;
-			}
-			static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
-			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[a-z][a-z0-9]{2}$"));
-			require(new_name == original_name || name_pattern.match(new_name).hasMatch(),
-					tr("Use camelCase without underscores for the module name."));
-			require(new_mnemonic == module->mnemonic || mnemonic_pattern.match(new_mnemonic).hasMatch(),
-					tr("Enter a three-character mnemonic beginning with a letter."));
-			const auto new_local = new_name + new_suffix;
-			ModuleMoves moves;
-			Renames names;
-			LinkIntents intents;
-			QHash<Constraint *, Table *> retargeted;
-			std::unique_ptr<Table> new_root;
-			if(path != module->path && !path.isEmpty())
-			{
-				auto *root = defaultRoot(model, nullptr, path);
-				require(root, tr("The selected root module is unavailable."));
-				new_root = makeRootMirror(model, table->getSchema(), root);
-			}
-			if(new_mnemonic != module->mnemonic || path != module->path)
-			{
-				planModulePath(model, table, path, moves, new_mnemonic, new_local);
-				planNames(model, moves, nullptr, names, intents, retargeted);
-			}
-			else
-			{
-				moves.insert(table, {table, *module, path, new_mnemonic, new_local});
-				const auto physical_name = module->path.isEmpty() ? new_local : module->path + '_' + new_local;
-				names.insert(table, physical_name);
-				if(auto *extension = languageExtensionOf(table))
-					names.insert(extension, translationTableName(physical_name));
-			}
-			validateNames(model, moves, names, intents, {}, {});
-			const int initial_operation = operations->getCurrentIndex();
-			operations->startOperationChain();
-			try
-			{
-				if(new_root)
-				{
-					model->addTable(new_root.get());
-					operations->registerObject(new_root.release(), Operation::ObjCreated);
-				}
-				if(description.toPlainText() != table->getDiagramDescription())
-				{
-					operations->registerObject(table, Operation::ObjModified);
-					table->setDiagramDescription(description.toPlainText());
-				}
-				applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
-				operations->finishOperationChain();
-			}
-			catch(...)
-			{
-				rollBackRemoval(operations, initial_operation);
-				throw;
-			}
-			changed = true;
+			changed = updateModuleIdentity(model, operations, table, update);
 			form.accept();
 		}
 		catch(const std::runtime_error &failure)
