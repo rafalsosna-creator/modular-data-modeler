@@ -533,6 +533,27 @@ const Operation *OperationList::getOperation(unsigned oper_idx)
 	return operations[oper_idx];
 }
 
+std::vector<Operation::OperationInfo> OperationList::historyStep(bool redo)
+{
+	std::vector<Operation::OperationInfo> step;
+	if(redo ? !isRedoAvailable() : !isUndoAvailable())
+		return step;
+	const int first = redo ? current_index : current_index - 1;
+	const int direction = redo ? 1 : -1;
+	const auto next_chain = redo ? Operation::ChainStart : Operation::ChainEnd;
+	for(int index = first; index >= 0 && index < static_cast<int>(operations.size()); index += direction)
+	{
+		auto *operation = operations[index];
+		const auto chain = operation->getChainType();
+		if(index != first && (chain == next_chain || chain == Operation::NoChain))
+			break;
+		step.push_back(operation->getOperationInfo());
+		if(ignore_chain || chain == Operation::NoChain)
+			break;
+	}
+	return step;
+}
+
 unsigned OperationList::getChainSize()
 {
 	int i=current_index-1;

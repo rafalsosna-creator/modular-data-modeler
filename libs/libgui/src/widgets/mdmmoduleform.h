@@ -2,7 +2,7 @@
 #ifndef MDMMODULEFORM_H
 #define MDMMODULEFORM_H
 
-#include "mdm.h"
+#include "mdmstandardcolumns.h"
 
 class OperationList;
 class QWidget;
@@ -16,6 +16,20 @@ struct DragOrigin
 	Kind kind;
 	bool outside_path = false;
 };
+
+struct ModuleCreation
+{
+	TableKind kind = TableKind::Business;
+	QString name, mnemonic, path, description, role;
+	ColumnOptions fields{};
+	std::optional<DragOrigin> origin;
+	bool mandatory = false;
+	bool selected_root = false;
+	bool no_overlap = false;
+};
+
+Table *createModule(DatabaseModel *model, OperationList *operations, BaseObject *schema,
+					const QPointF &position, int scene_index, const ModuleCreation &definition);
 
 void createLanguageExtension(DatabaseModel *model, OperationList *operations, Table *owner,
 							 const QStringList &columns, const QPointF &position, int scene_index,

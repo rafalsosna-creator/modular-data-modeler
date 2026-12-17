@@ -116,7 +116,9 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 
 	const int initial_operation = operations->getCurrentIndex();
 	auto *module = table.get();
-	operations->startOperationChain();
+	const bool start_chain = !operations->isOperationChainStarted();
+	if(start_chain)
+		operations->startOperationChain();
 	if(default_root)
 		operations->registerObject(default_root.release(), Operation::ObjCreated);
 	operations->registerObject(table.release(), Operation::ObjCreated);
@@ -136,6 +138,8 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 	}
 	catch(...)
 	{
+		if(!start_chain)
+			throw;
 		operations->finishOperationChain();
 		if(operations->getCurrentIndex() > initial_operation)
 		{
@@ -144,7 +148,8 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 		}
 		throw;
 	}
-	operations->finishOperationChain();
+	if(start_chain)
+		operations->finishOperationChain();
 }
 
 }
@@ -216,6 +221,133 @@ bool Mdm::updateLanguageExtension(DatabaseModel *model, OperationList *operation
 	}
 	extension->setModified(true);
 	return true;
+}
+
+Table *Mdm::createModule(DatabaseModel *model, OperationList *operations, BaseObject *schema,
+						 const QPointF &position, int scene_index, const ModuleCreation &definition)
+{
+	const auto &origin = definition.origin;
+	auto *start = origin ? origin->table : nullptr;
+	const auto starting_module = describe(start);
+	const auto kind = origin ? std::optional<Kind>(origin->kind) : std::nullopt;
+	const bool ownership = kind == Kind::Ownership;
+	const bool outside_path = ownership && origin->outside_path;
+	const bool reference = kind == Kind::Reference;
+	const bool physical_link = origin && kind != Kind::Membership;
+	const auto selected = definition.kind;
+	require(!model->isProtected() && schema && !schema->isProtected(), tr("Choose an editable schema."));
+	require(!origin || (starting_module && start->getDatabase() == model), tr("Choose a local starting module with an MDM primary key."));
+	require(!origin || !isExternal(start) || outside_path, tr("External tables can only be targets of Reference and Ownership outside path."));
+	require(!starting_module || kind != Kind::Membership || !isLanguageExtension(start), tr("Module membership needs two modules."));
+	require(kind != Kind::Descriptive || selected == TableKind::Dictionary || selected == TableKind::Enum,
+			tr("Descriptive needs a dictionary or enum as its structural child."));
+	require(selected != TableKind::Translation, tr("Choose a data-bearing module to translate."));
+	require(selected != TableKind::Namespace || !physical_link || reference, tr("Choose a module kind supported by this relationship."));
+	static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+	static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
+	require(name_pattern.match(definition.name.trimmed()).hasMatch(),
+			tr("Use camelCase without underscores for the module name."));
+	require(mnemonic_pattern.match(definition.mnemonic).hasMatch(), tr("Enter a three-character mnemonic beginning with a letter."));
+	const auto path = definition.path;
+	require(!outside_path || path != starting_module->fullMnemonic(),
+			tr("Choose a namespace outside the starting module's path."));
+	const auto full = path + definition.mnemonic;
+	const auto physical_name = (path.isEmpty() ? QString() : path + '_') + definition.name.trimmed() + tableSuffix(selected);
+	const auto primary_name = full + '_';
+	require(physical_name.size() <= BaseObject::ObjectNameMaxLength && primary_name.size() <= BaseObject::ObjectNameMaxLength,
+			tr("The generated table or key name is longer than PostgreSQL allows."));
+	auto *path_parent = findModule(model, schema, path);
+	std::unique_ptr<Table> new_root;
+	const bool selected_root = definition.selected_root;
+	if(selected_root && !path.isEmpty())
+	{
+		auto *root = defaultRoot(model, nullptr, path);
+		require(root, tr("The selected root module is unavailable."));
+		new_root = makeRootMirror(model, schema, root);
+		path_parent = new_root ? new_root.get() : defaultRoot(model, schema, path);
+	}
+	require(path.isEmpty() || (path_parent && !isExternal(path_parent)), tr("The module path has no unique local parent in this schema."));
+	require(selected != TableKind::Business || !QRegularExpression(QStringLiteral("_[medrl]$")).match(physical_name).hasMatch(),
+			tr("Select the corresponding table type to use a reserved module suffix."));
+	bool ambiguous = false;
+	const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
+	require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
+	require(!findModuleByName(model, schema, path, definition.name.trimmed()),
+			tr("This module name is already in use in this namespace."));
+	const auto role_name = definition.role.trimmed();
+	static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+	require(role_name.isEmpty() || role_pattern.match(role_name).hasMatch(),
+			tr("Use camelCase without underscores for the label."));
+
+	auto table = makeModuleTable(model, schema, physical_name, primary_name, selected, position,
+								 scene_index, definition.description);
+	const auto &options = definition.fields;
+	addStandardColumns(model, table.get(), selected, full, options, nullptr, {});
+	const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&
+			definition.no_overlap && hasEffectivityPair(options.effectivity);
+	if(add_no_overlap)
+	{
+		const auto constrain_name = effectivityConstraintName(table.get());
+		require(constrain_name.size() <= BaseObject::ObjectNameMaxLength && constrain_name != physical_name &&
+				!relationNameExists(model, schema, constrain_name), tr("The generated effectivity constraint name is invalid or already in use."));
+	}
+
+	std::unique_ptr<Column> column;
+	std::unique_ptr<Constraint> foreign_key;
+	std::unique_ptr<Index> fk_index;
+	Table *owner = nullptr;
+	if(physical_link)
+	{
+		owner = ownership ? table.get() : start;
+		require(!isNamespace(owner) && !owner->isProtected(), tr("The foreign key needs an editable, data-bearing owner."));
+		Table *target = ownership ? physicalTarget(model, start) : table.get();
+		if(reference && isNamespace(table.get()))
+			target = physicalTarget(model, path_parent);
+		const auto target_module = describe(target);
+		require(target_module.has_value(), tr("The reference needs a data-bearing ancestor with an MDM primary key."));
+		require(!reference || !isDictionary(target) || target_module->path != starting_module->fullMnemonic(),
+				tr("Use Descriptive for a dictionary or enum in the starting module's immediate path."));
+
+		const auto fk_name = foreignKeyColumn(target_module->key->getName(), *kind, role_name);
+		require(fk_name.size() <= BaseObject::ObjectNameMaxLength && !owner->getColumn(fk_name),
+				tr("The generated foreign key column is too long or already exists. Choose a different suffix."));
+		const auto source_mnemonic = ownership ? full : starting_module->fullMnemonic();
+		const auto constraint_name = foreignKeyConstraintName(source_mnemonic, fk_name);
+		require(constraint_name.size() <= BaseObject::ObjectNameMaxLength,
+				tr("The generated foreign key constraint name is longer than PostgreSQL allows. Choose a shorter suffix."));
+		require(!owner->getObject(constraint_name, ObjectType::Constraint), tr("The generated constraint name already exists."));
+		const auto index_name = foreignKeyIndexName(constraint_name);
+		require(index_name != physical_name && index_name != primary_name &&
+				index_name.toUtf8().size() <= BaseObject::ObjectNameMaxLength &&
+				!relationNameExists(model, owner->getSchema(), index_name),
+				tr("The generated foreign key index name is invalid or already in use."));
+		column = std::make_unique<Column>();
+		column->setName(fk_name);
+		auto type = target_module->key->getType();
+		column->setType(type.isSerialType() ? type.getAliasType() : type);
+		column->setNotNull(definition.mandatory);
+		QString namespace_target;
+		if(reference && isNamespace(table.get()))
+			namespace_target = full;
+		else if(ownership && outside_path && isNamespace(start))
+			namespace_target = starting_module->fullMnemonic();
+		recordLinkIntent(column.get(), outside_path, namespace_target);
+		foreign_key = std::make_unique<Constraint>();
+		foreign_key->setName(constraint_name);
+		foreign_key->setConstraintType(ConstraintType::ForeignKey);
+		foreign_key->setReferencedTable(target);
+		foreign_key->addColumn(column.get(), Constraint::SourceCols);
+		foreign_key->addColumn(target_module->key, Constraint::ReferencedCols);
+		if(ownership)
+			foreign_key->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
+		fk_index = makeForeignKeyIndex(constraint_name, column.get());
+	}
+	auto *created = table.get();
+	addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
+					 std::move(fk_index), std::move(new_root), add_no_overlap);
+	if(selected_root)
+		setLastRootMnemonic(model, path.isEmpty() ? QStringLiteral("") : path);
+	return created;
 }
 
 bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *operations,
@@ -639,119 +771,31 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				form.accept();
 				return;
 			}
-			static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
-			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[A-Za-z][A-Za-z0-9]{2}$"));
-			require(name_pattern.match(name.text().trimmed()).hasMatch(),
-					tr("Use camelCase without underscores for the module name."));
-			require(mnemonic_pattern.match(mnemonic.text()).hasMatch(), tr("Enter a three-character mnemonic beginning with a letter."));
-			const auto path = current_path();
-			require(!outside_path.isChecked() || path != starting_module->fullMnemonic(),
-					tr("Choose a namespace outside the starting module's path."));
-			const auto full = path + mnemonic.text();
-			const auto physical_name = table_name();
-			const auto primary_name = full + '_';
-			require(physical_name.size() <= BaseObject::ObjectNameMaxLength && primary_name.size() <= BaseObject::ObjectNameMaxLength,
-					tr("The generated table or key name is longer than PostgreSQL allows."));
-			auto *path_parent = findModule(model, schema, path);
-			std::unique_ptr<Table> new_root;
-			const bool selected_root = (standalone || reference || outside_path.isChecked()) &&
+			ModuleCreation definition;
+			definition.kind = selected;
+			definition.name = name.text();
+			definition.mnemonic = mnemonic.text();
+			definition.path = current_path();
+			definition.description = diagram_description.toPlainText();
+			definition.role = role.text();
+			definition.mandatory = mandatory.isChecked();
+			definition.selected_root = (standalone || reference || outside_path.isChecked()) &&
 									   path_choice.currentData(root_path_role).toBool();
-			if(selected_root && !path.isEmpty())
-			{
-				auto *root = defaultRoot(model, nullptr, path);
-				require(root, tr("The selected root module is unavailable."));
-				new_root = makeRootMirror(model, schema, root);
-				path_parent = new_root ? new_root.get() : defaultRoot(model, schema, path);
-			}
-			require(path.isEmpty() || (path_parent && !isExternal(path_parent)), tr("The module path has no unique local parent in this schema."));
-			require(selected != TableKind::Business || !QRegularExpression(QStringLiteral("_[medrl]$")).match(physical_name).hasMatch(),
-					tr("Select the corresponding table type to use a reserved module suffix."));
-			bool ambiguous = false;
-			const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
-			require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
-			require(!findModuleByName(model, schema, path, name.text().trimmed()),
-					tr("This module name is already in use in this namespace."));
-			const auto role_name = role.text().trimmed();
-			static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
-			require(role_name.isEmpty() || role_pattern.match(role_name).hasMatch(),
-					tr("Use camelCase without underscores for the label."));
-
-			auto table = makeModuleTable(model, schema, physical_name, primary_name, selected, position,
-										 scene_index, diagram_description.toPlainText());
-			ColumnOptions options {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
-											ordinal.isChecked(), active_flag.isChecked(),
-											selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
+			definition.no_overlap = no_overlap.isChecked();
+			definition.origin = origin;
+			if(definition.origin)
+				definition.origin->outside_path = outside_path.isChecked();
+			definition.fields = {selected == TableKind::Enum ? enum_description.isChecked() : description.isChecked(),
+								 ordinal.isChecked(), active_flag.isChecked(),
+								 selected == TableKind::Business ? business_changes.isChecked() : register_changes.isChecked()};
 			for(const auto &[include, not_null] : effectivity_checkboxes)
 			{
 				if(include->isChecked())
-					options.effectivity << include->text();
+					definition.fields.effectivity << include->text();
 				if(not_null->isChecked())
-					options.required_effectivity << include->text();
+					definition.fields.required_effectivity << include->text();
 			}
-			addStandardColumns(model, table.get(), selected, full, options, nullptr, {});
-			const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&
-					no_overlap.isChecked() && hasEffectivityPair(options.effectivity);
-			if(add_no_overlap)
-			{
-				const auto constrain_name = effectivityConstraintName(table.get());
-				require(constrain_name.size() <= BaseObject::ObjectNameMaxLength && constrain_name != physical_name &&
-						!relationNameExists(model, schema, constrain_name), tr("The generated effectivity constraint name is invalid or already in use."));
-			}
-
-			std::unique_ptr<Column> column;
-			std::unique_ptr<Constraint> foreign_key;
-			std::unique_ptr<Index> fk_index;
-			Table *owner = nullptr;
-			if(physical_link)
-			{
-				owner = ownership ? table.get() : start;
-				require(!isNamespace(owner) && !owner->isProtected(), tr("The foreign key needs an editable, data-bearing owner."));
-				Table *target = ownership ? physicalTarget(model, start) : table.get();
-				if(reference && isNamespace(table.get()))
-					target = physicalTarget(model, path_parent);
-				const auto target_module = describe(target);
-				require(target_module.has_value(), tr("The reference needs a data-bearing ancestor with an MDM primary key."));
-				require(!reference || !isDictionary(target) || target_module->path != starting_module->fullMnemonic(),
-						tr("Use Descriptive for a dictionary or enum in the starting module's immediate path."));
-
-				const auto fk_name = foreignKeyColumn(target_module->key->getName(), *kind, role_name);
-				require(fk_name.size() <= BaseObject::ObjectNameMaxLength && !owner->getColumn(fk_name),
-						tr("The generated foreign key column is too long or already exists. Choose a different suffix."));
-				const auto source_mnemonic = ownership ? full : starting_module->fullMnemonic();
-				const auto constraint_name = foreignKeyConstraintName(source_mnemonic, fk_name);
-				require(constraint_name.size() <= BaseObject::ObjectNameMaxLength,
-						tr("The generated foreign key constraint name is longer than PostgreSQL allows. Choose a shorter suffix."));
-				require(!owner->getObject(constraint_name, ObjectType::Constraint), tr("The generated constraint name already exists."));
-				const auto index_name = foreignKeyIndexName(constraint_name);
-				require(index_name != physical_name && index_name != primary_name &&
-						index_name.toUtf8().size() <= BaseObject::ObjectNameMaxLength &&
-						!relationNameExists(model, owner->getSchema(), index_name),
-						tr("The generated foreign key index name is invalid or already in use."));
-				column = std::make_unique<Column>();
-				column->setName(fk_name);
-				auto type = target_module->key->getType();
-				column->setType(type.isSerialType() ? type.getAliasType() : type);
-				column->setNotNull(mandatory.isChecked());
-				QString namespace_target;
-				if(reference && isNamespace(table.get()))
-					namespace_target = full;
-				else if(ownership && outside_path.isChecked() && isNamespace(start))
-					namespace_target = starting_module->fullMnemonic();
-				recordLinkIntent(column.get(), outside_path.isChecked(), namespace_target);
-				foreign_key = std::make_unique<Constraint>();
-				foreign_key->setName(constraint_name);
-				foreign_key->setConstraintType(ConstraintType::ForeignKey);
-				foreign_key->setReferencedTable(target);
-				foreign_key->addColumn(column.get(), Constraint::SourceCols);
-				foreign_key->addColumn(target_module->key, Constraint::ReferencedCols);
-				if(ownership)
-					foreign_key->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
-				fk_index = makeForeignKeyIndex(constraint_name, column.get());
-			}
-			addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
-							 std::move(fk_index), std::move(new_root), add_no_overlap);
-			if(selected_root)
-				setLastRootMnemonic(model, path.isEmpty() ? QStringLiteral("") : path);
+			createModule(model, operations, schema, position, scene_index, definition);
 			changed = true;
 			form.accept();
 		}

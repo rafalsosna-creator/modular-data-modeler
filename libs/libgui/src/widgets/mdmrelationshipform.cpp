@@ -716,7 +716,9 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			routes.insert(fk, relationship);
 	}
 
-	operations->startOperationChain();
+	const bool start_chain = !operations->isOperationChainStarted();
+	if(start_chain)
+		operations->startOperationChain();
 	try
 	{
 		if(removal)
@@ -802,10 +804,13 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			auto *fk = it.key();
 			copyRoute(it.value(), model->getRelationship(fk->getParentTable(), fk->getReferencedTable(), fk));
 		}
-		operations->finishOperationChain();
+		if(start_chain)
+			operations->finishOperationChain();
 	}
 	catch(...)
 	{
+		if(!start_chain)
+			throw;
 		operations->finishOperationChain();
 		if(operations->getCurrentIndex() > initial_operation)
 		{

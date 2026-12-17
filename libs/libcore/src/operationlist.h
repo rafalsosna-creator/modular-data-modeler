@@ -140,6 +140,7 @@ class __libcore OperationList: public QObject {
 
 		//! \brief Returns a const reference to the operation assoicated to the id
 		const Operation *getOperation(unsigned oper_idx);
+		std::vector<Operation::OperationInfo> historyStep(bool redo);
 
 		//! \brief Sets the maximum size for the list
 		static void setMaximumSize(unsigned max);

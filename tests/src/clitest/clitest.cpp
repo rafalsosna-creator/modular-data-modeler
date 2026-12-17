@@ -184,6 +184,15 @@ void CliTest::editsOpenMdmDiagram() try
 		QVERIFY(QDir().mkpath(QFileInfo(target).absolutePath()));
 		QVERIFY(QFile::copy(source, target));
 	}
+	// The integration profile must not start a network check that can open a modal dialog.
+	QFile settings(QDir(conf).filePath("general.conf"));
+	QVERIFY(settings.open(QIODevice::ReadWrite));
+	auto config = settings.readAll();
+	config.replace("check-update=\"true\"", "check-update=\"false\"");
+	QVERIFY(settings.resize(0));
+	QVERIFY(settings.seek(0));
+	QCOMPARE(settings.write(config), config.size());
+	settings.close();
 
 	auto env = QProcessEnvironment::systemEnvironment();
 #if defined(Q_OS_WIN)
@@ -1020,6 +1029,60 @@ void CliTest::editsOpenMdmDiagram() try
 				QStringList{"--source-dbm", new_source_path, "--source-table", "public.partner", "--description", "Relinked"},
 				{"Relinked", "new-external-source.dbm", "public.partner"});
 	compareEdit(QStringList{"external.remove"} + edit_diagram + partner_table, {"cli_external.partner"});
+	const QStringList create_module = QStringList{"module.create"} + edit_diagram + QStringList{"--schema", "public"};
+	compareEdit(create_module + QStringList{"--kind", "namespace", "--name", "sampleRoot", "--mnemonic", "smr"},
+				{"sampleRoot_m", "smr_"});
+	compareEdit(create_module + QStringList{"--kind", "dictionary", "--name", "category", "--mnemonic", "cat",
+										   "--parent", "public.\"sampleRoot_m\"", "--description", "Example catalog"},
+				{"smr_category_d", "smrcat_", "smrcat_ordinal_au", "Example catalog"});
+
+	const auto link_spec_file = tmp_dir.filePath("new-module-link.json");
+	QFile link_spec(link_spec_file);
+	QVERIFY(link_spec.open(QIODevice::WriteOnly));
+	QVERIFY(link_spec.write(R"JSON({"relationship": {"kind": "ownership", "newModuleEnd": "to",
+		"relatedTable": "public.invoice", "role": "booking", "mandatory": true}})JSON") > 0);
+	link_spec.close();
+	compareEdit(create_module + QStringList{"--kind", "register", "--name", "payment", "--mnemonic", "pay",
+										   "--spec-json", link_spec_file}, {"inv_payment_r", "invpay_", "booking"});
+
+	QVERIFY(link_spec.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QVERIFY(link_spec.write(R"JSON({"relationship": {"kind": "reference", "newModuleEnd": "from",
+		"relatedTable": "public.partner"}})JSON") > 0);
+	link_spec.close();
+	compareEdit(create_module + QStringList{"--kind", "business", "--name", "requester", "--mnemonic", "req",
+										   "--spec-json", link_spec_file}, {"requester", "req_", "req_par"});
+
+	QVERIFY(link_spec.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QVERIFY(link_spec.write(R"JSON({"relationship": {"kind": "descriptive", "newModuleEnd": "from",
+		"relatedTable": "public.partner"}})JSON") > 0);
+	link_spec.close();
+	const QStringList invalid_create = create_module + QStringList{"--kind", "business", "--name", "rejected",
+																	 "--mnemonic", "rej", "--spec-json", link_spec_file};
+	const auto rejected_preview = invoke(invalid_create + QStringList{"--preview"});
+	QCOMPARE(rejected_preview.exit_code, 7);
+	const auto rejected_create = invoke(invalid_create + preconditions(rejected_preview.json));
+	QCOMPARE(rejected_create.exit_code, 7);
+	const auto no_rejected_module = invoke(QStringList{"diagram.inspect"} + edit_diagram +
+										   QStringList{"--table", "public.rejected"});
+	QCOMPARE(no_rejected_module.exit_code, 4);
+
+	const auto before_undo = invoke(QStringList{"diagram.inspect"} + edit_diagram);
+	const QStringList undo = QStringList{"diagram.undo"} + edit_diagram;
+	const QStringList redo = QStringList{"diagram.redo"} + edit_diagram;
+	const auto undo_preview = invoke(undo + QStringList{"--preview"});
+	QVERIFY2(undo_preview.exit_code == 0, undo_preview.output.constData());
+	QCOMPARE(undo_preview.json.value("diagram"), before_undo.json.value("diagram"));
+	QCOMPARE(undo_preview.json.value("data").toObject().value("basis"), QJsonValue("history"));
+	QVERIFY(undo_preview.output.contains("requester"));
+	const auto undone = invoke(undo + preconditions(undo_preview.json));
+	QVERIFY2(undone.exit_code == 0, undone.output.constData());
+	QCOMPARE(undone.json.value("changes"), undo_preview.json.value("changes"));
+	QCOMPARE(invoke(QStringList{"diagram.inspect"} + edit_diagram +
+					QStringList{"--table", "public.requester"}).exit_code, 4);
+	QCOMPARE(invoke(redo + preconditions(before_undo.json)).exit_code, 6);
+	compareEdit(redo, {"requester"});
+	QCOMPARE(invoke(QStringList{"diagram.inspect"} + edit_diagram +
+					QStringList{"--table", "public.requester"}).exit_code, 0);
 }
 catch(Exception &error)
 {
