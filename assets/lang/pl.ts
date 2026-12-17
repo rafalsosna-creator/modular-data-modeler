@@ -9591,6 +9591,7 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>MdmModuleForm</name>
+    <message><source>Remove language extension</source><translation>Usuń tabelę językową</translation></message>
     <message><source>Description</source><translation>Opis</translation></message>
     <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>
     <message><source>The module path has no unique local parent in this schema.</source><translation>Ścieżka modułu nie wskazuje jednoznacznego lokalnego rodzica w tym schemacie.</translation></message>
@@ -9635,7 +9636,7 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 <context>
     <name>ModelWidget</name>
     <message><source>Audit columns and their foreign keys are managed automatically.</source><translation>Kolumny audytowe i ich klucze obce są zarządzane automatycznie.</translation></message>
-    <message><source>Delete the main table to remove its language extension.</source><translation>Aby usunąć tabelę językową, usuń jej tabelę główną.</translation></message>
+    <message><source>Use the language extension dialog to remove this table.</source><translation>Aby usunąć tę tabelę, użyj okna tabeli językowej.</translation></message>
     <message><source>MDM verification</source><translation>Weryfikacja MDM</translation></message>
     <message><source>Check again</source><translation>Sprawdź ponownie</translation></message>
     <message><source>Remaining problems (%1)</source><translation>Pozostałe problemy (%1)</translation></message>
@@ -15642,6 +15643,8 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmRelationshipForm</name>
+    <message><source>The language extension is unavailable or protected.</source><translation>Tabela językowa jest niedostępna lub chroniona.</translation></message>
+    <message><source>The model is already being edited.</source><translation>Model jest już edytowany.</translation></message>
     <message><source>Description</source><translation>Opis</translation></message>
     <message><source>External tables have an independent path.</source><translation>Tabele External mają niezależną ścieżkę.</translation></message>
     <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>

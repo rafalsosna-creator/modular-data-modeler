@@ -8359,7 +8359,7 @@ try
 					checked << name;
 				item->setCheckState(after.contains(name) ? Qt::Checked : Qt::Unchecked);
 			}
-			QVERIFY(!form->findChild<QPushButton *>("mdm_remove_language_extension"));
+			QCOMPARE(form->findChild<QPushButton *>("mdm_remove_language_extension") != nullptr, !before.isEmpty());
 			form->findChild<QPlainTextEdit *>("mdm_table_description")->setPlainText(
 									after.contains("summary") ? "Translated summary" : "Translated fields");
 			auto *button = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
@@ -8587,6 +8587,47 @@ try
 		const auto sql = model->getSourceCode(SchemaParser::SqlCode);
 		QVERIFY(!sql.contains(table->getName()));
 	};
+	const auto remove_translation = [&](const auto &click) {
+		bool removed = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			const auto close_on_failure = qScopeGuard([&]() { if(!removed) form->reject(); });
+			auto *button = form->findChild<QPushButton *>("mdm_remove_language_extension");
+			if(button)
+				button->click();
+			removed = form->result() == QDialog::Accepted;
+		});
+		return click() && removed;
+	};
+	const auto before_removal = operations->getCurrentIndex();
+	QVERIFY(remove_translation(click_translation));
+	QCOMPARE(model->getTable("public.document"), owner);
+	QVERIFY(owner->getColumn("summary"));
+	QVERIFY(!Mdm::languageExtensionOf(owner));
+	check_detached(extension);
+	QVERIFY(model->getObjectIndex(owner_sequence) < 0);
+	QVERIFY(model->getObjectIndex(permission) < 0);
+	QCOMPARE(Mdm::languageExtensionOf(dictionary), catalog_extension);
+	operations->undoOperation();
+	QCOMPARE(operations->getCurrentIndex(), before_removal);
+	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
+	QVERIFY(extension->getColumn("summary"));
+	QVERIFY(model->getObjectIndex(owner_sequence) >= 0);
+	QVERIFY(model->getObjectIndex(permission) >= 0);
+	operations->redoOperation();
+	QVERIFY(!Mdm::languageExtensionOf(owner));
+	QCOMPARE(model->getTable("public.document"), owner);
+	operations->undoOperation();
+
+	QVERIFY(remove_translation(folded_translation));
+	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
+	QVERIFY(!Mdm::languageExtensionOf(dictionary));
+	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
+	operations->undoOperation();
+	QCOMPARE(Mdm::languageExtensionOf(dictionary), catalog_extension);
+
 	QCOMPARE(enum_view->catalogParent(), owner_view);
 	QVERIFY(!enum_view->isVisible());
 	const auto enum_translation = [&]() {

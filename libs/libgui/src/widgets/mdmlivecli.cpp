@@ -3,6 +3,7 @@
 #include "mainwindow.h"
 #include "mdmchangeregister.h"
 #include "mdmcolumnform.h"
+#include "mdmrelationshipform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmverification.h"
 #include "modelwidget.h"
@@ -112,7 +113,7 @@ QJsonObject describeColumn(Column &column)
 
 using VerificationDefinitions = QMap<QString, QJsonObject>;
 
-VerificationDefinitions verificationDefinitions(DatabaseModel &model)
+VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QString &removed_table = {})
 {
 	VerificationDefinitions result;
 	const auto add = [&](BaseObject &object, const QString &kind, const QString &table, int position = -1) {
@@ -140,6 +141,15 @@ VerificationDefinitions verificationDefinitions(DatabaseModel &model)
 		add(*extension, "extension", {});
 	for(auto *relationship : *model.getObjectList(ObjectType::BaseRelationship))
 		add(*relationship, "relationship", {});
+	if(!removed_table.isEmpty())
+	{
+		if(auto *table = model.getTable(removed_table))
+			add(*table, "table", {});
+		for(auto *sequence : *model.getObjectList(ObjectType::Sequence))
+			add(*sequence, "sequence", {});
+		for(auto *permission : *model.getObjectList(ObjectType::Permission))
+			add(*permission, "permission", {});
+	}
 	return result;
 }
 
@@ -341,7 +351,8 @@ class LiveCliServer : public QObject
 
 		if(action == "diagram.verify")
 			return verifyDiagram(request, *diagram, table_name);
-		if(action != "diagram.save" && action != "column.add" && action != "column.update" && action != "diagram.repair")
+		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
+		   action != "diagram.repair" && action != "translation.remove")
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -372,6 +383,34 @@ class LiveCliServer : public QObject
 				const bool conflict = diagram->hasNewMdmTarget() && hasFileAt(diagram->getFilename());
 				return response(request, 8, conflict ? "save_conflict" : "io_error", error.getErrorMessage(), diagram);
 			}
+		}
+
+		if(action == "translation.remove")
+		{
+			auto *extension = Mdm::languageExtensionOf(table);
+			if(!extension)
+				return response(request, 4, "object_not_found", "The source table has no language extension.", diagram);
+			if(!preview && diagram->getOperationList()->isOperationChainStarted())
+				return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", diagram);
+			const auto extension_name = extension->getSignature();
+			std::unique_ptr<DatabaseModel> snapshot;
+			if(preview)
+				snapshot = model->verificationSnapshot(diagram->getFilename());
+			auto *target = snapshot ? snapshot.get() : model;
+			const auto before = verificationDefinitions(*target, extension_name);
+			QString error;
+			if(snapshot)
+			{
+				OperationList operations(target);
+				error = Mdm::removeLanguageExtension(target, &operations, target->getTable(extension_name));
+			}
+			else
+				error = diagram->removeMdmLanguageExtension(extension);
+			if(!error.isEmpty())
+				return response(request, 7, "validation_rejected", error, diagram);
+			auto result = response(request, 0, "ok", {}, diagram);
+			result.insert("changes", verificationChanges(before, verificationDefinitions(*target, extension_name)));
+			return result;
 		}
 
 		if(action == "column.update")
@@ -734,7 +773,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("path", path);
 	QJsonObject reply;
 	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair" ||
-		action == "column.update" || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+		action == "column.update" || action == "translation.remove" || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -754,7 +793,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram", "include-inactive"};
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
-	else if(action == "diagram.repair")
+	else if(action == "diagram.repair" || action == "translation.remove")
 		allowed = {"diagram", "table", "preview", "if-session", "if-revision"};
 	else if(action == "column.add")
 		allowed = {"diagram", "table", "column", "type", "mandatory", "description", "default", "preview", "if-session", "if-revision"};
@@ -808,7 +847,11 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			return response(base, 2, "invalid_request", "At least one new column property is required.");
 	}
 
-	if(action == "column.add" || action == "column.update" || action == "diagram.save" || action == "diagram.repair")
+	if(action == "translation.remove" && parser.value("table").isEmpty())
+		return response(base, 2, "invalid_request", "A source table is required.");
+
+	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
+	   action == "diagram.repair" || action == "translation.remove")
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

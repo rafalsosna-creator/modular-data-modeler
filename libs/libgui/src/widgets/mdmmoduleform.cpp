@@ -417,6 +417,21 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 	layout.addRow(&preview);
 	layout.addRow(&error);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+	if(extension)
+	{
+		auto *remove = buttons.addButton(tr("Remove language extension"), QDialogButtonBox::DestructiveRole);
+		remove->setObjectName(QStringLiteral("mdm_remove_language_extension"));
+		QObject::connect(remove, &QPushButton::clicked, &form, [&]() {
+			const auto result = removeLanguageExtension(model, operations, extension);
+			if(!result.isEmpty())
+			{
+				error.setText(result);
+				return;
+			}
+			changed = true;
+			form.accept();
+		});
+	}
 	layout.addRow(&buttons);
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, update_preview);

@@ -1657,6 +1657,39 @@ QString Mdm::removeModule(DatabaseModel *model, OperationList *operations, Table
 	}
 }
 
+QString Mdm::removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto initial_operation = operations->getCurrentIndex();
+	try
+	{
+		auto *owner = translationOwner(table);
+		require(!model->isProtected() && owner && table->getDatabase() == model &&
+				!owner->isProtected() && !table->isProtected() && !table->isSystemObject() &&
+				!table->getSchema()->isProtected(), tr("The language extension is unavailable or protected."));
+		require(!operations->isOperationChainStarted(), tr("The model is already being edited."));
+		operations->startOperationChain(true);
+		try
+		{
+			removeModuleArtifact(model, operations, table);
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			rollBackRemoval(operations, initial_operation);
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
 QString Mdm::removeFoldedCatalogLinks(DatabaseModel *model, OperationList *operations,
 									 const std::vector<BaseRelationship *> &relationships, const std::vector<Column *> &columns)
 {

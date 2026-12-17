@@ -24,6 +24,7 @@ __libgui bool connectModules(QWidget *parent, DatabaseModel *model, OperationLis
 bool disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
 QString disconnectModuleMembership(DatabaseModel *model, OperationList *operations, Table *parent, Table *child);
 QString removeModule(DatabaseModel *model, OperationList *operations, Table *table);
+QString removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table);
 void applyProjectedModuleIdentity(DatabaseModel *model, Table *table, const QString &name, const QString &full_id,
 								  OperationList *operations = nullptr);
 bool editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table);

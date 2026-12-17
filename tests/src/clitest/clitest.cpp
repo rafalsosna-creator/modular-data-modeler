@@ -489,6 +489,44 @@ void CliTest::editsOpenMdmDiagram() try
 	QVERIFY2(renamed.exit_code == 0, renamed.output.constData());
 	QCOMPARE(renamed.json.value("changes"), rename_preview.json.value("changes"));
 
+	const QStringList remove_translation {"translation.remove", "--diagram", path, "--table", "public.invoice"};
+	const auto remove_preview = invoke(remove_translation + QStringList{"--preview"});
+	QVERIFY2(remove_preview.exit_code == 0, remove_preview.output.constData());
+	QCOMPARE(remove_preview.json.value("diagram"), renamed.json.value("diagram"));
+	const auto removal = remove_preview.json.value("changes").toArray();
+	QVERIFY(std::any_of(removal.cbegin(), removal.cend(), [](const QJsonValue &item) {
+		const auto object = item.toObject();
+		return object.value("kind") == "table" && object.value("name") == "public.invoice_l" &&
+			   object.value("operation") == "remove";
+	}));
+	const auto still_open = invoke({"diagram.inspect", "--diagram", path, "--table", "public.invoice_l"});
+	QVERIFY2(still_open.exit_code == 0, still_open.output.constData());
+
+	const auto removal_state = remove_preview.json.value("diagram").toObject();
+	const QStringList removal_condition {"--if-session", removal_state.value("sessionId").toString(),
+		"--if-revision", QString::number(removal_state.value("revision").toInteger())};
+	const auto removed = invoke(remove_translation + removal_condition);
+	QVERIFY2(removed.exit_code == 0, removed.output.constData());
+	QCOMPARE(removed.json.value("changes"), remove_preview.json.value("changes"));
+	QVERIFY(removed.json.value("diagram").toObject().value("revision").toInteger() >
+			removal_state.value("revision").toInteger());
+	QCOMPARE(invoke(remove_translation + removal_condition).exit_code, 6);
+	QCOMPARE(invoke(remove_translation + QStringList{"--preview"}).exit_code, 4);
+	QCOMPARE(invoke({"diagram.inspect", "--diagram", path, "--table", "public.invoice_l"}).exit_code, 4);
+	const auto source = invoke({"diagram.inspect", "--diagram", path, "--table", "public.invoice"});
+	QVERIFY2(source.exit_code == 0 && source.output.contains("displayLabel"), source.output.constData());
+	const auto registered_removal = invoke({"register.list", "--diagram", path});
+	QVERIFY2(registered_removal.exit_code == 0, registered_removal.output.constData());
+	const auto after_removal = registered_removal.json.value("data").toObject().value("entries").toArray();
+	QVERIFY(std::any_of(after_removal.cbegin(), after_removal.cend(), [](const QJsonValue &item) {
+		const auto entry = item.toObject();
+		return entry.value("kind") == "delete-table" && entry.value("before") == "public.invoice_l" &&
+			   entry.value("active").toBool();
+	}));
+	QVERIFY(original.open(QIODevice::ReadOnly));
+	QVERIFY(original.readAll().contains("invoice_l"));
+	original.close();
+
 }
 catch(Exception &error)
 {

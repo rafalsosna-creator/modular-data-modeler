@@ -960,6 +960,19 @@ QString ModelWidget::updateMdmColumn(Column *column, const Mdm::ColumnUpdate &up
 	return error;
 }
 
+QString ModelWidget::removeMdmLanguageExtension(Table *extension)
+{
+	const auto error = Mdm::removeLanguageExtension(db_model, op_list, extension);
+	if(error.isEmpty())
+	{
+		mdm_save_on_request = true;
+		scene->refreshModuleMemberships();
+		setModified(true);
+		emit s_objectRemoved();
+	}
+	return error;
+}
+
 void ModelWidget::setModified(bool value)
 {
 	this->modified = value;
@@ -6528,7 +6541,7 @@ void ModelWidget::removeObjects(bool cascade)
 			return Mdm::isLanguageExtension(dynamic_cast<Table *>(selected));
 		}))
 		{
-			Messagebox::alert(tr("Delete the main table to remove its language extension."));
+			Messagebox::alert(tr("Use the language extension dialog to remove this table."));
 			return;
 		}
 		if(std::any_of(sel_objs.begin(), sel_objs.end(), [](BaseObject *selected) {
