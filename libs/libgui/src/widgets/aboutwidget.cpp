@@ -34,7 +34,8 @@ AboutWidget::AboutWidget(QWidget *parent) : QWidget(parent)
 
 	nullptrlabs_lbl->installEventFilter(this);
 
-	pgmodeler_ver_lbl->setText(QString("v%1 ").arg(GlobalAttributes::PgModelerVersion));
+	version_info_lbl->setText(GlobalAttributes::MdmModelerName);
+	pgmodeler_ver_lbl->setText(QStringLiteral("v%1").arg(GlobalAttributes::MdmModelerVersion));
 	build_num_lbl->setText(QString("%1 Qt %2").arg(GlobalAttributes::PgModelerBuildNumber, QT_VERSION_STR));
 	os_type_lbl->setText(QSysInfo::prettyProductName());
 

@@ -20,4 +20,6 @@ if(WIN32)
 	target_link_libraries(${PGM_TARGET} PRIVATE Dbghelp)
 endif()
 
+target_compile_definitions(${PGM_TARGET} PRIVATE MDM_MODELER_VERSION="${MDM_MODELER_VERSION}")
+
 pgm_install_library(${PGM_TARGET})

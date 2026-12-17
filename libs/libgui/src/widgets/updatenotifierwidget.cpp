@@ -92,12 +92,14 @@ void UpdateNotifierWidget::activateLink(const QString &link)
 
 void UpdateNotifierWidget::checkForUpdate()
 {
+#ifndef NO_UPDATE_CHECK
 	QUrl url(GlobalAttributes::PgModelerUpdateCheckURL.arg(GlobalAttributes::PgModelerVersion, check_versions));
 	QNetworkRequest req(url);
 
 	req.setRawHeader("User-Agent", "pgModelerUpdateCheck");
 	show_no_upd_msg=(dynamic_cast<QAction *>(sender())!=nullptr);
 	update_chk_reply=update_chk_manager.get(req);
+#endif
 }
 
 void UpdateNotifierWidget::handleUpdateChecked(QNetworkReply *reply)

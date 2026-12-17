@@ -22,6 +22,7 @@
 #include "pgmodelerapp.h"
 #include "utilsns.h"
 #include <signal.h>
+#include <QPainter>
 #include <QSplashScreen>
 
 #ifdef PRIV_CODE_SYMBOLS
@@ -70,13 +71,23 @@ int main(int argc, char **argv)
 
 		// Loading the application splash screen
 		QSplashScreen splash;
-		QPixmap pix(":images/images/pgmodeler_splash.png");
-
-		if(qApp->primaryScreen()->devicePixelRatio() > 1)
-			pix.setDevicePixelRatio(qApp->primaryScreen()->devicePixelRatio());
-		else
-			pix = pix.scaledToWidth(320, Qt::SmoothTransformation);
-
+		const QSize splash_size(320, 220);
+		const auto pixel_ratio = qApp->primaryScreen()->devicePixelRatio();
+		QPixmap pix(splash_size * pixel_ratio);
+		pix.setDevicePixelRatio(pixel_ratio);
+		const auto palette = app.palette();
+		pix.fill(palette.color(QPalette::Window));
+		{
+			QPainter painter(&pix);
+			painter.drawPixmap(QPoint(96, 24), QPixmap(QStringLiteral(":/icons/icons/pgmodeler_logo.png")));
+			auto font = app.font();
+			font.setPointSize(16);
+			font.setBold(true);
+			painter.setFont(font);
+			painter.setPen(palette.color(QPalette::WindowText));
+			painter.drawText(QRect(0, 164, 320, 40), Qt::AlignCenter, QStringLiteral("%1 %2")
+							 .arg(GlobalAttributes::MdmModelerName, GlobalAttributes::MdmModelerVersion));
+		}
 		splash.setPixmap(pix);
 		splash.show();
 		splash.raise();

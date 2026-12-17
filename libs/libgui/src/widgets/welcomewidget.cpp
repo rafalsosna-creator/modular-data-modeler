@@ -26,6 +26,8 @@
 WelcomeWidget::WelcomeWidget(QWidget *parent): QWidget(parent)
 {
 	setupUi(this);
+	product_name_lbl->setText(QStringLiteral("%1 %2").arg(GlobalAttributes::MdmModelerName, GlobalAttributes::MdmModelerVersion));
+	GuiUtilsNs::configureWidgetFont(product_name_lbl, GuiUtilsNs::BigFontFactor, true);
 	nullptrlabs_lbl->installEventFilter(this);
 
 	QList<QToolButton *> btns= { new_tb, load_tb, recent_tb, last_session_tb, sample_tb, support_tb };

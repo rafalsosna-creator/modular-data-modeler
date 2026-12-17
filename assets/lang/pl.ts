@@ -39,8 +39,8 @@
 <context>
     <name>AboutWidget</name>
     <message>
-        <source>About pgModeler</source>
-        <translation>O programie pgModeler</translation>
+        <source>About MDM Modeler</source>
+        <translation>O programie MDM Modeler</translation>
     </message>
     <message>
         <source>Version info</source>
@@ -7824,16 +7824,16 @@ Komunikat zwrócony przez SZBD: `%1&apos;</translation>
         <translation>Zakończ</translation>
     </message>
     <message>
-        <source>Exit pgModeler</source>
-        <translation>Zakończ pgModeler</translation>
+        <source>Exit MDM Modeler</source>
+        <translation>Zakończ MDM Modeler</translation>
     </message>
     <message>
         <source>Ctrl+Q</source>
         <translation>Ctrl+Q</translation>
     </message>
     <message>
-        <source>About pgModeler</source>
-        <translation>O programie pgModeler</translation>
+        <source>About MDM Modeler</source>
+        <translation>O programie MDM Modeler</translation>
     </message>
     <message>
         <source>F4</source>
@@ -7944,8 +7944,8 @@ Komunikat zwrócony przez SZBD: `%1&apos;</translation>
         <translation>Konfiguruj</translation>
     </message>
     <message>
-        <source>Edit pgModeler settings</source>
-        <translation>Edytuj ustawienia pgModeler</translation>
+        <source>Edit MDM Modeler settings</source>
+        <translation>Edytuj ustawienia MDM Modeler</translation>
     </message>
     <message>
         <source>F12</source>
@@ -11429,8 +11429,8 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
         <translation>Nie znaleziono w pliku konfiguracyjnym połączenia o aliasie &apos;%1&apos;.</translation>
     </message>
     <message>
-        <source>pgModeler %1 command line interface.</source>
-        <translation>Interfejs wiersza poleceń pgModeler %1.</translation>
+        <source>%1 command line interface.</source>
+        <translation>Interfejs wiersza poleceń %1.</translation>
     </message>
     <message>
         <source>Version </source>

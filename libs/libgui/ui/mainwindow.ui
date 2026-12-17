@@ -29,7 +29,7 @@
    <bool>true</bool>
   </property>
   <property name="windowTitle">
-   <string>pgModeler - PostgreSQL Database Modeler</string>
+   <string notr="true">MDM Modeler</string>
   </property>
   <property name="windowIcon">
    <iconset resource="../../../priv-core/res/logoicons.qrc">
@@ -1104,7 +1104,7 @@
     <string>Exit</string>
    </property>
    <property name="toolTip">
-    <string>Exit pgModeler</string>
+    <string>Exit MDM Modeler</string>
    </property>
    <property name="shortcut">
     <string>Ctrl+Q</string>
@@ -1122,7 +1122,7 @@
      <normaloff>:/icons/icons/about.png</normaloff>:/icons/icons/about.png</iconset>
    </property>
    <property name="text">
-    <string>About pgModeler</string>
+    <string>About MDM Modeler</string>
    </property>
    <property name="shortcut">
     <string>F4</string>
@@ -1326,7 +1326,7 @@
     <string>Configure</string>
    </property>
    <property name="toolTip">
-    <string>Edit pgModeler settings</string>
+    <string>Edit MDM Modeler settings</string>
    </property>
    <property name="shortcut">
     <string>F12</string>

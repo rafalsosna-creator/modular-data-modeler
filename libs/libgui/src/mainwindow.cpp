@@ -37,7 +37,7 @@ int MainWindow::ToolsActionsCount {0};
 bool MainWindow::confirm_validation {true};
 QMap<MainWindow::MWViewsId, QAction *> MainWindow::view_actions {};
 
-const QString MainWindow::TmplWindowTitle { PGM_TR2("Global", "pgModeler %1 - PostgreSQL Database Modeler %2") };
+const QString MainWindow::TmplWindowTitle {QStringLiteral("%1 %2")};
 
 MainWindow::MainWindow(QWidget *parent, Qt::WindowFlags flags) : QMainWindow(parent, flags)
 {
@@ -68,7 +68,7 @@ MainWindow::MainWindow(QWidget *parent, Qt::WindowFlags flags) : QMainWindow(par
 
 void MainWindow::initMainWindow()
 {
-	window_title = UtilsNs::pgmTr(TmplWindowTitle).arg("Community", GlobalAttributes::PgModelerVersion);
+	window_title = TmplWindowTitle.arg(GlobalAttributes::MdmModelerName, GlobalAttributes::MdmModelerVersion);
 	recent_models_menu = new QMenu(this);
 	recent_models_menu->setObjectName("recent_models_menu");
 
@@ -124,8 +124,13 @@ void MainWindow::initMainWindow()
 
 	restoreDockWidgetsSettings();
 
-	//Positioning the update notifier widget before showing it (if there is an update)
+#ifdef NO_UPDATE_CHECK
+	action_check_update->setEnabled(false);
+	action_check_update->setVisible(false);
+	action_update_found->setEnabled(false);
+#else
 	setFloatingWidgetPos(update_notifier_wgt, action_update_found, model_acts_tb, false);
+#endif
 	action_update_found->setVisible(false);
 
 	//If there's no previuos geometry registered for the mainwindow display it maximized
@@ -878,9 +883,7 @@ void MainWindow::startOtherTimers()
 	started = true;
 	QTimer::singleShot(1000, this, &MainWindow::restoreTemporaryModels);
 
-	#ifdef NO_UPDATE_CHECK
-		#warning "NO UPDATE CHECK: Update checking is disabled."
-	#else
+	#ifndef NO_UPDATE_CHECK
 		//Enabling update check at startup
 		if(confs[Attributes::Configuration][Attributes::CheckUpdate]==Attributes::True)
 		{

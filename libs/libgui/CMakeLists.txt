@@ -254,6 +254,8 @@ pgm_add_library(gui
 pgm_inc_priv_core_sources(${PGM_TARGET} ON)
 
 target_link_libraries(gui PRIVATE Qt6::Core)
+# The fork never contacts the upstream update service, even with a legacy build option.
+target_compile_definitions(gui PRIVATE NO_UPDATE_CHECK)
 
 target_sources(gui
 	PRIVATE

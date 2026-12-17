@@ -1,3 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC
         "-//Apple Computer//DTD PLIST 1.0//EN"
         "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -23,7 +24,7 @@
        <key>CFBundleExecutable</key>
        <string>pgmodeler</string>
        <key>CFBundleDisplayName</key>
-       <string>pgModeler</string>
+       <string>MDM Modeler</string>
        <key>CFBundleIdentifier</key>
        <string>io.pgmodeler.pgModeler</string>
        <key>CFBundleInfoDictionaryVersion</key>
@@ -33,7 +34,9 @@
        <key>CFBundleSignature</key>
        <string>????</string>
        <key>CFBundleVersion</key>
-			 <string>1.2.0</string>
+       <string>@MDM_MODELER_VERSION@</string>
+       <key>CFBundleShortVersionString</key>
+       <string>@MDM_MODELER_VERSION@</string>
        <key>CSResourcesFileMapped</key>
        <true/>
        <key>NSPrincipalClass</key>

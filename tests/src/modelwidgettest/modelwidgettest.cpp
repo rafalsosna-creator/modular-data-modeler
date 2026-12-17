@@ -56,6 +56,8 @@
 #include <QToolBar>
 #include <QToolButton>
 #include "mainwindow.h"
+#include "aboutwidget.h"
+#include "updatenotifierwidget.h"
 #include "mdmstandardcolumns.h"
 #include "mdmexternalform.h"
 #include "mdmrelationshipform.h"
@@ -166,6 +168,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void clickOnEmptySceneWithNothingLocallySelectedStillClearsOtherScenes();
 		void selectAllObjectsOfTypeSpansMultipleScenes();
 		void cancelingRelationshipCreationClearsLogicalSelectionToo();
+		void displaysMdmModelerIdentityWithoutUpdateChecks();
 		void createsRootAndNestedModulesFromToolbar();
 		void createsMdmColumnsWithTypeParameters();
 		void createsAndPersistsDefaultRoot();
@@ -5215,6 +5218,35 @@ void ModelWidgetTest::switchingSceneUpdatesTheOpenedOverview()
 	{
 		QFAIL(e.getExceptionsText().toStdString().c_str());
 	}
+}
+
+void ModelWidgetTest::displaysMdmModelerIdentityWithoutUpdateChecks()
+{
+	MainWindow window;
+	window.initMainWindow();
+	QCOMPARE(window.windowTitle(), QStringLiteral("MDM Modeler 0.1.0"));
+	const auto *product = window.findChild<QLabel *>("product_name_lbl");
+	QVERIFY(product);
+	QCOMPARE(product->text(), window.windowTitle());
+
+	const auto *about = window.findChild<AboutWidget *>();
+	QVERIFY(about);
+	const auto *version = about->findChild<QLabel *>("pgmodeler_ver_lbl");
+	QVERIFY(version);
+	QCOMPARE(version->text(), QStringLiteral("v0.1.0"));
+
+	const auto *check_action = window.findChild<QAction *>("action_check_update");
+	QVERIFY(check_action);
+	QVERIFY(!check_action->isVisible());
+	QVERIFY(!check_action->isEnabled());
+	QVERIFY(!window.findChild<UpdateNotifierWidget *>());
+
+	GeneralConfigWidget settings;
+	const auto *check = settings.findChild<QCheckBox *>("check_update_chk");
+	QVERIFY(check);
+	QVERIFY(check->isHidden());
+	QVERIFY(!check->isChecked());
+	QCOMPARE(GlobalAttributes::PgModelerVersion, QStringLiteral("2.0.1"));
 }
 
 void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()

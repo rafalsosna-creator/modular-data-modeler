@@ -142,6 +142,8 @@ class __libutils GlobalAttributes {
 
 	public:
 		static const QString
+		MdmModelerName,
+		MdmModelerVersion,
 		PgModelerVersion,
 		PgModelerAppName,
 		PgModelerOldAppName,

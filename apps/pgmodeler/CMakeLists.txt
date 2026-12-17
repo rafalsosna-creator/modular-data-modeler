@@ -8,7 +8,8 @@ pgm_install_executable(${PGM_TARGET} OFF)
 
 # Additional files deployed only on MacOS
 if(APPLE)
-    install(FILES res/Info.plist res/PkgInfo
+    configure_file(res/Info.plist Info.plist @ONLY)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/Info.plist" res/PkgInfo
             DESTINATION ${PGM_PREFIX})
 
 		set(BUNDLE_RES_DIR ${PRIV_CORE_ROOT}/res/${PGM_TARGET}/Resources)

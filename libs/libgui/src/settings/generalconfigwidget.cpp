@@ -286,6 +286,9 @@ void GeneralConfigWidget::loadConfiguration()
 		corner_move_chk->setChecked(config_params[Attributes::Configuration][Attributes::CanvasCornerMove]==Attributes::True);
 		invert_rangesel_chk->setChecked(config_params[Attributes::Configuration][Attributes::InvertRangeSelTrigger]==Attributes::True);
 
+#ifdef NO_UPDATE_CHECK
+		config_params[Attributes::Configuration][Attributes::CheckUpdate] = Attributes::False;
+#endif
 		check_update_chk->setChecked(config_params[Attributes::Configuration][Attributes::CheckUpdate]==Attributes::True);
 		idx = check_versions_cmb->findData(config_params[Attributes::Configuration][Attributes::CheckVersions]);
 		check_versions_cmb->setCurrentIndex(idx < 0 ? 0 : idx);
@@ -503,7 +506,11 @@ void GeneralConfigWidget::saveConfiguration()
 
 		config_params[Attributes::Configuration][Attributes::CanvasCornerMove]=(corner_move_chk->isChecked() ? Attributes::True : "");
 		config_params[Attributes::Configuration][Attributes::InvertRangeSelTrigger]=(invert_rangesel_chk->isChecked() ? Attributes::True : "");
+#ifdef NO_UPDATE_CHECK
+		config_params[Attributes::Configuration][Attributes::CheckUpdate] = Attributes::False;
+#else
 		config_params[Attributes::Configuration][Attributes::CheckUpdate]=(check_update_chk->isChecked() ? Attributes::True : "");
+#endif
 		config_params[Attributes::Configuration][Attributes::CheckVersions]=check_versions_cmb->currentData().toString();
 		config_params[Attributes::Configuration][Attributes::SaveLastPosition]=(save_last_pos_chk->isChecked() ? Attributes::True : "");
 		config_params[Attributes::Configuration][Attributes::DisableSmoothness]=(disable_smooth_chk->isChecked() ? Attributes::True : "");

@@ -509,20 +509,15 @@ void PgModelerCliApp::showVersionInfo(bool only_ver_num)
 
 	if(only_ver_num)
 	{
-		printMessage(QString("pgmodeler-cli %1 %2").arg(GlobalAttributes::PgModelerVersion, GlobalAttributes::PgModelerBuildNumber));
+		printMessage(QStringLiteral("%1 CLI %2 %3").arg(GlobalAttributes::MdmModelerName, GlobalAttributes::MdmModelerVersion,
+														GlobalAttributes::PgModelerBuildNumber));
 		printMessage();
 		return;
 	}
 
-	printMessage(tr("pgModeler %1 command line interface.").arg(
-							 #ifdef PRIV_CODE_SYMBOLS
-								"Plus"
-							#else
-								 ""
-							#endif
-							));
+	printMessage(tr("%1 command line interface.").arg(GlobalAttributes::MdmModelerName));
 
-	printMessage(tr("Version ") + GlobalAttributes::PgModelerVersion + QString(" - %1 Qt %2").arg(GlobalAttributes::PgModelerBuildNumber, QT_VERSION_STR));
+	printMessage(tr("Version ") + GlobalAttributes::MdmModelerVersion + QString(" - %1 Qt %2").arg(GlobalAttributes::PgModelerBuildNumber, QT_VERSION_STR));
 	printMessage();
 	printMessage(tr("PostgreSQL Database Modeler Project - pgmodeler.io"));
 	printMessage(tr("(c) Copyright 2006-%1 Raphael Araújo e Silva <raphael@pgmodeler.io>").arg(QDate::currentDate().year()));

@@ -24,6 +24,10 @@
 #include <QRegularExpression>
 #include <QSettings>
 
+const QString GlobalAttributes::MdmModelerName {QStringLiteral("MDM Modeler")};
+const QString GlobalAttributes::MdmModelerVersion {QStringLiteral(MDM_MODELER_VERSION)};
+
+// The upstream version identifies the compatible DBM format.
 const QString GlobalAttributes::PgModelerVersion {
 	/** Base version number **/
 	QString("2.0.1")
