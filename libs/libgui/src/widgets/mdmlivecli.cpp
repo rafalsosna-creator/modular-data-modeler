@@ -48,8 +48,10 @@ QString canonicalPath(const QString &path)
 	if(path.isEmpty())
 		return {};
 	const QFileInfo file(path);
-	const auto canonical = file.canonicalFilePath();
-	return canonical.isEmpty() ? file.absoluteFilePath() : canonical;
+	if(const auto canonical = file.canonicalFilePath(); !canonical.isEmpty())
+		return canonical;
+	const auto parent = QFileInfo(file.absolutePath()).canonicalFilePath();
+	return parent.isEmpty() ? file.absoluteFilePath() : QDir(parent).filePath(file.fileName());
 }
 
 bool samePath(const QString &left, const QString &right)
@@ -59,6 +61,12 @@ bool samePath(const QString &left, const QString &right)
 #else
 	return left == right;
 #endif
+}
+
+bool hasFileAt(const QString &path)
+{
+	const QFileInfo file(path);
+	return file.exists() || file.isSymLink();
 }
 
 QJsonObject describeDiagram(ModelWidget &diagram)
@@ -155,13 +163,18 @@ class LiveCliServer : public QObject
 		}
 		if(copies > 1)
 			return response(request, 5, "duplicate_diagram", "Leave exactly one copy of the diagram open.");
-		if(action == "diagram.open")
+		if(action == "diagram.open" || action == "diagram.new")
 		{
-			if(path_index < 0 && !QFileInfo(path).isFile())
+			const bool creating = action == "diagram.new";
+			const auto base = request.value("from").toString();
+			if(creating && (path_index >= 0 || hasFileAt(path)))
+				return response(request, 8, "save_conflict", "The new diagram's path is already in use.");
+			if((!creating && path_index < 0 && !QFileInfo(path).isFile()) ||
+			   (creating && !base.isEmpty() && !QFileInfo(base).isFile()))
 				return response(request, 4, "diagram_not_found", "The requested diagram file does not exist.");
 			try
 			{
-				auto *opened = window.openMdmDiagram(path, path_index);
+				auto *opened = creating ? window.newMdmDiagram(path, base) : window.openMdmDiagram(path, path_index);
 				return opened ? response(request, 0, "ok", {}, opened) :
 								response(request, 4, "diagram_not_found", "The diagram could not be opened.");
 			}
@@ -215,6 +228,8 @@ class LiveCliServer : public QObject
 		{
 			if(preview || diagram->getFilename().isEmpty())
 				return response(request, 8, "save_conflict", "A diagram file path is required for saving.", diagram);
+			if(diagram->hasNewMdmTarget() && hasFileAt(diagram->getFilename()))
+				return response(request, 8, "save_conflict", "The new diagram's path is already in use.", diagram);
 			try
 			{
 				diagram->saveModel(diagram->getFilename(), false);
@@ -222,7 +237,8 @@ class LiveCliServer : public QObject
 			}
 			catch(Exception &error)
 			{
-				return response(request, 8, "io_error", error.getErrorMessage(), diagram);
+				const bool conflict = diagram->hasNewMdmTarget() && hasFileAt(diagram->getFilename());
+				return response(request, 8, conflict ? "save_conflict" : "io_error", error.getErrorMessage(), diagram);
 			}
 		}
 
@@ -441,10 +457,14 @@ QJsonObject duplicateResponse(const QJsonObject &request, const QJsonArray &copi
 QJsonObject forward(QJsonObject request)
 {
 	const auto action = request.value("action").toString();
+	const bool creating = action == "diagram.new";
 	const bool opening = action == "diagram.open";
+	const bool establishing = opening || creating;
 	const auto requested = canonicalPath(request.value("diagram").toString());
+	if(creating)
+		request.insert("from", canonicalPath(request.value("from").toString()));
 	QLockFile open_lock(QDir(sessionDirectory()).filePath("open.lock"));
-	if(opening && (!QDir().mkpath(sessionDirectory()) || !open_lock.tryLock(OpenTimeoutMs)))
+	if(establishing && (!QDir().mkpath(sessionDirectory()) || !open_lock.tryLock(OpenTimeoutMs)))
 		return response(request, 3, "modeler_unavailable", "Another diagram open operation is in progress.");
 
 	Inventory inventory;
@@ -482,14 +502,18 @@ QJsonObject forward(QJsonObject request)
 	if(copies.size() > 1)
 		return duplicateResponse(request, copies);
 
-	if(!opening && target.isEmpty())
+	if(!establishing && target.isEmpty())
 		return response(request, 4, "diagram_not_found", "Open the target diagram in Modeler.");
+	if(creating && (!target.isEmpty() || hasFileAt(path)))
+		return response(request, 8, "save_conflict", "The new diagram's path is already in use.");
+	const auto base = request.value("from").toString();
+	if((opening && target.isEmpty() && !QFileInfo(path).isFile()) ||
+	   (creating && !base.isEmpty() && !QFileInfo(base).isFile()))
+		return response(request, 4, "diagram_not_found", "The requested diagram file does not exist.");
 
 	auto endpoint = target.value("instanceId").toString();
-	if(opening && endpoint.isEmpty())
+	if(establishing && endpoint.isEmpty())
 	{
-		if(!QFileInfo(path).isFile())
-			return response(request, 4, "diagram_not_found", "The requested diagram file does not exist.");
 		endpoint = inventory.preferred_endpoint;
 		if(endpoint.isEmpty())
 		{
@@ -512,7 +536,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("targetSession", target.value("sessionId"));
 	request.insert("path", path);
 	QJsonObject reply;
-	if(exchange(endpoint, request, reply, opening ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+	if(exchange(endpoint, request, reply, establishing ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -524,6 +548,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	QStringList allowed;
 	if(action == "diagram.open")
 		allowed = {"diagram"};
+	else if(action == "diagram.new")
+		allowed = {"diagram", "from"};
 	else if(action == "diagram.inspect")
 		allowed = {"diagram", "table"};
 	else if(action == "diagram.save")
@@ -561,7 +587,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			return response(base, 2, "invalid_request", "Mandatory must be true or false.");
 		request.insert("mandatory", value == "true");
 	}
-	if(action == "diagram.open" && parser.value("diagram").isEmpty())
+	if((action == "diagram.open" || action == "diagram.new") && parser.value("diagram").isEmpty())
 		return response(base, 2, "invalid_request", "A diagram path is required.");
 	if(action == "column.add" && (parser.value("table").isEmpty() || parser.value("column").isEmpty() || parser.value("type").isEmpty()))
 		return response(base, 2, "invalid_request", "A table, column and type are required.");

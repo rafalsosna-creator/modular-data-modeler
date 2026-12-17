@@ -257,6 +257,7 @@ class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 		//! \brief Loads a model from a specified filename
 		void loadModel(const QString &filename);
 		ModelWidget *openMdmDiagram(const QString &filename, int existing_index = -1);
+		ModelWidget *newMdmDiagram(const QString &filename, const QString &base_diagram);
 
 		//! \brief Indicates if model must be validated before save, diff or export
 		static void setConfirmValidation(bool value);

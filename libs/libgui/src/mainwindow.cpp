@@ -22,6 +22,7 @@
 #include "mainwindow.h"
 #include "mdmprojection.h"
 #include "mdmchangeregisterpanel.h"
+#include "mdmchangeregister.h"
 #include <QTemporaryDir>
 #include "utilsns.h"
 #include "guiutilsns.h"
@@ -2191,6 +2192,31 @@ ModelWidget *MainWindow::openMdmDiagram(const QString &filename, int existing_in
 	addModel(filename, -1, false);
 	registerRecentModels({filename});
 	return getCurrentModel();
+}
+
+ModelWidget *MainWindow::newMdmDiagram(const QString &filename, const QString &base_diagram)
+{
+	auto draft = std::make_unique<ModelWidget>();
+	draft->db_model->createSystemObjects(base_diagram.isEmpty());
+	if(!base_diagram.isEmpty())
+	{
+		draft->loadModel(base_diagram, false, false);
+		if(auto *schema = draft->db_model->getSchema("public"))
+			schema->setSystemObject(true);
+		draft->restoreLastCanvasPosition();
+	}
+	else
+		draft->updateSceneLayers();
+
+	draft->filename = filename;
+	draft->db_model->getChangeRegister().enable(filename);
+	draft->mdm_new_target = true;
+	draft->mdm_save_on_request = true;
+	draft->setModified(true);
+	auto *model = draft.get();
+	addModel(model);
+	draft.release();
+	return model;
 }
 
 void MainWindow::openExternalSource(const QString &filename, const QString &table_signature)

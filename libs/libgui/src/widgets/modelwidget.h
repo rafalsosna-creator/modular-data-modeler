@@ -81,6 +81,7 @@ class __libgui ModelWidget: public QWidget {
 		QString mdm_edit_session_id;
 		qint64 mdm_edit_revision = 0;
 		bool mdm_save_on_request = false;
+		bool mdm_new_target = false;
 
 		//! \brief Current zoom aplied to the scene
 		double current_zoom;
@@ -762,6 +763,7 @@ class __libgui ModelWidget: public QWidget {
 		const QString &mdmEditSessionId() const { return mdm_edit_session_id; }
 		qint64 mdmEditRevision() const { return mdm_edit_revision; }
 		bool requiresExplicitSave() const { return mdm_save_on_request; }
+		bool hasNewMdmTarget() const { return mdm_new_target; }
 
 		//! \brief Returns the currently selected list of objects
 		std::vector<BaseObject *> getSelectedObjects();

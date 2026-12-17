@@ -89,6 +89,7 @@
 #include <QScrollBar>
 #include <QRandomGenerator>
 #include <QUuid>
+#include <QTemporaryFile>
 #include <cmath>
 
 namespace
@@ -4085,6 +4086,7 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode, bo
 		mdm_edit_session_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 		mdm_edit_revision = 0;
 		mdm_save_on_request = false;
+		mdm_new_target = false;
 		setModified(false);
 		verifyMdm();
 		if(!show_progress && isModified())
@@ -4455,7 +4457,10 @@ void ModelWidget::saveModel(const QString &filename, bool show_progress)
 {
 	TaskProgressWidget task_prog_wgt(this);
 	QString bkpfile;
-	QFileInfo fi(filename);
+	const QFileInfo fi(filename);
+	const bool new_target = mdm_new_target && fi.absoluteFilePath() == QFileInfo(this->filename).absoluteFilePath();
+	QTemporaryFile pending(fi.absolutePath() + QStringLiteral("/.pgmodeler-XXXXXX.dbm"));
+	QString output = filename;
 	bool has_bkp_file = false;
 
 	try
@@ -4467,9 +4472,16 @@ void ModelWidget::saveModel(const QString &filename, bool show_progress)
 			task_prog_wgt.show();
 		}
 
-		/* If the original file exists we need to make a backup first to avoid
-		 * data loss so we can recover it in case of saving failures */
-		if(fi.exists())
+		if(new_target)
+		{
+			if(fi.exists() || fi.isSymLink() || !pending.open())
+				throw Exception(Exception::getErrorMessage(ErrorCode::FileDirectoryNotWritten).arg(filename),
+								ErrorCode::FileDirectoryNotWritten, PGM_FUNC, PGM_FILE, PGM_LINE);
+			output = pending.fileName();
+			pending.close();
+		}
+		/* Keep the existing file as a backup while saving an existing model. */
+		else if(fi.exists())
 		{
 			bkpfile = UtilsNs::getTemporaryFilePath(fi.absolutePath() +
 																							GlobalAttributes::DirSeparator +
@@ -4488,8 +4500,7 @@ void ModelWidget::saveModel(const QString &filename, bool show_progress)
 
 		saveLastCanvasPosition();
 		updateModelSceneRectInfo();
-		saveModelCopy(filename);
-		this->filename=filename;
+		saveModelCopy(output);
 
 		task_prog_wgt.close();
 		disconnect(db_model, nullptr, &task_prog_wgt, nullptr);
@@ -4497,15 +4508,24 @@ void ModelWidget::saveModel(const QString &filename, bool show_progress)
 		/* Doing a final check to the file regarding its size.
 		 * If we have a empty file something went wrong during the saving process (disk failure, thread errors, etc)
 		 * so we raise an error to the user and restore the backup file to its original path */
-		if(fi.size() == 0)
+		if(QFileInfo(output).size() == 0)
 		{
 			throw Exception(Exception::getErrorMessage(ErrorCode::ModelFileInvalidSize).arg(filename),
 											ErrorCode::ModelFileInvalidSize,PGM_FUNC,PGM_FILE,PGM_LINE);
 		}
 
-		// Removing the backup file if the model was successfully saved
+		if(new_target)
+		{
+			if(!pending.rename(filename))
+				throw Exception(Exception::getErrorMessage(ErrorCode::FileDirectoryNotWritten).arg(filename),
+								ErrorCode::FileDirectoryNotWritten, PGM_FUNC, PGM_FILE, PGM_LINE);
+			pending.setAutoRemove(false);
+		}
+
 		if(has_bkp_file)
 			QFile::remove(bkpfile);
+		this->filename = filename;
+		mdm_new_target = false;
 		mdm_save_on_request = false;
 		setModified(false);
 	}

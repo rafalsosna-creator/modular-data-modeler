@@ -154,7 +154,8 @@ void CliTest::editsOpenMdmDiagram() try
 		QProcess cli;
 		cli.setProcessEnvironment(env);
 		cli.start(CLI_BIN, QStringList{"--mdm"} + arguments);
-		const int timeout = arguments.value(0) == "diagram.open" ? 35000 : 10000;
+		const auto command = arguments.value(0);
+		const int timeout = command == "diagram.open" || command == "diagram.new" ? 65000 : 10000;
 		if(!cli.waitForFinished(timeout))
 		{
 			const auto error = cli.errorString().toUtf8();
@@ -274,6 +275,43 @@ void CliTest::editsOpenMdmDiagram() try
 	const auto reselected_active = invoke({"diagram.inspect", "--table", "public.invoice"});
 	QVERIFY2(reselected_active.exit_code == 0, reselected_active.output.constData());
 	QCOMPARE(reselected_active.json.value("diagram").toObject().value("sessionId"), after.value("sessionId"));
+
+	const auto proposal_path = tmp_dir.filePath("proposal.dbm");
+	const auto proposed = invoke({"diagram.new", "--diagram", proposal_path, "--from", path});
+	QVERIFY2(proposed.exit_code == 0, proposed.output.constData());
+	QVERIFY(!QFile::exists(proposal_path));
+	const auto proposal = proposed.json.value("diagram").toObject();
+	QVERIFY(proposal.value("dirty").toBool());
+	const auto proposal_contents = invoke({"diagram.inspect", "--diagram", proposal_path, "--table", "public.invoice"});
+	QVERIFY2(proposal_contents.exit_code == 0, proposal_contents.output.constData());
+	QVERIFY(proposal_contents.output.contains("itemCode"));
+	const auto repeat_new = invoke({"diagram.new", "--diagram", proposal_path});
+	QCOMPARE(repeat_new.exit_code, 8);
+
+	QFile competing_file(proposal_path);
+	QVERIFY(competing_file.open(QIODevice::WriteOnly | QIODevice::NewOnly));
+	QCOMPARE(competing_file.write("other file"), 10);
+	competing_file.close();
+	const QStringList proposal_save {"diagram.save", "--diagram", proposal_path,
+		"--if-session", proposal.value("sessionId").toString(),
+		"--if-revision", QString::number(proposal.value("revision").toInteger())};
+	const auto save_conflict = invoke(proposal_save);
+	QCOMPARE(save_conflict.exit_code, 8);
+	QCOMPARE(save_conflict.json.value("code").toString(), QString("save_conflict"));
+	QVERIFY(competing_file.open(QIODevice::ReadOnly));
+	QCOMPARE(competing_file.readAll(), QByteArray("other file"));
+	competing_file.close();
+	QVERIFY(competing_file.remove());
+
+	const auto saved_proposal = invoke(proposal_save);
+	QVERIFY2(saved_proposal.exit_code == 0, saved_proposal.output.constData());
+	QVERIFY(competing_file.open(QIODevice::ReadOnly));
+	QVERIFY(competing_file.readAll().contains("itemCode"));
+
+	const auto empty_path = tmp_dir.filePath("empty proposal.dbm");
+	const auto empty = invoke({"diagram.new", "--diagram", empty_path});
+	QVERIFY2(empty.exit_code == 0, empty.output.constData());
+	QVERIFY(!QFile::exists(empty_path));
 }
 catch(Exception &error)
 {
