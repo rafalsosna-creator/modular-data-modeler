@@ -1,6 +1,7 @@
 /* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
 #include "mdmlivecli.h"
 #include "mainwindow.h"
+#include "mdmchangeregister.h"
 #include "mdmcolumnform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmverification.h"
@@ -78,12 +79,16 @@ QJsonObject describeDiagram(ModelWidget &diagram)
 			{"dirty", diagram.isModified()}};
 }
 
+bool isReadAction(const QString &action)
+{
+	return action == "diagram.list" || action == "diagram.inspect" || action == "diagram.verify" || action == "register.list";
+}
+
 QJsonObject response(const QJsonObject &request, int exit_code, const QString &code, const QString &message = {},
 					 ModelWidget *diagram = nullptr)
 {
 	const QString action = request.value("action").toString();
-	const bool reading = action == "diagram.list" || action == "diagram.inspect" || action == "diagram.verify";
-	const auto mode = request.value("preview").toBool() ? "preview" : (reading ? "read" : "apply");
+	const auto mode = request.value("preview").toBool() ? "preview" : (isReadAction(action) ? "read" : "apply");
 	QJsonArray diagnostics;
 	if(!message.isEmpty())
 		diagnostics.append(QJsonObject{{"severity", "error"}, {"code", code}, {"message", message}});
@@ -243,8 +248,7 @@ class LiveCliServer : public QObject
 
 		if(processing)
 			return response(request, 3, "modeler_unavailable", "Modeler is processing another request.");
-		if(auto *dialog = QApplication::activeModalWidget(); action != "diagram.inspect" && action != "diagram.verify" &&
-		   dialog && dialog->isVisible())
+		if(auto *dialog = QApplication::activeModalWidget(); !isReadAction(action) && dialog && dialog->isVisible())
 			return response(request, 3, "modeler_unavailable",
 							QStringLiteral("A Modeler dialog is open (%1).").arg(dialog->objectName()));
 		const QScopedValueRollback<bool> operation(processing, true);
@@ -294,6 +298,21 @@ class LiveCliServer : public QObject
 		auto *table = table_name.isEmpty() ? nullptr : dynamic_cast<Table *>(model->getObject(table_name, ObjectType::Table));
 		if(!table_name.isEmpty() && !table)
 			return response(request, 4, "object_not_found", "The selected table was not found.", diagram);
+
+		if(action == "register.list")
+		{
+			const auto &change_register = model->getChangeRegister();
+			QJsonArray entries;
+			for(const auto &entry : change_register.entries(request.value("include-inactive").toBool()))
+			{
+				entries.append(QJsonObject{{"id", entry.id}, {"kind", entry.kind}, {"table", entry.table},
+					{"object", entry.object}, {"before", entry.before}, {"after", entry.after},
+					{"instruction", entry.instruction}, {"active", entry.active}});
+			}
+			auto result = response(request, 0, "ok", {}, diagram);
+			result.insert("data", QJsonObject{{"enabled", change_register.isEnabled()}, {"entries", entries}});
+			return result;
+		}
 
 		if(action == "diagram.inspect")
 		{
@@ -663,6 +682,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram", "from"};
 	else if(action == "diagram.inspect" || action == "diagram.verify")
 		allowed = {"diagram", "table"};
+	else if(action == "register.list")
+		allowed = {"diagram", "include-inactive"};
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
 	else if(action == "diagram.repair")
@@ -676,7 +697,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	for(const auto &flag : allowed)
 	{
 		QCommandLineOption option(flag);
-		if(flag != "preview")
+		if(flag != "preview" && flag != "include-inactive")
 			option.setValueName("value");
 		parser.addOption(option);
 	}
@@ -688,7 +709,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	{
 		if(parser.optionNames().count(flag) > 1)
 			return response(base, 2, "invalid_request", "Parameters must not be repeated.");
-		if(flag == "preview")
+		if(flag == "preview" || flag == "include-inactive")
 			request.insert(flag, true);
 		else
 			request.insert(flag, parser.value(flag));

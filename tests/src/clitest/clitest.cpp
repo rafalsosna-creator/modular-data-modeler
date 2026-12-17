@@ -222,6 +222,22 @@ void CliTest::editsOpenMdmDiagram() try
 	QCOMPARE(after.value("revision").toInteger(), before.value("revision").toInteger() + 1);
 	QVERIFY(after.value("dirty").toBool());
 
+	const auto register_list = invoke({"register.list", "--diagram", path});
+	QVERIFY2(register_list.exit_code == 0, register_list.output.constData());
+	QCOMPARE(register_list.json.value("mode").toString(), QString("read"));
+	QCOMPARE(register_list.json.value("diagram").toObject().value("revision"), after.value("revision"));
+	const auto register_data = register_list.json.value("data").toObject();
+	QVERIFY(register_data.value("enabled").toBool());
+	const auto register_entries = register_data.value("entries").toArray();
+	QVERIFY(std::any_of(register_entries.cbegin(), register_entries.cend(), [](const auto &entry) {
+		const auto object = entry.toObject();
+		return object.value("object") == "itemCode" && object.value("active").toBool() &&
+			   !object.value("id").toString().isEmpty();
+	}));
+	const auto all_entries = invoke({"register.list", "--diagram", path, "--include-inactive"});
+	QVERIFY2(all_entries.exit_code == 0, all_entries.output.constData());
+	QVERIFY(all_entries.json.value("data").toObject().value("entries").toArray().size() >= register_entries.size());
+
 	const auto selected = invoke({"diagram.open", "--diagram", path});
 	QVERIFY2(selected.exit_code == 0, selected.output.constData());
 	QCOMPARE(selected.json.value("diagram").toObject().value("sessionId"), after.value("sessionId"));
