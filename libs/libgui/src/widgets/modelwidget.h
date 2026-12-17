@@ -679,6 +679,7 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Set the model as modified forcing it to be redrawn
 		void setModified(bool value);
+		void markMdmCliEdit();
 
 		//! \brief Returns the loaded database model filename
 		QString getFilename();

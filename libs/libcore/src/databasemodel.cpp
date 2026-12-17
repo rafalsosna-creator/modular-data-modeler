@@ -3904,13 +3904,18 @@ int DatabaseModel::getObjectIndex(BaseObject *object)
 	return -1;
 }
 
-std::unique_ptr<DatabaseModel> DatabaseModel::verificationSnapshot(const QString &filename)
+std::unique_ptr<DatabaseModel> DatabaseModel::verificationSnapshot(const QString &filename, bool include_change_register)
 {
 	const QString path = filename.isEmpty() ? QStringLiteral("verification.dbm") : filename;
 	auto xml = getSourceCode(SchemaParser::XmlCode);
 	const auto root = xml.indexOf(QStringLiteral("<dbmodel"));
 	if(root >= 0)
-		xml.insert(root, QString::fromUtf8(saveDiagramLayout(this, path, {})));
+	{
+		auto metadata = saveDiagramLayout(this, path, {});
+		if(include_change_register)
+			metadata += change_register->previewState();
+		xml.insert(root, QString::fromUtf8(metadata));
+	}
 
 	auto snapshot = std::make_unique<DatabaseModel>();
 	snapshot->createSystemObjects(false);

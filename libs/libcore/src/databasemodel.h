@@ -550,7 +550,7 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 										bool force_hide_rels = false, const QString &xml_source = {});
 
 		//! \brief Copies the model's current XML and diagram metadata into an independent model for verification.
-		std::unique_ptr<DatabaseModel> verificationSnapshot(const QString &filename);
+		std::unique_ptr<DatabaseModel> verificationSnapshot(const QString &filename, bool include_change_register = false);
 
 		//! \brief Sets the database encoding
 		void setEncoding(EncodingType encod);

@@ -607,6 +607,75 @@ void CliTest::editsOpenMdmDiagram() try
 	QVERIFY(!original.readAll().contains("colour_l"));
 	original.close();
 
+	const auto register_entries_now = [&]() {
+		return invoke({"register.list", "--diagram", path, "--include-inactive"}).json
+			.value("data").toObject().value("entries").toArray();
+	};
+	const auto register_before = register_entries_now();
+	const auto instruction = QStringList{"register.instruction.add", "--diagram", path, "--text", "Backfill item codes"};
+	const auto instruction_preview = invoke(instruction + QStringList{"--preview"});
+	QVERIFY2(instruction_preview.exit_code == 0, instruction_preview.output.constData());
+	QCOMPARE(register_entries_now(), register_before);
+	const auto instruction_added = invoke(instruction + preconditions(instruction_preview.json));
+	QVERIFY2(instruction_added.exit_code == 0, instruction_added.output.constData());
+	QCOMPARE(instruction_added.json.value("changes"), instruction_preview.json.value("changes"));
+	const auto instruction_id = instruction_added.json.value("data").toObject().value("entry").toString();
+	QVERIFY(!instruction_id.isEmpty());
+
+	const QStringList edit_instruction {"register.instruction.set", "--diagram", path, "--entry",
+										instruction_id, "--text", "Backfill item codes before deployment"};
+	const auto edit_preview = invoke(edit_instruction + QStringList{"--preview"});
+	QVERIFY2(edit_preview.exit_code == 0, edit_preview.output.constData());
+	const auto instruction_edited = invoke(edit_instruction + preconditions(edit_preview.json));
+	QVERIFY2(instruction_edited.exit_code == 0, instruction_edited.output.constData());
+	QCOMPARE(instruction_edited.json.value("changes"), edit_preview.json.value("changes"));
+
+	const auto first_id = register_before.at(0).toObject().value("id").toString();
+	QVERIFY(!first_id.isEmpty());
+	const QStringList move_instruction {"register.move", "--diagram", path, "--entry", instruction_id, "--before", first_id};
+	const auto move_preview = invoke(move_instruction + QStringList{"--preview"});
+	QVERIFY2(move_preview.exit_code == 0, move_preview.output.constData());
+	const auto instruction_moved = invoke(move_instruction + preconditions(move_preview.json));
+	QVERIFY2(instruction_moved.exit_code == 0, instruction_moved.output.constData());
+	QCOMPARE(instruction_moved.json.value("changes"), move_preview.json.value("changes"));
+	QCOMPARE(register_entries_now().at(0).toObject().value("id").toString(), instruction_id);
+
+	const QStringList remove_instruction {"register.instruction.remove", "--diagram", path, "--entry", instruction_id};
+	const auto clear_preview = invoke(remove_instruction + QStringList{"--preview"});
+	QVERIFY2(clear_preview.exit_code == 0, clear_preview.output.constData());
+	const auto cleared_instruction = invoke(remove_instruction + preconditions(clear_preview.json));
+	QVERIFY2(cleared_instruction.exit_code == 0, cleared_instruction.output.constData());
+	QCOMPARE(cleared_instruction.json.value("changes"), clear_preview.json.value("changes"));
+	QCOMPARE(register_entries_now(), register_before);
+
+	const QStringList mark_draft {"register.draft", "--diagram", path, "--table", "public.colour_l", "--draft", "true"};
+	const auto draft_preview = invoke(mark_draft + QStringList{"--preview"});
+	QVERIFY2(draft_preview.exit_code == 0, draft_preview.output.constData());
+	QVERIFY(!draft_preview.json.value("changes").toArray().isEmpty());
+	const auto drafted = invoke(mark_draft + preconditions(draft_preview.json));
+	QVERIFY2(drafted.exit_code == 0, drafted.output.constData());
+	QCOMPARE(drafted.json.value("changes"), draft_preview.json.value("changes"));
+	const auto already_draft = invoke(mark_draft + preconditions(drafted.json));
+	QVERIFY2(already_draft.exit_code == 0, already_draft.output.constData());
+	QVERIFY(already_draft.json.value("changes").toArray().isEmpty());
+	QCOMPARE(already_draft.json.value("diagram"), drafted.json.value("diagram"));
+
+	const auto before_revert = register_entries_now();
+	const auto rename_entry = std::find_if(before_revert.cbegin(), before_revert.cend(), [](const QJsonValue &item) {
+		const auto entry = item.toObject();
+		return entry.value("kind") == "rename-column" && entry.value("table") == "public.invoice" &&
+			   entry.value("before") == "label" && entry.value("active").toBool();
+	});
+	QVERIFY(rename_entry != before_revert.cend());
+	const QStringList revert {"register.revert", "--diagram", path, "--entry", rename_entry->toObject().value("id").toString()};
+	const auto revert_preview = invoke(revert + QStringList{"--preview"});
+	QVERIFY2(revert_preview.exit_code == 0, revert_preview.output.constData());
+	QVERIFY(contains_field(translated_fields("public.invoice"), "displayLabel"));
+	const auto reverted = invoke(revert + preconditions(revert_preview.json));
+	QVERIFY2(reverted.exit_code == 0, reverted.output.constData());
+	QCOMPARE(reverted.json.value("changes"), revert_preview.json.value("changes"));
+	QVERIFY(contains_field(translated_fields("public.invoice"), "label"));
+	QVERIFY(!contains_field(translated_fields("public.invoice"), "displayLabel"));
 }
 catch(Exception &error)
 {

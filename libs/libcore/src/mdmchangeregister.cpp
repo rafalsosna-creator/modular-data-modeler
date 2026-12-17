@@ -740,9 +740,18 @@ QByteArray Mdm::ChangeRegister::save()
 	if(!data->enabled)
 		return {};
 	refresh();
-	if(data->order.isEmpty())
-		return {};
+	return serialise(false);
+}
 
+QByteArray Mdm::ChangeRegister::previewState() const
+{
+	return serialise(true);
+}
+
+QByteArray Mdm::ChangeRegister::serialise(bool include_baseline) const
+{
+	if(!data->enabled || (!include_baseline && data->order.isEmpty()))
+		return {};
 	QByteArray payload;
 	QXmlStreamWriter xml(&payload);
 	xml.setAutoFormatting(true);
@@ -755,7 +764,7 @@ QByteArray Mdm::ChangeRegister::save()
 
 	for(const auto &table : data->tables)
 	{
-		if(!operation_entities.contains(table.id) &&
+		if(!include_baseline && !operation_entities.contains(table.id) &&
 		   std::none_of(table.members.cbegin(), table.members.cend(), [&](const Member &member) {
 			   return operation_entities.contains(member.id);
 		   }))
@@ -796,7 +805,7 @@ QByteArray Mdm::ChangeRegister::save()
 		xml.writeEndElement();
 	}
 	for(const auto &member : data->standalone)
-		if(operation_entities.contains(member.id))
+		if(include_baseline || operation_entities.contains(member.id))
 		{
 			xml.writeStartElement("declaration");
 			xml.writeAttribute("id", member.id);
@@ -944,6 +953,14 @@ void Mdm::ChangeRegister::removeInstruction(const QString &id)
 		data->changes.remove(id);
 		data->order.removeAll(id);
 	}
+}
+
+void Mdm::ChangeRegister::clearInstruction(const QString &id)
+{
+	if(data->changes.value(id).kind == instruction_kind)
+		removeInstruction(id);
+	else
+		setInstruction(id, {});
 }
 
 void Mdm::ChangeRegister::move(const QString &id, const QString &relative_to)

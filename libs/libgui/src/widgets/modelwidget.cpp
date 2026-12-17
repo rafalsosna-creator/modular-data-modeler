@@ -989,6 +989,12 @@ QString ModelWidget::removeMdmLanguageExtension(Table *extension)
 	return error;
 }
 
+void ModelWidget::markMdmCliEdit()
+{
+	mdm_save_on_request = true;
+	setModified(true);
+}
+
 void ModelWidget::setModified(bool value)
 {
 	this->modified = value;

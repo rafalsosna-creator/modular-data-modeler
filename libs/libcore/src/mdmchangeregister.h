@@ -39,6 +39,7 @@ class __libcore ChangeRegister
 		void enable(const QString &filename);
 		void load(const QString &filename, const QString &xml);
 		QByteArray save();
+		QByteArray previewState() const;
 		bool refresh(bool restore_column_order = false);
 		void rememberRemoval(Table *table);
 		QList<MigrationEntry> entries(bool show_inactive) const;
@@ -47,6 +48,7 @@ class __libcore ChangeRegister
 		QString addInstruction(const QString &instruction);
 		void setInstruction(const QString &id, const QString &instruction);
 		void removeInstruction(const QString &id);
+		void clearInstruction(const QString &id);
 		void move(const QString &id, const QString &relative_to);
 		bool canRestoreTable(const QString &id) const;
 		Table *restoreTable(const QString &id, OperationList *operations = nullptr);
@@ -68,6 +70,7 @@ class __libcore ChangeRegister
 		bool acceptProjectedDeclarationRemoval(ObjectType type, const QString &name, QStringList &actions);
 
 	private:
+		QByteArray serialise(bool include_baseline) const;
 		struct Data;
 		std::unique_ptr<Data> data;
 };

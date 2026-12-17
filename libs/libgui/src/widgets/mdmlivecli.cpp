@@ -2,6 +2,8 @@
 #include "mdmlivecli.h"
 #include "mainwindow.h"
 #include "mdmchangeregister.h"
+#include "mdmchangeregisterpanel.h"
+#include "objectsscene.h"
 #include "mdmcolumnform.h"
 #include "mdmmoduleform.h"
 #include "mdmrelationshipform.h"
@@ -98,6 +100,12 @@ QStringList translationColumns(const QString &value)
 	return names;
 }
 
+bool isRegisterEdit(const QString &action)
+{
+	return action == "register.draft" || action == "register.move" || action == "register.revert" ||
+		   action == "register.instruction.add" || action == "register.instruction.set" || action == "register.instruction.remove";
+}
+
 bool isReadAction(const QString &action)
 {
 	return action == "diagram.list" || action == "diagram.inspect" || action == "diagram.verify" || action == "register.list";
@@ -131,7 +139,8 @@ QJsonObject describeColumn(Column &column)
 
 using VerificationDefinitions = QMap<QString, QJsonObject>;
 
-VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QString &translation_table = {})
+VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QString &translation_table = {},
+												bool full_model = false)
 {
 	VerificationDefinitions result;
 	const auto add = [&](BaseObject &object, const QString &kind, const QString &table, int position = -1) {
@@ -148,6 +157,8 @@ VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QStr
 	{
 		auto *table = static_cast<Table *>(object);
 		const auto name = table->getSignature();
+		if(full_model)
+			add(*table, "table", {});
 		for(unsigned i = 0; i < table->getColumnCount(); ++i)
 			add(*table->getColumn(i), "column", name, static_cast<int>(i));
 		for(auto *constraint : *table->getObjectList(ObjectType::Constraint))
@@ -159,7 +170,7 @@ VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QStr
 		add(*extension, "extension", {});
 	for(auto *relationship : *model.getObjectList(ObjectType::BaseRelationship))
 		add(*relationship, "relationship", {});
-	if(!translation_table.isEmpty())
+	if(!translation_table.isEmpty() || full_model)
 	{
 		if(auto *table = model.getTable(translation_table))
 			add(*table, "table", {});
@@ -167,6 +178,36 @@ VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QStr
 			add(*sequence, "sequence", {});
 		for(auto *permission : *model.getObjectList(ObjectType::Permission))
 			add(*permission, "permission", {});
+	}
+	if(full_model)
+	{
+		for(auto *schema : *model.getObjectList(ObjectType::Schema))
+			add(*schema, "schema", {});
+		for(auto *domain : *model.getObjectList(ObjectType::Domain))
+			add(*domain, "domain", {});
+		for(auto *relationship : *model.getObjectList(ObjectType::Relationship))
+			add(*relationship, "relationship", {});
+	}
+	return result;
+}
+
+QJsonObject describeRegisterEntry(const Mdm::MigrationEntry &entry)
+{
+	return {{"id", entry.id}, {"kind", entry.kind}, {"table", entry.table},
+			{"object", entry.object}, {"before", entry.before}, {"after", entry.after},
+			{"instruction", entry.instruction}, {"active", entry.active}};
+}
+
+VerificationDefinitions registerDefinitions(const Mdm::ChangeRegister &reg)
+{
+	VerificationDefinitions result;
+	int position = 0;
+	for(const auto &entry : reg.entries(true))
+	{
+		auto description = describeRegisterEntry(entry);
+		description.insert("position", position++);
+		description.insert("tableStatus", static_cast<int>(entry.table_status));
+		result.insert("register:" + entry.id, QJsonObject{{"kind", "register-entry"}, {"name", entry.id}, {"entry", description}});
 	}
 	return result;
 }
@@ -236,6 +277,107 @@ QJsonObject verifyDiagram(const QJsonObject &request, ModelWidget &diagram, cons
 	catch(const std::exception &error)
 	{
 		return response(request, 7, "validation_rejected", QString::fromUtf8(error.what()), &diagram);
+	}
+}
+
+QJsonObject editRegister(const QJsonObject &request, ModelWidget &diagram)
+{
+	auto *model = diagram.getDatabaseModel();
+	const auto action = request.value("action").toString();
+	const bool preview = request.value("preview").toBool();
+	if(!model->getChangeRegister().isEnabled() || model->isProtected())
+		return response(request, 7, "validation_rejected", "The change register is unavailable or protected.", &diagram);
+	if(!preview && diagram.getOperationList()->isOperationChainStarted())
+		return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", &diagram);
+
+	try
+	{
+		auto snapshot = preview ? model->verificationSnapshot(diagram.getFilename(), true) : nullptr;
+		auto *target = snapshot ? snapshot.get() : model;
+		auto &reg = target->getChangeRegister();
+		const auto id = request.value("entry").toString();
+		const auto text = request.value("text").toString();
+		const auto entries = reg.entries(true);
+		const auto entry = std::find_if(entries.cbegin(), entries.cend(), [&](const auto &item) { return item.id == id; });
+		const auto before = registerDefinitions(reg);
+		QJsonArray model_changes;
+		QString added_id;
+		if(action == "register.instruction.add")
+			added_id = reg.addInstruction(text);
+		else if(action == "register.draft")
+		{
+			auto *table = target->getTable(request.value("table").toString());
+			if(!table)
+				return response(request, 4, "object_not_found", "The selected table was not found.", &diagram);
+			const auto status = reg.tableStatus(table);
+			if(status == Mdm::MigrationTableStatus::Existing)
+				return response(request, 7, "validation_rejected", "Only a new table can be marked as a draft.", &diagram);
+			if((status == Mdm::MigrationTableStatus::Draft) != request.value("draft").toBool())
+				if(const auto error = reg.toggleTableDraft(table); !error.isEmpty())
+					return response(request, 7, "validation_rejected", error, &diagram);
+		}
+		else if(entry == entries.cend())
+			return response(request, 4, "object_not_found", "The change-register entry was not found.", &diagram);
+		else if(action == "register.instruction.set")
+			reg.setInstruction(id, text);
+		else if(action == "register.instruction.remove")
+			reg.clearInstruction(id);
+		else if(action == "register.move")
+		{
+			const bool before_reference = request.contains("before");
+			const auto reference = request.value(before_reference ? "before" : "after").toString();
+			const auto reference_entry = std::find_if(entries.cbegin(), entries.cend(), [&](const auto &item) {
+				return item.id == reference;
+			});
+			if(reference_entry == entries.cend())
+				return response(request, 4, "object_not_found", "The reference change-register entry was not found.", &diagram);
+			const auto current = entry - entries.cbegin();
+			auto destination = reference_entry - entries.cbegin();
+			if(destination != current)
+			{
+				destination += before_reference ? 0 : 1;
+				if(current < destination)
+					--destination;
+				reg.move(id, entries.at(destination).id);
+			}
+		}
+		else
+		{
+			const auto original_model = verificationDefinitions(*target, {}, true);
+			bool changed;
+			if(snapshot)
+			{
+				OperationList operations(target);
+				changed = Mdm::revertRegisterChange(target, &operations, id);
+			}
+			else
+				changed = Mdm::revertRegisterChange(target, diagram.getOperationList(), id);
+			if(!changed)
+				return response(request, 7, "validation_rejected", "This change-register entry cannot be reverted.", &diagram);
+			model_changes = verificationChanges(original_model, verificationDefinitions(*target, {}, true));
+		}
+
+		const auto after = registerDefinitions(reg);
+		if(!preview && (before != after || !model_changes.isEmpty()))
+		{
+			if(action == "register.revert")
+				for(auto *scene : diagram.getScenes())
+					scene->refreshModuleMemberships();
+			diagram.markMdmCliEdit();
+			if(action == "register.revert")
+				emit diagram.s_objectModified();
+		}
+		for(const auto &change : verificationChanges(before, after))
+			model_changes.append(change);
+		auto result = response(request, 0, "ok", {}, &diagram);
+		result.insert("changes", model_changes);
+		if(!added_id.isEmpty())
+			result.insert("data", QJsonObject{{"entry", added_id}});
+		return result;
+	}
+	catch(Exception &error)
+	{
+		return response(request, 7, "validation_rejected", error.getErrorMessage(), &diagram);
 	}
 }
 
@@ -334,11 +476,7 @@ class LiveCliServer : public QObject
 			const auto &change_register = model->getChangeRegister();
 			QJsonArray entries;
 			for(const auto &entry : change_register.entries(request.value("include-inactive").toBool()))
-			{
-				entries.append(QJsonObject{{"id", entry.id}, {"kind", entry.kind}, {"table", entry.table},
-					{"object", entry.object}, {"before", entry.before}, {"after", entry.after},
-					{"instruction", entry.instruction}, {"active", entry.active}});
-			}
+				entries.append(describeRegisterEntry(entry));
 			auto result = response(request, 0, "ok", {}, diagram);
 			result.insert("data", QJsonObject{{"enabled", change_register.isEnabled()}, {"entries", entries}});
 			return result;
@@ -370,13 +508,16 @@ class LiveCliServer : public QObject
 		if(action == "diagram.verify")
 			return verifyDiagram(request, *diagram, table_name);
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
-		   action != "diagram.repair" && !isTranslationAction(action))
+		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
 		if(!preview && (request.value("if-session").toString() != diagram->mdmEditSessionId() ||
 					   request.value("if-revision").toInteger(-1) != diagram->mdmEditRevision()))
 			return response(request, 6, "stale_preview", "The diagram revision no longer matches.", diagram);
+
+		if(isRegisterEdit(action))
+			return editRegister(request, *diagram);
 
 		if(action == "diagram.repair")
 		{
@@ -834,7 +975,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("path", path);
 	QJsonObject reply;
 	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair" ||
-		action == "column.update" || isTranslationAction(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -852,6 +993,18 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram", "table"};
 	else if(action == "register.list")
 		allowed = {"diagram", "include-inactive"};
+	else if(isRegisterEdit(action))
+	{
+		allowed = {"diagram", "preview", "if-session", "if-revision"};
+		if(action == "register.draft")
+			allowed << "table" << "draft";
+		else if(action != "register.instruction.add")
+			allowed << "entry";
+		if(action == "register.instruction.add" || action == "register.instruction.set")
+			allowed << "text";
+		else if(action == "register.move")
+			allowed << "before" << "after";
+	}
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
 	else if(action == "diagram.repair" || isTranslationAction(action))
@@ -940,8 +1093,28 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		}
 	}
 
+	if(isRegisterEdit(action))
+	{
+		if(action == "register.draft")
+		{
+			const auto value = parser.value("draft");
+			if(parser.value("table").isEmpty() || (value != "true" && value != "false"))
+				return response(base, 2, "invalid_request", "A table and a draft value of true or false are required.");
+			request.insert("draft", value == "true");
+		}
+		else if(action != "register.instruction.add" && parser.value("entry").isEmpty())
+			return response(base, 2, "invalid_request", "A change-register entry is required.");
+		if(action == "register.instruction.add" && parser.value("text").trimmed().isEmpty())
+			return response(base, 2, "invalid_request", "A non-blank instruction is required.");
+		if(action == "register.instruction.set" && !parser.isSet("text"))
+			return response(base, 2, "invalid_request", "Instruction text is required.");
+		if(action == "register.move" && (parser.isSet("before") == parser.isSet("after") ||
+										(parser.value("before").isEmpty() && parser.value("after").isEmpty())))
+			return response(base, 2, "invalid_request", "Select one destination using before or after.");
+	}
+
 	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
-	   action == "diagram.repair" || isTranslationAction(action))
+	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);
