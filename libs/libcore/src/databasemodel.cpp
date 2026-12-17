@@ -9079,13 +9079,14 @@ Mdm::ChangeRegister &DatabaseModel::getChangeRegister()
 }
 
 void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file,
-							 const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+							 const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes,
+							 bool preserve_change_register)
 {
 	try
 	{
 		if(!cancel_saving)
 		{
-			if(def_type == SchemaParser::XmlCode)
+			if(def_type == SchemaParser::XmlCode && !preserve_change_register)
 			{
 				change_register->enable(filename);
 				change_register->refresh(true);
@@ -9100,7 +9101,8 @@ void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType de
 					auto metadata = migration_projection.isEmpty() ? QByteArray{} :
 						"<!-- pgmodeler-mdm-migration-projection " +
 						QJsonDocument(migration_projection).toJson(QJsonDocument::Compact).toBase64() + " -->\n";
-					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes) + change_register->save() + metadata);
+					const auto register_xml = preserve_change_register ? change_register->previewState() : change_register->save();
+					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes) + register_xml + metadata);
 				}
 			}
 			UtilsNs::saveFile(filename, contents);

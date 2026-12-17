@@ -1379,6 +1379,22 @@ int Mdm::runProjectionBatch(const QStringList &arguments)
 	}
 }
 
+Mdm::StagedProjection Mdm::stageLiveProjection(ModelWidget *widget, const QString &operation,
+											  const QString &connection_file, const QStringList &roots, const QString &workspace)
+{
+	auto basename = QFileInfo(widget->getFilename()).fileName();
+	if(basename.isEmpty())
+		basename = operation == "reset" ? "current.dbm" : "changes.dbm";
+	QDir dir(workspace);
+	if(!dir.mkpath("input") || !dir.mkpath("output"))
+		fail(tr("Could not create the Migration Projection workspace."));
+	Options options{operation, {}, dir.filePath("input/" + basename), dir.filePath("output/" + basename),
+					readJson(connection_file), roots, false};
+	widget->saveModelCopy(options.input, true);
+	const auto report = runProjection(options);
+	return {report.values["applied"].toBool() ? options.output : QString(), report.json()};
+}
+
 QString Mdm::showProjectionDialog(ModelWidget *widget, const QString &workspace)
 {
 	const auto stored = widget->getDatabaseModel()->getMigrationProjection();

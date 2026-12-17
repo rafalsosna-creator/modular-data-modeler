@@ -6,6 +6,7 @@
 #include "objectsscene.h"
 #include "mdmcolumnform.h"
 #include "mdmmoduleform.h"
+#include "mdmprojection.h"
 #include "mdmrelationshipform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmverification.h"
@@ -33,6 +34,7 @@
 #include <QStandardPaths>
 #include <QSet>
 #include <QTimer>
+#include <QTemporaryDir>
 #include <QUuid>
 #include <cstdio>
 #include <stdexcept>
@@ -41,6 +43,7 @@ namespace
 {
 constexpr int TimeoutMs = 3000;
 constexpr int OpenTimeoutMs = 30000;
+constexpr int ProjectionTimeoutMs = 120000;
 constexpr qsizetype RequestLimit = 1024 * 1024;
 
 QString sessionDirectory()
@@ -123,6 +126,11 @@ std::optional<Mdm::Kind> relationshipKind(const QString &kind)
 	if(kind == "descriptive") return Mdm::Kind::Descriptive;
 	if(kind == "reference") return Mdm::Kind::Reference;
 	return {};
+}
+
+bool isProjectionEdit(const QString &action)
+{
+	return action == "projection.reset" || action == "projection.update";
 }
 
 bool isReadAction(const QString &action)
@@ -610,6 +618,87 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 	}
 }
 
+QJsonObject projectOpenDiagram(const QJsonObject &request, MainWindow &window, ModelWidget &diagram)
+{
+	const bool preview = request.value("preview").toBool();
+	auto *model = diagram.getDatabaseModel();
+	if(model->isProtected())
+		return response(request, 7, "validation_rejected", "The model is protected.", &diagram);
+	if(!diagram.isInteractive() || diagram.getOperationList()->isOperationChainStarted())
+		return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", &diagram);
+
+	const QPointer<ModelWidget> source(&diagram);
+	const auto revision = diagram.mdmEditRevision();
+	try
+	{
+		QTemporaryDir workspace;
+		if(!workspace.isValid())
+			return response(request, 8, "io_error", "Could not create the Migration Projection workspace.", &diagram);
+
+		auto before = verificationDefinitions(*model, {}, true);
+		before.insert(registerDefinitions(model->getChangeRegister()));
+		const auto operation = request.value("action").toString() == "projection.reset" ? "reset" : "update";
+		const auto projection = Mdm::stageLiveProjection(&diagram, operation, request.value("connection-info").toString(),
+														 translationColumns(request.value("roots").toString()), workspace.path());
+		if(!source || source->mdmEditRevision() != revision)
+			return response(request, 6, "stale_preview", "The diagram changed during Migration Projection.", source);
+
+		QJsonArray diagnostics;
+		for(const auto &finding : projection.report.value("findings").toArray())
+		{
+			auto diagnostic = finding.toObject();
+			const auto severity = diagnostic.value("severity").toString().toLower();
+			diagnostic.insert("severity", severity);
+			diagnostic.insert("code", "projection_" + severity);
+			diagnostics.append(diagnostic);
+		}
+		if(projection.filename.isEmpty())
+		{
+			auto result = response(request, 7, "validation_rejected", {}, source);
+			result.insert("diagnostics", diagnostics);
+			return result;
+		}
+
+		DatabaseModel projected;
+		projected.createSystemObjects(false);
+		projected.loadModel(projection.filename);
+		auto after = verificationDefinitions(projected, {}, true);
+		after.insert(registerDefinitions(projected.getChangeRegister()));
+		const auto before_baseline = model->getMigrationProjection().value("baseline");
+		const auto after_baseline = projected.getMigrationProjection().value("baseline");
+		if(before_baseline != after_baseline)
+		{
+			before.insert("projection-baseline", QJsonObject{{"kind", "migration-baseline"}, {"name", "baseline"}, {"value", before_baseline}});
+			after.insert("projection-baseline", QJsonObject{{"kind", "migration-baseline"}, {"name", "baseline"}, {"value", after_baseline}});
+		}
+		const auto changes = verificationChanges(before, after);
+		ModelWidget *result_diagram = source;
+		if(!preview)
+		{
+			if(!source || source->mdmEditRevision() != revision)
+				return response(request, 6, "stale_preview", "The diagram changed during Migration Projection.", source);
+			result_diagram = window.replaceProjectionCopy(source, projection.filename, true);
+			if(!result_diagram)
+				return response(request, 6, "stale_preview", "The diagram could not be replaced.", source);
+		}
+
+		auto result = response(request, 0, "ok", {}, result_diagram);
+		result.insert("changes", changes);
+		result.insert("diagnostics", diagnostics);
+		result.insert("data", QJsonObject{{"previousBaseline", before_baseline}, {"targetBaseline", after_baseline},
+										  {"roots", projection.report.value("roots")}});
+		return result;
+	}
+	catch(Exception &error)
+	{
+		return response(request, 7, "validation_rejected", error.getErrorMessage(), source);
+	}
+	catch(const std::runtime_error &error)
+	{
+		return response(request, 7, "validation_rejected", QString::fromUtf8(error.what()), source);
+	}
+}
+
 class LiveCliServer : public QObject
 {
 	MainWindow &window;
@@ -738,7 +827,7 @@ class LiveCliServer : public QObject
 			return verifyDiagram(request, *diagram, table_name);
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
 		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
-		   !isModuleEdit(action) && !isRelationshipEdit(action))
+		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -746,6 +835,8 @@ class LiveCliServer : public QObject
 					   request.value("if-revision").toInteger(-1) != diagram->mdmEditRevision()))
 			return response(request, 6, "stale_preview", "The diagram revision no longer matches.", diagram);
 
+		if(isProjectionEdit(action))
+			return projectOpenDiagram(request, window, *diagram);
 		if(isRegisterEdit(action))
 			return editRegister(request, *diagram);
 		if(isModuleEdit(action) || isRelationshipEdit(action))
@@ -952,7 +1043,7 @@ class LiveCliServer : public QObject
 		while(auto *socket = server.nextPendingConnection())
 		{
 			connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-			QTimer::singleShot(OpenTimeoutMs * 2, socket, &QLocalSocket::abort);
+			QTimer::singleShot(ProjectionTimeoutMs + TimeoutMs, socket, &QLocalSocket::abort);
 			socket->setReadBufferSize(RequestLimit + 1);
 			auto readRequest = [this, socket]() {
 				if(socket->bytesAvailable() > RequestLimit)
@@ -1206,8 +1297,11 @@ QJsonObject forward(QJsonObject request)
 	request.insert("targetSession", target.value("sessionId"));
 	request.insert("path", path);
 	QJsonObject reply;
-	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair" ||
-		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) || isRelationshipEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
+		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
+		isRelationshipEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
+	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
+	if(exchange(endpoint, request, reply, timeout) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -1253,6 +1347,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		if(action != "relationship.remove")
 			allowed << "from" << "to" << "kind" << "role" << "mandatory" << "outside-path";
 	}
+	else if(isProjectionEdit(action))
+		allowed = {"diagram", "connection-info", "roots", "preview", "if-session", "if-revision"};
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
 	else if(action == "diagram.repair" || isTranslationAction(action))
@@ -1404,9 +1500,16 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		}
 	}
 
+	if(isProjectionEdit(action))
+	{
+		if(parser.value("connection-info").isEmpty())
+			return response(base, 2, "invalid_request", "A projection connection file is required.");
+		request.insert("connection-info", QFileInfo(parser.value("connection-info")).absoluteFilePath());
+	}
+
 	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
 	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
-	   isModuleEdit(action) || isRelationshipEdit(action))
+	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

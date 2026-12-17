@@ -811,6 +811,26 @@ void CliTest::editsOpenMdmDiagram() try
 	QVERIFY2(moved_to_root.exit_code == 0, moved_to_root.output.constData());
 	QCOMPARE(moved_to_root.json.value("changes"), root_preview.json.value("changes"));
 	QVERIFY(contains_field(translated_fields("public.invoice_l"), "itemCode"));
+
+	const auto invalid_connection = tmp_dir.filePath("invalid-projection-connection.json");
+	QFile connection_file(invalid_connection);
+	QVERIFY(connection_file.open(QIODevice::WriteOnly));
+	QCOMPARE(connection_file.write("[]"), 2);
+	connection_file.close();
+	for(const auto &action : {QStringLiteral("projection.reset"), QStringLiteral("projection.update")})
+	{
+		QCOMPARE(invoke({action, "--diagram", path, "--preview"}).exit_code, 2);
+		const QStringList projection {action, "--diagram", path, "--connection-info", invalid_connection};
+		const auto before_projection = invoke({"diagram.inspect", "--diagram", path});
+		const auto failed_preview = invoke(projection + QStringList{"--preview"});
+		QCOMPARE(failed_preview.exit_code, 7);
+		QCOMPARE(failed_preview.json.value("diagram"), before_projection.json.value("diagram"));
+		const auto failed_apply = invoke(projection + preconditions(before_projection.json));
+		QCOMPARE(failed_apply.exit_code, 7);
+		const auto after_projection = invoke({"diagram.inspect", "--diagram", path});
+		QCOMPARE(after_projection.json.value("diagram"), before_projection.json.value("diagram"));
+		QCOMPARE(after_projection.json.value("data"), before_projection.json.value("data"));
+	}
 }
 catch(Exception &error)
 {

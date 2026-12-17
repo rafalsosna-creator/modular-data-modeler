@@ -1052,7 +1052,7 @@ class __libgui ModelWidget: public QWidget {
 		void saveModel(const QString &filename);
 		void saveModel(const QString &filename, bool show_progress);
 		void saveModel();
-		void saveModelCopy(const QString &filename);
+		void saveModelCopy(const QString &filename, bool preserve_change_register = false);
 
 		/*! \brief Returns the total of pages (considering all scenes) that printModel() generates for the
 		 * specified page layout. The page numbers of the printer's page range refer to this count */

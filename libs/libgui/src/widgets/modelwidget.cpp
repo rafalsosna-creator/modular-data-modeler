@@ -4545,7 +4545,7 @@ void ModelWidget::saveModel()
 	saveModel(this->filename);
 }
 
-void ModelWidget::saveModelCopy(const QString &filename)
+void ModelWidget::saveModelCopy(const QString &filename, bool preserve_change_register)
 {
 	QHash<const BaseGraphicObject *, DiagramRouteSnapshot> routes;
 	for(auto *diagram : scenes)
@@ -4561,7 +4561,7 @@ void ModelWidget::saveModelCopy(const QString &filename)
 			if(auto snapshot = view->renderedMdmRoute())
 				routes.insert(view->getUnderlyingObject(), std::move(*snapshot));
 	}
-	db_model->saveModel(filename, SchemaParser::XmlCode, false, routes);
+	db_model->saveModel(filename, SchemaParser::XmlCode, false, routes, preserve_change_register);
 }
 
 void ModelWidget::saveModel(const QString &filename)

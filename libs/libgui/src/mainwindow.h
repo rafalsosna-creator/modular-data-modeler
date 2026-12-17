@@ -258,6 +258,7 @@ class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 		void loadModel(const QString &filename);
 		ModelWidget *openMdmDiagram(const QString &filename, int existing_index = -1);
 		ModelWidget *newMdmDiagram(const QString &filename, const QString &base_diagram);
+		ModelWidget *replaceProjectionCopy(ModelWidget *original, const QString &copy, bool save_on_request = false);
 
 		//! \brief Indicates if model must be validated before save, diff or export
 		static void setConfirmValidation(bool value);

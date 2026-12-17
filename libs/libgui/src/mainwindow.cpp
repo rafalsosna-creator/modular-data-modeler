@@ -1528,13 +1528,7 @@ void MainWindow::setCurrentModel(int idx)
 			const auto result = Mdm::showProjectionDialog(original, workspace.path());
 			if(result.isEmpty())
 				return;
-			__trycatch(
-				auto replacement = std::make_unique<ModelWidget>();
-				replacement->loadProjectionCopy(result, original->getFilename());
-				const auto index = models_tbw->indexOf(original);
-				closeModel(index, false);
-				addModel(replacement.release());
-			)
+			__trycatch( replaceProjectionCopy(original, result); )
 		});
 		edit_menu->addAction(tr("Change register"), this, [this] {
 			change_register_btn->setChecked(true);
@@ -2216,6 +2210,24 @@ ModelWidget *MainWindow::newMdmDiagram(const QString &filename, const QString &b
 	auto *model = draft.get();
 	addModel(model);
 	draft.release();
+	return model;
+}
+
+ModelWidget *MainWindow::replaceProjectionCopy(ModelWidget *original, const QString &copy, bool save_on_request)
+{
+	const QPointer<ModelWidget> source(original);
+	const auto revision = original->mdmEditRevision();
+	auto replacement = std::make_unique<ModelWidget>();
+	replacement->loadProjectionCopy(copy, original->getFilename());
+	if(!source || source->mdmEditRevision() != revision)
+		return nullptr;
+	replacement->mdm_new_target = original->mdm_new_target;
+	replacement->mdm_save_on_request = save_on_request;
+	const auto index = models_tbw->indexOf(original);
+	if(index < 0 || !closeModel(index, false))
+		return nullptr;
+	auto *model = replacement.release();
+	addModel(model);
 	return model;
 }
 
