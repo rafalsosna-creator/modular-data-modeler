@@ -45,7 +45,8 @@ double MdmConstraintMarkers::spacing()
 double MdmConstraintMarkers::kindWidth()
 {
 	const QFontMetricsF metrics(textFont());
-	return std::max({metrics.horizontalAdvance('C'), metrics.horizontalAdvance('E'), metrics.horizontalAdvance('U')});
+	return std::max({metrics.horizontalAdvance("SC"), metrics.horizontalAdvance("AC"),
+					 metrics.horizontalAdvance("AU"), metrics.horizontalAdvance("AE")});
 }
 
 double MdmConstraintMarkers::diameter(int largest)

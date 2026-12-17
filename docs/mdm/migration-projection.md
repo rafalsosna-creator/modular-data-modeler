@@ -2,7 +2,7 @@
 
 This guide specifies the approved target behavior for Reset and Update. See the [platform standard](../../../standard-app/platform/docs/data-model/MIGRATION_PROJECTION.md) for what the operations compare and how they rebase individual changes.
 
-The `standard-app-update-diagram` skill builds or reuses the PostgreSQL database `mdm_projection_<project>_<version>_<fingerprint>` and records its source revision and executed Flyway levels. The skill leaves the database available after every operation. Database cleanup is manual. Modeler connects read-only and verifies both the projection metadata and actual migration history before using it.
+The `standard-app-update-diagram` skill builds or reuses a PostgreSQL database and records its source revision and executed Flyway levels. The [Migration Projection standard](../../../standard-app/platform/docs/data-model/MIGRATION_PROJECTION.md#source-and-scope) defines the database names. The skill leaves the database available after every operation. Database cleanup is manual. Modeler connects read-only and verifies both the projection metadata and actual migration history before using it.
 
 ## Diagram settings
 
@@ -15,6 +15,12 @@ Use Update when migrations from another source land while you are working in `ch
 For example, a pending deletion is resolved when the projection already omits the table or column. A local column rename can become an addition if the original column disappeared from the projection and the target column is still needed in the draft. Preserve standalone migration instructions and surface linked instructions for review when their structural operation is resolved or changes kind. [Platform rebase rules](../../../standard-app/platform/docs/data-model/MIGRATION_PROJECTION.md#rebase-definitions-and-instructions)
 
 Reset and Update apply the projection's column order in the diagram. Update places renamed columns in their baseline slots, skips pending deletions and appends draft-only columns in their existing relative order. When a draft addition is present in the projection, it takes its projected position. A reorder by itself creates no migration operation.
+
+### Domains and translated CHECKs
+
+Reset and Update include declared domains belonging to the selected roots. Identify each domain by its schema-qualified name and owning module, using the original name in the register for a pending rename. Apply domains before their dependents and remove them after reconciling dependent declarations. Reset aligns them with the projection. Update rebases domain additions, renames, edits and removals and reports its effects on their migration instructions. Verify declared external domains against the projection. MAM supplies and verifies the standard Platform domains, which are selectable in the add and edit column forms. [Platform domain comparison rules](../../../standard-app/platform/docs/data-model/MIGRATION_PROJECTION.md#match-domain-declarations)
+
+Compare declared `_sc` and `_c` CHECKs at their source. Modeler MAM reconciles copies in language extensions after applying the declared changes. Projected copies and automatic text `_ac` constraints stay outside declaration comparison and the change register.
 
 ## Interactive workflow
 

@@ -33,6 +33,8 @@ struct Link
 };
 
 __libcore std::optional<Module> describe(Table *table);
+__libcore QString moduleName(const QString &physical_name, const QString &path);
+__libcore Table *findModuleByName(DatabaseModel *model, BaseObject *schema, const QString &path, const QString &name);
 __libcore bool isExternal(const BaseObject *object);
 __libcore bool isNamespace(Table *table);
 __libcore bool isRootModule(Table *table);
@@ -53,6 +55,7 @@ __libcore bool isAuditForeignKey(Constraint *key);
 __libcore const QStringList &effectivityColumns();
 __libcore bool hasOnlyCatalogColumns(Table *table);
 __libcore bool applyColumnOrder(Table *table, const QStringList &names, bool keep_audit_slots = false);
+__libcore bool putPrimaryKeyFirst(Table *table, Column *key);
 __libcore QString translationTableName(const QString &owner_name);
 __libcore Table *translationOwner(Table *table);
 __libcore bool canTranslate(Table *table);

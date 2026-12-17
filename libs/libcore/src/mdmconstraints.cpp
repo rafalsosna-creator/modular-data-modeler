@@ -1,6 +1,7 @@
 /* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
 #include "mdmconstraints.h"
 #include "mdm.h"
+#include "domain.h"
 #include "operator.h"
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -20,12 +21,13 @@ QString identifier(const QJsonValue &value)
 	return value.toObject().value("String").toObject().value("sval").toString();
 }
 
-void collectColumnRefs(const QJsonValue &node, Table *table, QSet<Column *> &columns)
+void collectColumnRefs(const QJsonValue &node, Table *table, QSet<Column *> &columns,
+					   QHash<Column *, QList<int>> *locations = nullptr)
 {
 	if(node.isArray())
 	{
 		for(const auto &child : node.toArray())
-			collectColumnRefs(child, table, columns);
+			collectColumnRefs(child, table, columns, locations);
 		return;
 	}
 	const auto object = node.toObject();
@@ -41,7 +43,11 @@ void collectColumnRefs(const QJsonValue &node, Table *table, QSet<Column *> &col
 			return;
 		const auto name = identifier(fields.last());
 		if(auto *column = name.isEmpty() ? nullptr : table->getColumn(name))
+		{
 			columns.insert(column);
+			if(locations)
+				(*locations)[column].append(reference.toObject().value("location").toInt(-1));
+		}
 		else if((count == 1 && name == table->getName()) || (count >= 2 && fields.last().toObject().contains("A_Star")))
 			for(auto *column : *table->getObjectList(ObjectType::Column))
 				columns.insert(static_cast<Column *>(column));
@@ -49,7 +55,7 @@ void collectColumnRefs(const QJsonValue &node, Table *table, QSet<Column *> &col
 	}
 	for(auto it = object.constBegin(); it != object.constEnd(); ++it)
 		if(it.value().isArray() || it.value().isObject())
-			collectColumnRefs(it.value(), table, columns);
+			collectColumnRefs(it.value(), table, columns, locations);
 }
 
 QJsonValue parseExpression(const QString &expression)
@@ -124,8 +130,9 @@ Mdm::ConstraintPreset checkPreset(const QJsonValue &definition, Table *table)
 			if(operation == "=") return Preset::RequiredOne;
 			if(operation == ">=") return Preset::AtLeastOne;
 		}
-		const auto values = right.toObject().value("List").toObject().value("items").toArray();
-		if(kind == "AEXPR_IN" && operation == "=" && values.size() == 2 &&
+		const auto values = kind == "AEXPR_OP_ANY" ? right.toObject().value("A_ArrayExpr").toObject().value("elements").toArray() :
+													right.toObject().value("List").toObject().value("items").toArray();
+		if((kind == "AEXPR_IN" || kind == "AEXPR_OP_ANY") && operation == "=" && values.size() == 2 &&
 				integerIs(values.first(), 0) && integerIs(values.last(), args.size()))
 			return Preset::AllOrNone;
 	}
@@ -176,6 +183,162 @@ bool Mdm::isDiagramConstraint(Constraint *constraint)
 			constraint->getConstraintType() == ConstraintType::Exclude || constraint->getConstraintType() == ConstraintType::Unique);
 }
 
+QSet<Column *> Mdm::checkColumns(Table *table, const QString &expression, bool *parsed)
+{
+	const auto tree = parseExpression(expression);
+	if(parsed)
+		*parsed = !tree.isNull() && !tree.isUndefined();
+	QSet<Column *> result;
+	collectColumnRefs(tree, table, result);
+	return result;
+}
+
+std::optional<QString> Mdm::rebindCheckColumn(Table *table, const QString &expression, Column *column, const QString &name)
+{
+	const auto tree = parseExpression(expression);
+	if(tree.isNull() || tree.isUndefined())
+		return std::nullopt;
+	QSet<Column *> columns;
+	QHash<Column *, QList<int>> locations;
+	collectColumnRefs(tree, table, columns, &locations);
+	auto matches = locations.value(column);
+	std::sort(matches.begin(), matches.end(), std::greater<int>());
+	auto sql = expression.toUtf8();
+	static const QRegularExpression reference(QStringLiteral(
+		R"(^(?:"(?:[^"]|"")*"|[\p{L}_][\p{L}\p{N}_$]*)(?:\s*\.\s*(?:"(?:[^"]|"")*"|[\p{L}_][\p{L}\p{N}_$]*))*)"));
+	for(int offset : matches)
+	{
+		offset -= 8; // parseExpression prefixes the input with "SELECT (".
+		if(offset < 0 || offset >= sql.size())
+			return std::nullopt;
+		const auto match = reference.match(QString::fromUtf8(sql.mid(offset)));
+		if(!match.hasMatch())
+			return std::nullopt;
+		sql.replace(offset, match.captured().toUtf8().size(), BaseObject::formatName(name).toUtf8());
+	}
+	return QString::fromUtf8(sql);
+}
+
+bool Mdm::isTextCheckType(PgSqlType type)
+{
+	if(type.getDimension())
+		return false;
+	while(auto *domain = dynamic_cast<Domain *>(type.getObject()))
+		type = domain->getType();
+	return !type.getDimension() && type.isCharacterType();
+}
+
+std::vector<Mdm::ConstraintPreset> Mdm::fieldCheckPresets(PgSqlType type)
+{
+	using P = ConstraintPreset;
+	if(type.getDimension())
+		return {};
+	while(auto *domain = dynamic_cast<Domain *>(type.getObject()))
+		type = domain->getType();
+	if(isTextCheckType(type))
+		return {P::Nonblank, P::SingleLine, P::Email, P::WebUrl, P::HttpsUrl, P::Iban, P::Phone};
+	if(!type.getDimension() && (type.isNumericType() || type.isIntegerType() || type.isFloatPointType()))
+		return {P::Positive, P::Nonnegative, P::NumericRange};
+	return {};
+}
+
+bool Mdm::isStandardMultiColumnCheck(Table *table, const QString &expression)
+{
+	return checkPreset(parseExpression(expression), table) != ConstraintPreset::Custom;
+}
+
+std::vector<Mdm::ConstraintPreset> Mdm::standardCheckPresets(const std::vector<Column *> &columns)
+{
+	using P = ConstraintPreset;
+	if(columns.empty())
+		return {};
+	if(columns.size() == 1)
+		return fieldCheckPresets(columns.front()->getType());
+	std::vector<ConstraintPreset> presets {P::OptionalOne, P::RequiredOne, P::AllOrNone, P::AtLeastOne};
+	if(columns.size() == 2)
+	{
+		const auto range = constraintRangeConstructor(columns[0]->getType());
+		if((range == "daterange" || range == "tstzrange") && range == constraintRangeConstructor(columns[1]->getType()))
+			presets.push_back(P::ValidPeriod);
+	}
+	return presets;
+}
+
+QString Mdm::fieldCheckLabel(ConstraintPreset preset)
+{
+	switch(preset)
+	{
+		case ConstraintPreset::OptionalOne: return "optionalOne";
+		case ConstraintPreset::RequiredOne: return "requiredOne";
+		case ConstraintPreset::AllOrNone: return "allOrNone";
+		case ConstraintPreset::AtLeastOne: return "atLeastOne";
+		case ConstraintPreset::ValidPeriod: return "validPeriod";
+		case ConstraintPreset::Nonblank: return "nonBlank";
+		case ConstraintPreset::SingleLine: return "singleLine";
+		case ConstraintPreset::Email: return "email";
+		case ConstraintPreset::WebUrl: return "webUrl";
+		case ConstraintPreset::HttpsUrl: return "httpsUrl";
+		case ConstraintPreset::Iban: return "iban";
+		case ConstraintPreset::Phone: return "internationalPhone";
+		case ConstraintPreset::Positive: return "positive";
+		case ConstraintPreset::Nonnegative: return "nonnegative";
+		case ConstraintPreset::NumericRange: return "numericRange";
+		default: return {};
+	}
+}
+
+QString Mdm::fieldCheckExpression(ConstraintPreset preset, const QString &value, const QString &lower, const QString &upper)
+{
+	static const auto whitespace = QStringLiteral(R"(U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000')");
+	static const auto line_breaks = QStringLiteral(R"(U&'\000A\000B\000C\000D\0085\2028\2029')");
+	switch(preset)
+	{
+		case ConstraintPreset::Nonblank:
+			return QStringLiteral("length(btrim(%1::text, %2)) > 0").arg(value, whitespace);
+		case ConstraintPreset::SingleLine:
+			return QStringLiteral("(%1 AND length(translate(%2::text, %3, '')) = length(%2::text))")
+				.arg(fieldCheckExpression(ConstraintPreset::Nonblank, value), value, line_breaks);
+		case ConstraintPreset::Email: return value + QStringLiteral("::text ~ '^[^@[:space:]]+@[^@[:space:]]+$'");
+		case ConstraintPreset::WebUrl: return value + QStringLiteral("::text ~* '^https?://[^/[:space:]?#]+[^[:space:]]*$'");
+		case ConstraintPreset::HttpsUrl: return value + QStringLiteral("::text ~* '^https://[^/[:space:]?#]+[^[:space:]]*$'");
+		case ConstraintPreset::Iban: return QStringLiteral("public.\"stdmam_ibanValid\"(%1::text)").arg(value);
+		case ConstraintPreset::Phone: return value + QStringLiteral("::text COLLATE \"C\" ~ '^[+][1-9][0-9]{0,14}$'");
+		case ConstraintPreset::Positive: return value + " > 0";
+		case ConstraintPreset::Nonnegative: return value + " >= 0";
+		case ConstraintPreset::NumericRange: return QStringLiteral("%1 BETWEEN %2 AND %3").arg(value, lower, upper);
+		default: return {};
+	}
+}
+
+const std::vector<Mdm::StandardDomain> &Mdm::standardDomains()
+{
+	const static QString single = QStringLiteral("public.\"stdmam_textValid\"(VALUE::text, true)");
+	const static QString nonblank = QStringLiteral("public.\"stdmam_textValid\"(VALUE::text, false)");
+	const static std::vector<StandardDomain> domains {
+		{"st_name", "varchar(60)", "singleLine_ac", single},
+		{"st_line", "varchar(500)", "singleLine_ac", single},
+		{"st_description", "varchar(500)", "nonBlank_ac", nonblank},
+		{"st_notes", "varchar(32000)", "nonBlank_ac", nonblank},
+		{"st_amount", "numeric(19,2)", {}, {}},
+		{"st_date", "date", {}, {}},
+		{"st_datetime", "timestamp(0)", {}, {}},
+		{"st_dateminute", "timestamp(0)", "minutePrecision_ac",
+		 "VALUE = date_trunc('minute', VALUE)"},
+		{"stIban", "varchar(34)", "stIban_check", QStringLiteral("public.\"stdmam_ibanValid\"(VALUE)")},
+		{"stCountryCode", "varchar(2)", "stCountryCode_check", "VALUE COLLATE \"C\" ~ '^[A-Z]{2}$'"},
+		{"stCurrencyCode", "varchar(3)", "stCurrencyCode_check", "VALUE COLLATE \"C\" ~ '^[A-Z]{3}$'"}
+	};
+	return domains;
+}
+
+bool Mdm::isStandardDomain(const QString &schema, const QString &name)
+{
+	const auto &domains = standardDomains();
+	return schema == "public" && std::any_of(domains.cbegin(), domains.cend(), [&name](const auto &domain) {
+		return domain.name == name;
+	});
+}
+
 QString Mdm::constraintPresetLabel(ConstraintPreset preset)
 {
 	switch(preset)
@@ -186,6 +349,16 @@ QString Mdm::constraintPresetLabel(ConstraintPreset preset)
 		case ConstraintPreset::AtLeastOne: return QCoreApplication::translate("MdmConstraintForm", "At least one");
 		case ConstraintPreset::ValidPeriod: return QCoreApplication::translate("MdmConstraintForm", "Valid period");
 		case ConstraintPreset::NoOverlap: return QCoreApplication::translate("MdmConstraintForm", "No overlap");
+		case ConstraintPreset::Nonblank: return QCoreApplication::translate("MdmConstraintForm", "Nonblank text");
+		case ConstraintPreset::SingleLine: return QCoreApplication::translate("MdmConstraintForm", "Nonblank single-line text");
+		case ConstraintPreset::Email: return QCoreApplication::translate("MdmConstraintForm", "Email address");
+		case ConstraintPreset::WebUrl: return QCoreApplication::translate("MdmConstraintForm", "Web URL");
+		case ConstraintPreset::HttpsUrl: return QCoreApplication::translate("MdmConstraintForm", "HTTPS URL");
+		case ConstraintPreset::Iban: return QStringLiteral("IBAN");
+		case ConstraintPreset::Phone: return QCoreApplication::translate("MdmConstraintForm", "International phone number");
+		case ConstraintPreset::Positive: return QCoreApplication::translate("MdmConstraintForm", "Positive number");
+		case ConstraintPreset::Nonnegative: return QCoreApplication::translate("MdmConstraintForm", "Nonnegative number");
+		case ConstraintPreset::NumericRange: return QCoreApplication::translate("MdmConstraintForm", "Numeric range");
 		default: return {};
 	}
 }
@@ -248,7 +421,6 @@ std::vector<Mdm::DiagramConstraint> Mdm::diagramConstraints(Table *table)
 	const auto module = describe(table);
 	if(!module)
 		return result;
-	const auto prefix = module->fullMnemonic() + '_';
 	for(auto *object : *table->getObjectList(ObjectType::Constraint))
 	{
 		auto *constraint = static_cast<Constraint *>(object);
@@ -284,10 +456,10 @@ std::vector<Mdm::DiagramConstraint> Mdm::diagramConstraints(Table *table)
 					matchesNoOverlap(elements, element_expression, table))
 				preset = ConstraintPreset::NoOverlap;
 		}
-		const auto kind = (~type).left(1).toUpper();
-		auto name = constraint->getName();
-		if(name.startsWith(prefix) && name.endsWith('_' + kind.toLower()) && name.size() > prefix.size() + 2)
-			name = name.mid(prefix.size(), name.size() - prefix.size() - 2);
+		const auto name = constraint->getName();
+		auto kind = name.section('_', -1).toUpper();
+		if(!QStringList{"C", "SC", "AC", "U", "AU", "E", "AE"}.contains(kind))
+			kind = (~type).left(1).toUpper();
 		result.push_back({constraint, std::move(columns), name, kind, preset});
 	}
 	std::sort(result.begin(), result.end(), [](const auto &first, const auto &second) {

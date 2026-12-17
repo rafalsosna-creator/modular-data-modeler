@@ -159,16 +159,16 @@ bool TableView::InlineCatalog::operator==(const InlineCatalog &other) const
 			label == other.label && mandatory == other.mandatory && enumeration == other.enumeration && translated == other.translated;
 }
 
-void TableView::setCatalogPresentation(bool foldable, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas)
+void TableView::setCatalogPresentation(TableView *owner, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas)
 {
 	const bool translated = Mdm::languageExtensionOf(dynamic_cast<Table *>(getUnderlyingObject()));
 	const bool folded = parent != nullptr;
-	if(catalog_foldable == foldable && catalog_hidden == folded && catalog_parent == parent &&
+	if(catalog_owner == owner && catalog_hidden == folded && catalog_parent == parent &&
 			inline_catalogs == rows && translation_present == translated)
 		return;
 
 	const bool visibility_changed = catalog_hidden != folded;
-	catalog_foldable = foldable;
+	catalog_owner = owner;
 	catalog_hidden = folded;
 	translation_present = translated;
 	catalog_parent = parent;
@@ -264,6 +264,17 @@ TableObjectView *TableView::selectableRowAt(const QPointF &scene_position) const
 	return nullptr;
 }
 
+void TableView::hoverMoveEvent(QGraphicsSceneHoverEvent *event)
+{
+	if(!Mdm::describe(dynamic_cast<Table *>(getUnderlyingObject())))
+	{
+		BaseTableView::hoverMoveEvent(event);
+		return;
+	}
+	auto *row = columnRowAt(event->scenePos());
+	setToolTip(row ? row->toolTip() : table_tooltip);
+}
+
 bool TableView::catalogIconAt(const QPointF &scene_position) const
 {
 	if(footerCatalogControlAt(scene_position))
@@ -330,10 +341,12 @@ void TableView::configureObject()
 	auto *module = dynamic_cast<Table *>(table);
 	auto *database = dynamic_cast<DatabaseModel *>(table->getDatabase());
 	const auto migration_status = database ? database->getChangeRegister().tableStatus(module) : Mdm::MigrationTableStatus::Existing;
+	const auto drafts = database ? database->getChangeRegister().columnDrafts(module) : QHash<unsigned, bool>();
 
 	if(!BaseGraphicObject::isUpdatesEnabled() ||
 			(!pending_geom_update &&
 			 mdm_footer->status == migration_status &&
+			 column_drafts == drafts &&
 			 !curr_hash_code.isEmpty() &&
 			 (curr_hash_code == table->getHashCode())))
 		return;
@@ -343,8 +356,8 @@ void TableView::configureObject()
 	const bool complete_catalog = !catalog_columns.isEmpty() &&
 			std::all_of(catalog_columns.cbegin(), catalog_columns.cend(), [module](const auto &name) { return module->getColumn(name); });
 	const auto *physical_columns = table->getObjectList(ObjectType::Column);
-	const bool hide_catalog_columns = complete_catalog &&
-		(catalog_foldable || std::any_of(physical_columns->cbegin(), physical_columns->cend(), [&](auto *object) {
+	const bool hide_standard_catalog_constraints = complete_catalog &&
+		(isCatalogFoldable() || std::any_of(physical_columns->cbegin(), physical_columns->cend(), [&](auto *object) {
 			auto *column = static_cast<Column *>(object);
 			const auto name = column->getName();
 			return !catalog_columns.contains(name) && !Mdm::isAuditColumn(name) &&
@@ -352,7 +365,7 @@ void TableView::configureObject()
 				!module->isConstraintRefColumn(column, ConstraintType::ForeignKey);
 		}));
 	auto constraints = Mdm::diagramConstraints(module);
-	if(hide_catalog_columns)
+	if(hide_standard_catalog_constraints)
 	{
 		const auto *name_key = Mdm::standardDictionaryUnique(module, "name");
 		const auto *ordinal_key = Mdm::standardDictionaryUnique(module, "ordinal");
@@ -376,6 +389,7 @@ void TableView::configureObject()
 		pending_geom_update = true;
 		return;
 	}
+	column_drafts = drafts;
 
 	int i, count, obj_idx;
 	double width=0, px=0, cy=0, old_width=0, old_height=0;
@@ -421,14 +435,10 @@ void TableView::configureObject()
 	double badge_min_width = 0;
 	std::vector<MdmConstraintMarkers::Marker> markers;
 	const bool hide_keys_and_constraints = Mdm::isNamespace(module) || Mdm::describe(module).has_value() || Mdm::translationOwner(module);
-	QSet<TableObject *> foreign_key_indexes;
 	if(hide_keys_and_constraints)
 	{
 		std::vector<Constraint *> keys;
 		module->getForeignKeys(keys, true);
-		for(auto *key : keys)
-			if(auto *index = Mdm::foreignKeyIndex(module, key))
-				foreign_key_indexes.insert(index);
 		if(auto *primary = module->getPrimaryKey())
 			keys.push_back(primary);
 		QSet<TableObject *> key_columns;
@@ -436,8 +446,7 @@ void TableView::configureObject()
 			for(auto *column : key->getColumns(Constraint::SourceCols))
 				key_columns.insert(column);
 		columns.erase(std::remove_if(columns.begin(), columns.end(), [&](auto *column) {
-			const auto name = column->getName();
-			return key_columns.contains(column) || Mdm::isAuditColumn(name) || (hide_catalog_columns && catalog_columns.contains(name));
+			return key_columns.contains(column) || Mdm::isAuditColumn(column->getName());
 		}), columns.end());
 	}
 	QHash<TableObject *, const InlineCatalog *> inline_columns;
@@ -449,12 +458,11 @@ void TableView::configureObject()
 	// We store the extended attributes in a separated vector in order to paginate them (if enabled)
 	for(auto &type : ext_types)
 	{
-		if(type == ObjectType::Column || (hide_keys_and_constraints && type == ObjectType::Constraint))
+		if(type == ObjectType::Column || (type == ObjectType::Constraint ? hide_keys_and_constraints : mdm_table))
 			continue;
 
 		for(auto *object : *table->getObjectList(type))
-			if(!foreign_key_indexes.contains(object))
-				ext_tab_objs.push_back(object);
+			ext_tab_objs.push_back(object);
 	}
 
 	has_col_pag = !mdm_table && configurePaginationParams(BaseTable::AttribsSection, columns.size(), start_col, end_col);
@@ -524,6 +532,9 @@ void TableView::configureObject()
 			col_item->setInlineCatalogLabel(catalog ? catalog->label : QString(), catalog && catalog->enumeration,
 										  catalog && catalog->translated, catalog ? catalog->relationship.data() : nullptr);
 			col_item->configureObject();
+			const auto draft = drafts.constFind(tab_obj->getObjectId());
+			col_item->setMigrationStatus(obj_idx == 0 && draft != drafts.cend() ?
+										 std::optional<bool>(*draft) : std::nullopt, badge_size);
 			col_item->moveBy(HorizSpacing, (i * col_item->boundingRect().height()) + VertSpacing);
 
 			/* Calculates the width of the name + type of the object. This is used to align all
@@ -563,9 +574,10 @@ void TableView::configureObject()
 			//Positioning the constraints label
 			col_item->setChildObjectXPos(TableObjectView::ConstrAliasLabel,
 																	 type_x + (col_item->getChildObject(TableObjectView::TypeLabel)->boundingRect().width() * 1.05));
-			if(mdm_table && obj_idx == 0)
+			if(obj_idx == 0)
 			{
-				const auto count = constraintNumbers({static_cast<Column *>(col_item->getUnderlyingObject())}).size();
+				const auto count = (mdm_table ? constraintNumbers({static_cast<Column *>(col_item->getUnderlyingObject())}).size() : 0) +
+					drafts.contains(col_item->getUnderlyingObject()->getObjectId());
 				if(count)
 					badge_min_width = std::max(badge_min_width,
 							col_item->boundingRect().width() + count * (badge_size + badge_gap) + 2 * badge_gap);
@@ -584,13 +596,14 @@ void TableView::configureObject()
 	auto external_font = name_font;
 	external_font.setItalic(true);
 	const double external_width = external ? QFontMetricsF(external_font).horizontalAdvance(external_label) + 2 * badge_gap : 0;
-	const bool show_catalog = mdm_table && catalog_foldable && !external;
+	const bool show_catalog = mdm_table && isCatalogFoldable() && !external;
 	const bool show_translation = mdm_table && Mdm::canTranslate(module);
 	const bool show_root_visibility = Mdm::isRootModule(module);
 	const bool translated = show_translation && Mdm::languageExtensionOf(module);
 	const double icon_size = constraint_metrics.height() * 0.75;
 	const bool show_status = migration_status != Mdm::MigrationTableStatus::Existing;
 	const bool show_footer = mdm_table || show_status;
+	const double footer_icons_width = (show_catalog + show_translation + show_root_visibility) * (icon_size + 2 * badge_gap);
 	double status_width = 0;
 	if(show_status)
 	{
@@ -599,7 +612,7 @@ void TableView::configureObject()
 		status_width += 4 * badge_gap;
 	}
 	const double footer_width = show_footer ? name_metrics.horizontalAdvance(mnemonic) + 4 * badge_gap +
-		external_width + (show_catalog + show_translation + show_root_visibility) * (icon_size + 2 * badge_gap) +
+		external_width + footer_icons_width +
 		(show_status ? status_width + 2 * badge_gap : 0) : 0;
 	double panel_width = 0;
 	const double kind_width = MdmConstraintMarkers::kindWidth();
@@ -717,7 +730,7 @@ void TableView::configureObject()
 		mdm_footer->mnemonic = mnemonic;
 		mdm_footer->external_label = external_label;
 		const double status_height = name_metrics.height() + VertSpacing;
-		const double status_x = name_metrics.horizontalAdvance(mnemonic) + (mnemonic.isEmpty() ? 2 : 4) * badge_gap;
+		const double status_x = width - 2 * badge_gap - footer_icons_width - status_width;
 		mdm_footer->status_bounds = show_status ?
 			QRectF(status_x, (footer_height - status_height) / 2, status_width, status_height) : QRectF();
 		mdm_footer->translation_present = translated;

@@ -9591,6 +9591,7 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>MdmModuleForm</name>
+    <message><source>This module name is already in use in this namespace.</source><translation>Ta nazwa modułu jest już używana w tej przestrzeni nazw.</translation></message>
     <message><source>Description</source><translation>Opis</translation></message>
     <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>
     <message><source>The module path has no unique local parent in this schema.</source><translation>Ścieżka modułu nie wskazuje jednoznacznego lokalnego rodzica w tym schemacie.</translation></message>
@@ -9634,6 +9635,8 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>ModelWidget</name>
+    <message><source>Change relationship type</source><translation>Zmień typ relacji</translation></message>
+    <message><source>Module membership (remove FK column)</source><translation>Przynależność do modułu (usuń kolumnę FK)</translation></message>
     <message><source>Audit columns and their foreign keys are managed automatically.</source><translation>Kolumny audytowe i ich klucze obce są zarządzane automatycznie.</translation></message>
     <message><source>Delete the main table to remove its language extension.</source><translation>Aby usunąć tabelę językową, usuń jej tabelę główną.</translation></message>
     <message><source>MDM verification</source><translation>Weryfikacja MDM</translation></message>
@@ -15614,6 +15617,12 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmColumnForm</name>
+    <message><source>Standard checks</source><translation>Standardowe ograniczenia</translation></message>
+    <message><source>Column</source><translation>Kolumna</translation></message>
+    <message><source>Minimum</source><translation>Minimum</translation></message>
+    <message><source>Maximum</source><translation>Maksimum</translation></message>
+    <message><source>The generated CHECK name is unavailable.</source><translation>Wygenerowana nazwa ograniczenia CHECK jest niedostępna.</translation></message>
+    <message><source>Enter a valid minimum and maximum.</source><translation>Podaj poprawne minimum i maksimum.</translation></message>
     <message><source>Description</source><translation>Opis</translation></message>
     <message>
         <source>Length</source>
@@ -15642,6 +15651,13 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmRelationshipForm</name>
+    <message><source>Change relationship type</source><translation>Zmień typ relacji</translation></message>
+    <message><source>The foreign key column is protected or used by another object.</source><translation>Kolumna klucza obcego jest chroniona lub używana przez inny obiekt.</translation></message>
+    <message><source>Edit module</source><translation>Edytuj moduł</translation></message>
+    <message><source>Module type</source><translation>Typ modułu</translation></message>
+    <message><source>Business</source><translation>Biznesowy</translation></message>
+    <message><source>Register</source><translation>Rejestr</translation></message>
+    <message><source>The module name %1 is already in use in this namespace.</source><translation>Nazwa modułu %1 jest już używana w tej przestrzeni nazw.</translation></message>
     <message><source>Description</source><translation>Opis</translation></message>
     <message><source>External tables have an independent path.</source><translation>Tabele External mają niezależną ścieżkę.</translation></message>
     <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>
@@ -15679,6 +15695,7 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmExternalForm</name>
+    <message><source>This module name is already in use in this namespace.</source><translation>Ta nazwa modułu jest już używana w tej przestrzeni nazw.</translation></message>
     <message><source>New External table</source><translation>Nowa tabela External</translation></message>
     <message><source>Edit External table</source><translation>Edytuj tabelę External</translation></message>
     <message><source>Schema</source><translation>Schemat</translation></message>
@@ -15726,6 +15743,21 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmVerification</name>
+    <message><source>Moved primary key column %1 to the first position.</source><translation>Przeniesiono kolumnę klucza głównego %1 na pierwszą pozycję.</translation></message>
+    <message><source>The standard domain name is already in use.</source><translation>Nazwa standardowej domeny jest już zajęta.</translation></message>
+    <message><source>Added a standard domain.</source><translation>Dodano standardową domenę.</translation></message>
+    <message><source>The standard domain has a different base type, collation, optionality or default.</source><translation>Standardowa domena ma inny typ bazowy, regułę porównywania, opcjonalność lub wartość domyślną.</translation></message>
+    <message><source>The standard domain has a different CHECK definition.</source><translation>Standardowa domena ma inną definicję CHECK.</translation></message>
+    <message><source>Added the standard domain CHECK.</source><translation>Dodano CHECK standardowej domeny.</translation></message>
+    <message><source>Registered the domain as MAM-managed.</source><translation>Oznaczono domenę jako zarządzaną przez MAM.</translation></message>
+    <message><source>The protected domain is missing its standard CHECK.</source><translation>W chronionej domenie brakuje standardowego CHECK.</translation></message>
+    <message><source>Updated text constraint %1.</source><translation>Zaktualizowano ograniczenie tekstowe %1.</translation></message>
+    <message><source>Updated translated CHECK %1.</source><translation>Zaktualizowano CHECK tłumaczenia %1.</translation></message>
+    <message><source>Removed obsolete translated CHECK %1.</source><translation>Usunięto nieaktualny CHECK tłumaczenia %1.</translation></message>
+    <message><source>Unexpected constraint %1 on a language extension.</source><translation>Nieoczekiwane ograniczenie %1 w tabeli językowej.</translation></message>
+    <message><source>Unexpected incoming foreign key %1.</source><translation>Nieoczekiwany przychodzący klucz obcy %1.</translation></message>
+    <message><source>The full mnemonic %1 is shared by multiple modules in this schema. Resolve the conflict manually.</source><translation>Pełny mnemonik %1 jest używany przez kilka modułów w tym schemacie. Rozwiąż konflikt ręcznie.</translation></message>
+    <message><source>The module name %1 is shared by multiple modules in this namespace. Resolve the conflict manually.</source><translation>Nazwa modułu %1 jest używana przez kilka modułów w tej przestrzeni nazw. Rozwiąż konflikt ręcznie.</translation></message>
     <message><source>Added foreign key %1 referencing %2.</source><translation>Dodano klucz obcy %1 wskazujący %2.</translation></message>
     <message><source>Added constraint %1 (%2).</source><translation>Dodano ograniczenie %1 (%2).</translation></message>
     <message><source>Renamed constraint %1 to %2.</source><translation>Zmieniono nazwę ograniczenia %1 na %2.</translation></message>
@@ -15739,11 +15771,21 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmChangeRegister</name>
+    <message><source>Add domain</source><translation>Dodanie domeny</translation></message>
+    <message><source>Delete domain</source><translation>Usunięcie domeny</translation></message>
+    <message><source>Change domain</source><translation>Zmiana domeny</translation></message>
     <message><source>Entry created on %1</source><translation>Wpis utworzono %1</translation></message>
     <message><source>Instruction last changed on %1</source><translation>Ostatnia zmiana instrukcji %1</translation></message>
     <message><source>New</source><translation>Nowa</translation></message>
     <message><source>Draft</source><translation>Szkic</translation></message>
     <message><source>↳ Draft</source><translation>↳ Szkic</translation></message>
+    <message><source>New table</source><translation>Nowa tabela</translation></message>
+    <message><source>Draft table</source><translation>Szkic tabeli</translation></message>
+    <message><source>↳ Draft table</source><translation>↳ Szkic tabeli</translation></message>
+    <message><source>New column</source><translation>Nowa kolumna</translation></message>
+    <message><source>Draft column</source><translation>Szkic kolumny</translation></message>
+    <message><source>This column cannot be edited.</source><translation>Tej kolumny nie można edytować.</translation></message>
+    <message><source>Only a new column can be marked as a draft.</source><translation>Tylko nową kolumnę można oznaczyć jako szkic.</translation></message>
     <message><source>This table cannot be edited.</source><translation>Tej tabeli nie można edytować.</translation></message>
     <message><source>Only a new table can be marked as a draft.</source><translation>Tylko nową tabelę można oznaczyć jako szkic.</translation></message>
     <message><source>Cannot mark %1 as a draft. The existing table %2 belongs to its namespace.</source><translation>Nie można oznaczyć %1 jako szkicu. Istniejąca tabela %2 należy do jego przestrzeni nazw.</translation></message>
@@ -15810,5 +15852,20 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     <message><source>Removed dependency %1.%2 for a removed column.</source><translation>Usunięto zależność %1.%2 od usuwanej kolumny.</translation></message>
     <message><source>Root modules</source><translation>Moduły główne</translation></message>
     <message><source>Add a local root namespace module (_m) before synchronizing.</source><translation>Przed synchronizacją dodaj lokalny moduł główny typu _m.</translation></message>
+</context>
+<context>
+    <name>MdmConstraintForm</name>
+    <message><source>Nonblank text</source><translation>Niepusty tekst</translation></message>
+    <message><source>Nonblank single-line text</source><translation>Niepusty tekst jednoliniowy</translation></message>
+    <message><source>Email address</source><translation>Adres e-mail</translation></message>
+    <message><source>Web URL</source><translation>Adres WWW</translation></message>
+    <message><source>HTTPS URL</source><translation>Adres HTTPS</translation></message>
+    <message><source>International phone number</source><translation>Międzynarodowy numer telefonu</translation></message>
+    <message><source>Positive number</source><translation>Liczba dodatnia</translation></message>
+    <message><source>Nonnegative number</source><translation>Liczba nieujemna</translation></message>
+    <message><source>Numeric range</source><translation>Zakres liczbowy</translation></message>
+    <message><source>Minimum</source><translation>Minimum</translation></message>
+    <message><source>Maximum</source><translation>Maksimum</translation></message>
+    <message><source>Enter a valid minimum and maximum.</source><translation>Podaj poprawne minimum i maksimum.</translation></message>
 </context>
 </TS>

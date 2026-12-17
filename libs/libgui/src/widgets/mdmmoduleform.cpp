@@ -578,6 +578,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 				bool ambiguous = false;
 				const auto *same_mnemonic = findModule(model, schema, full, &ambiguous);
 				require(!same_mnemonic && !ambiguous, tr("This full mnemonic is already in use in the schema."));
+				require(!findModuleByName(model, schema, path, name.text().trimmed()),
+						tr("This module name is already in use in this namespace."));
 			}
 			const auto role_name = role.text().trimmed();
 			static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
@@ -604,7 +606,7 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 			primary->setName(primary_name);
 			primary->setConstraintType(ConstraintType::PrimaryKey);
 			primary->addColumn(key.get(), Constraint::SourceCols);
-			table->addColumn(key.get());
+			table->addColumn(key.get(), 0);
 			key.release();
 			table->addConstraint(primary.get());
 			primary.release();

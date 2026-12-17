@@ -190,6 +190,8 @@ QString createExternal(DatabaseModel *model, OperationList *operations, Schema *
 	bool ambiguous = false;
 	if(Mdm::findModule(model, schema, identity.path + identity.mnemonic, &ambiguous) || ambiguous)
 		return tr("The full mnemonic %1 is already in use in this schema.").arg(identity.path + identity.mnemonic);
+	if(Mdm::findModuleByName(model, schema, identity.path, identity.name))
+		return tr("This module name is already in use in this namespace.");
 	if(Mdm::relationNameExists(model, schema, identity.keyName()))
 		return tr("The primary key name %1 is already in use in this schema.").arg(identity.keyName());
 

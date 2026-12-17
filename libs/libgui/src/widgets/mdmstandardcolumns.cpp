@@ -564,7 +564,7 @@ bool Mdm::isTranslatableColumn(Table *owner, Column *column)
 	if(!owner || !column || column->isGenerated() || column->getName() == QStringLiteral("languageCode"))
 		return false;
 	auto type = column->getType();
-	return type.getDimension() == 0 && type.isCharacterType() &&
+	return Mdm::isTextCheckType(type) &&
 			!owner->isConstraintRefColumn(column, ConstraintType::PrimaryKey) &&
 			!owner->isConstraintRefColumn(column, ConstraintType::ForeignKey);
 }
@@ -592,7 +592,7 @@ std::unique_ptr<Table> Mdm::makeDefaultRoot(DatabaseModel *model, BaseObject *sc
 	primary->setName(key->getName());
 	primary->setConstraintType(ConstraintType::PrimaryKey);
 	primary->addColumn(key.get(), Constraint::SourceCols);
-	root->addColumn(key.get());
+	root->addColumn(key.get(), 0);
 	key.release();
 	root->addConstraint(primary.get());
 	primary.release();
@@ -610,6 +610,8 @@ std::unique_ptr<Table> Mdm::makeRootMirror(DatabaseModel *model, BaseObject *sch
 	if(existing || ambiguous)
 		throw std::runtime_error(tr("The root mnemonic %1 is in use in this schema.").arg(mnemonic).toUtf8().constData());
 	const auto name = root->getName().chopped(2);
+	if(findModuleByName(model, schema, {}, name))
+		throw std::runtime_error(tr("This module name is already in use in this namespace.").toUtf8().constData());
 	if(relationNameExists(model, schema, root->getName()) || relationNameExists(model, schema, mnemonic + '_'))
 		throw std::runtime_error(tr("The root table or key name is already in use in this schema.").toUtf8().constData());
 	return makeDefaultRoot(model, schema, name, mnemonic);
@@ -621,7 +623,7 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 	if(kind == TableKind::Namespace)
 	{
 		auto empty = std::make_unique<Constraint>();
-		empty->setName(mnemonic + QStringLiteral("_empty_ac"));
+		empty->setName(QStringLiteral("empty_ac"));
 		empty->setConstraintType(ConstraintType::Check);
 		empty->setExpression(QStringLiteral("false"));
 		table->addConstraint(empty.get());

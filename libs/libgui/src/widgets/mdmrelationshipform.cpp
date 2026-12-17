@@ -165,8 +165,7 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 				if(!name.startsWith(old_full + '_'))
 					continue;
 				if((type == ObjectType::Constraint &&
-					(((name.endsWith("_c") || name.endsWith("_ac")) && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Check) ||
-					 ((name.endsWith("_e") || name.endsWith("_ae")) && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Exclude) ||
+					(((name.endsWith("_e") || name.endsWith("_ae")) && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Exclude) ||
 					 ((name.endsWith("_u") || name.endsWith("_au")) && static_cast<Constraint *>(object)->getConstraintType() == ConstraintType::Unique))) ||
 						(type == ObjectType::Index && name.endsWith("_i")) ||
 						(type == ObjectType::Trigger && name.endsWith("_t")))
@@ -203,7 +202,7 @@ void planNames(DatabaseModel *model, const ModuleMoves &moves, Constraint *rewir
 				for(auto *child : *extension->getObjectList(type))
 				{
 					const auto name = child->getName();
-					if(name.startsWith(original + "_l_") && (name.endsWith("_c") || name.endsWith("_ac") || name.endsWith("_u") || name.endsWith("_au") || name.endsWith("_i") || name.endsWith("_t")))
+					if(name.startsWith(original + "_l_") && (name.endsWith("_u") || name.endsWith("_au") || name.endsWith("_i") || name.endsWith("_t")))
 						names.insert(child, full + name.mid(original.size()));
 				}
 			}
@@ -297,6 +296,7 @@ void validateNames(DatabaseModel *model, const ModuleMoves &moves, const Renames
 {
 	for(const auto &move : moves)
 	{
+		const auto name = Mdm::moduleName(names.value(move.table, move.table->getName()), move.path);
 		for(auto *object : *model->getObjectList(ObjectType::Table))
 		{
 			auto *other = static_cast<Table *>(object);
@@ -304,6 +304,9 @@ void validateNames(DatabaseModel *model, const ModuleMoves &moves, const Renames
 				continue;
 			require(move.fullMnemonic() != fullMnemonic(other, moves),
 					tr("The new full mnemonic %1 is already in use.").arg(move.fullMnemonic()));
+			const auto other_path = modulePath(other, moves);
+			require(move.path != other_path || name != Mdm::moduleName(names.value(other, other->getName()), other_path),
+					tr("The module name %1 is already in use in this namespace.").arg(name));
 		}
 	}
 
@@ -571,7 +574,7 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 		require(old_link && !previous->isProtected() && !old_fk->isProtected() && !old_column->isProtected() &&
 				!old_owner->isProtected() && !old_fk->isAddedByRelationship() && !old_column->isAddedByRelationship(),
 				tr("The relationship cannot be edited in the module diagram."));
-		if(old_owner == (ownership ? end : start) && old_link->graphical_target == (ownership ? start : end) &&
+		if(old_link->kind == kind && old_owner == (ownership ? end : start) && old_link->graphical_target == (ownership ? start : end) &&
 				old_link->role == role && old_link->mandatory == mandatory && (!ownership || old_link->in_path != outside_path))
 			return false;
 	}
@@ -682,8 +685,8 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			new_fk->addColumn(new_column.get(), Constraint::SourceCols);
 			new_fk->addColumn(target_key, Constraint::ReferencedCols);
 			new_index = makeForeignKeyIndex(constraint_name, new_column.get());
-			if(ownership)
-				new_fk->setActionType(ActionType(ActionType::Cascade), Constraint::DeleteAction);
+			if(ownership || (old_link && old_link->kind == Kind::Ownership))
+				new_fk->setActionType(ActionType(ownership ? ActionType::Cascade : ActionType::NoAction), Constraint::DeleteAction);
 			added.insert(new_column.get(), owner);
 			added.insert(new_fk.get(), owner);
 			names.insert(new_column.get(), fk_name);
@@ -766,6 +769,8 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			old_fk->setReferencedTable(target);
 			old_fk->addColumn(old_column, Constraint::SourceCols);
 			old_fk->addColumn(target_key, Constraint::ReferencedCols);
+			if(old_link->kind != kind && (ownership || old_link->kind == Kind::Ownership))
+				old_fk->setActionType(ActionType(ownership ? ActionType::Cascade : ActionType::NoAction), Constraint::DeleteAction);
 			old_fk->updateDependencies();
 		}
 		if(new_index)
@@ -866,7 +871,7 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	if(ownership)
 	{
 		outside_path.setChecked(outside_path_selected || self_link || (link && !link->in_path));
-		outside_path.setEnabled(!outside_path_selected && !self_link);
+		outside_path.setEnabled(!outside_path_selected && !self_link && !original_membership);
 		layout.addRow(&outside_path);
 	}
 	layout.addRow(&error);
@@ -881,7 +886,7 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 			const auto role_name = role.text().trimmed();
 			require(role_name.isEmpty() || role_pattern.match(role_name).hasMatch(), tr("Use camelCase without underscores for the label."));
 			changed = applyConnection(model, operations, kind, start, end, role_name, mandatory.isChecked(),
-									  outside_path.isChecked(), replaced, {});
+									  outside_path.isChecked(), replaced, ownership ? original_membership : std::nullopt);
 			form.accept();
 		}
 		catch(const std::runtime_error &failure)
@@ -894,6 +899,44 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 		}
 	});
 	return form.exec() == QDialog::Accepted && changed;
+}
+
+bool Mdm::convertModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+									BaseRelationship *relationship, Kind target_kind)
+{
+	const auto link = describeLink(relationship);
+	if(!link || (link->kind != Kind::Ownership && link->kind != Kind::Reference) || link->kind == target_kind)
+		return false;
+	if(target_kind == Kind::Membership)
+		return disconnectModuleRelationship(parent, model, operations, relationship, true);
+	if(target_kind != Kind::Ownership && target_kind != Kind::Reference)
+		return false;
+
+	auto *fk = relationship->getReferenceForeignKey();
+	auto *source = static_cast<Table *>(fk->getParentTable());
+	auto *target = link->graphical_target;
+	try
+	{
+		if(target_kind == Kind::Reference)
+			return applyConnection(model, operations, target_kind, source, target, link->role, link->mandatory,
+								   false, relationship, {});
+
+		auto *physical_target = static_cast<Table *>(fk->getReferencedTable());
+		auto *namespace_parent = findModule(model, source->getSchema(), describe(source)->path);
+		const bool structural = namespace_parent && !isExternal(namespace_parent) &&
+				(target == namespace_parent || (target == physical_target && physicalTarget(model, namespace_parent) == physical_target));
+		return applyConnection(model, operations, target_kind, structural ? namespace_parent : target, source,
+							   link->role, link->mandatory, !structural, relationship, {});
+	}
+	catch(const std::runtime_error &failure)
+	{
+		QMessageBox::warning(parent, tr("Change relationship type"), QString::fromUtf8(failure.what()));
+	}
+	catch(Exception &failure)
+	{
+		QMessageBox::warning(parent, tr("Change relationship type"), failure.getErrorMessage());
+	}
+	return false;
 }
 
 bool Mdm::editRelationshipLabel(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship)
@@ -1101,12 +1144,17 @@ QString Mdm::configureDefaultRoots(DatabaseModel *model, OperationList *operatio
 		for(const auto &root : new_roots)
 		{
 			const auto mnemonic = describe(root.get())->mnemonic;
+			const auto name = moduleName(root->getName(), {});
 			for(auto *object : tables)
 			{
 				auto *other = static_cast<Table *>(object);
 				if(other->getSchema() == root->getSchema() && !removed.contains(other) && describe(other))
+				{
 					require(fullMnemonic(other, moves) != mnemonic,
 							tr("The root mnemonic %1 is in use in schema %2.").arg(mnemonic, root->getSchema()->getName()));
+					require(!modulePath(other, moves).isEmpty() || name != moduleName(names.value(other, other->getName()), {}),
+							tr("The module name %1 is already in use in this namespace.").arg(name));
+				}
 			}
 			names.insert(root.get(), root->getName());
 			names.insert(root->getPrimaryKey(), root->getPrimaryKey()->getName());
@@ -1237,7 +1285,7 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	const auto original_name = local.chopped(suffix.size());
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_module_identity_form"));
-	form.setWindowTitle(tr("Edit module name and mnemonic"));
+	form.setWindowTitle(tr("Edit module"));
 	QFormLayout layout(&form);
 	QLineEdit name(original_name), mnemonic(module->mnemonic);
 	QPlainTextEdit description(table->getDiagramDescription());
@@ -1249,6 +1297,17 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	mnemonic.setMaxLength(3);
 	layout.addRow(tr("Module name"), &name);
 	layout.addRow(tr("Mnemonic"), &mnemonic);
+	QComboBox kind_choice;
+	kind_choice.setObjectName(QStringLiteral("mdm_identity_kind"));
+	const auto kind = standardColumnKind(table);
+	const bool can_change_kind = kind == TableKind::Business || kind == TableKind::Register;
+	if(can_change_kind)
+	{
+		kind_choice.addItem(tr("Business"), static_cast<int>(TableKind::Business));
+		kind_choice.addItem(tr("Register"), static_cast<int>(TableKind::Register));
+		kind_choice.setCurrentIndex(kind_choice.findData(static_cast<int>(*kind)));
+		layout.addRow(tr("Module type"), &kind_choice);
+	}
 	layout.addRow(tr("Description"), &description);
 	QComboBox root_choice;
 	root_choice.setObjectName(QStringLiteral("mdm_identity_root"));
@@ -1281,9 +1340,10 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 		const auto input_mnemonic = mnemonic.text().trimmed();
 		const auto new_mnemonic = input_mnemonic == module->mnemonic ? input_mnemonic : input_mnemonic.toLower();
 		const auto path = can_change_root ? root_choice.currentData().toString() : module->path;
+		const auto new_suffix = can_change_kind ? tableSuffix(static_cast<TableKind>(kind_choice.currentData().toInt())) : suffix;
 		try
 		{
-			if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path)
+			if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path && new_suffix == suffix)
 			{
 				if(description.toPlainText() != table->getDiagramDescription())
 				{
@@ -1300,7 +1360,7 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 					tr("Use camelCase without underscores for the module name."));
 			require(new_mnemonic == module->mnemonic || mnemonic_pattern.match(new_mnemonic).hasMatch(),
 					tr("Enter a three-character mnemonic beginning with a letter."));
-			const auto new_local = new_name + suffix;
+			const auto new_local = new_name + new_suffix;
 			ModuleMoves moves;
 			Renames names;
 			LinkIntents intents;
@@ -1319,6 +1379,7 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 			}
 			else
 			{
+				moves.insert(table, {table, *module, path, new_mnemonic, new_local});
 				const auto physical_name = module->path.isEmpty() ? new_local : module->path + '_' + new_local;
 				names.insert(table, physical_name);
 				if(auto *extension = languageExtensionOf(table))
@@ -1825,7 +1886,8 @@ QString Mdm::disconnectModuleMembership(DatabaseModel *model, OperationList *ope
 	}
 }
 
-bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship)
+bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+									   BaseRelationship *relationship, bool keep_path)
 {
 	const auto link = describeLink(relationship);
 	if(!link)
@@ -1839,8 +1901,10 @@ bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, Op
 		require(!model->isProtected() && !relationship->isProtected() && !owner->isProtected() && !fk->isProtected() &&
 				!fk->isAddedByRelationship(), tr("This foreign key is protected."));
 		const auto removal = planForeignKeyRemoval(owner, fk);
+		if(keep_path)
+			require(removal.remove_column, tr("The foreign key column is protected or used by another object."));
 		ModuleMoves moves;
-		if(link->in_path)
+		if(link->in_path && !keep_path)
 		{
 			auto *child = link->kind == Kind::Ownership ? owner : static_cast<Table *>(fk->getReferencedTable());
 			if(!hasStructuralLink(model, child, Kind::Ownership, relationship) &&

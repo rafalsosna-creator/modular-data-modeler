@@ -2,6 +2,7 @@
 #include "mdmchangeregister.h"
 #include "databasemodel.h"
 #include "mdm.h"
+#include "mdmconstraints.h"
 #include "operationlist.h"
 #include <QCoreApplication>
 #include <QFileInfo>
@@ -36,6 +37,7 @@ struct Member
 	unsigned object_id = 0;
 	MemberState original, current;
 	bool present = true;
+	bool draft = false;
 };
 
 struct TableState
@@ -90,6 +92,7 @@ QString memberTag(ObjectType type)
 	if(type == ObjectType::Trigger) return "trigger";
 	if(type == ObjectType::Sequence) return "sequence";
 	if(type == ObjectType::View) return "materialized-view";
+	if(type == ObjectType::Domain) return "domain";
 	return "column";
 }
 
@@ -100,6 +103,7 @@ ObjectType memberType(const QString &tag)
 	if(tag == "trigger") return ObjectType::Trigger;
 	if(tag == "sequence") return ObjectType::Sequence;
 	if(tag == "materialized-view") return ObjectType::View;
+	if(tag == "domain") return ObjectType::Domain;
 	return ObjectType::Column;
 }
 
@@ -109,6 +113,8 @@ bool isManagedConstraintName(Table *table, const QString &name)
 		return true;
 	if(Mdm::isLanguageExtension(table))
 	{
+		if(name.endsWith("_c") || name.endsWith("_sc"))
+			return true;
 		auto *primary = table->getPrimaryKey();
 		if(!primary || primary->getColumnCount(Constraint::SourceCols) != 1)
 			return false;
@@ -178,6 +184,14 @@ MemberState snapshot(BaseObject *object)
 	return state;
 }
 
+bool canDraftColumn(Table *table, Column *column)
+{
+	return column && !column->isAddedByRelationship() && !Mdm::isAuditColumn(column->getName()) &&
+			!table->isConstraintRefColumn(column, ConstraintType::PrimaryKey) &&
+			(!Mdm::isLanguageExtension(table) ||
+			 (column->getName() != "languageCode" && !column->getName().endsWith("__")));
+}
+
 QList<TableObject *> trackedMembers(Table *table)
 {
 	QList<TableObject *> objects;
@@ -225,6 +239,45 @@ MemberState readState(QXmlStreamReader &xml)
 			attributes.value("base-type").toString(), xml.readElementText(),
 			attributes.value("not-null") == QLatin1String("true"), attributes.value("generated") == QLatin1String("true"),
 			attributes.value("identity").toString(), attributes.value("column-xml").toString()};
+}
+
+struct DomainDefinition
+{
+	QXmlStreamAttributes type;
+	QString default_value, collation;
+	bool required = false;
+	attribs_map checks;
+};
+
+DomainDefinition domainDefinition(const QString &definition)
+{
+	DomainDefinition result;
+	QXmlStreamReader xml(definition);
+	if(!xml.readNextStartElement())
+		return result;
+	result.required = xml.attributes().value("not-null") == QLatin1String("true");
+	result.default_value = xml.attributes().value("default-value").toString();
+	while(xml.readNextStartElement())
+	{
+		if(xml.name() == QLatin1String("type"))
+			result.type = xml.attributes();
+		else if(xml.name() == QLatin1String("collation"))
+			result.collation = xml.attributes().value("name").toString();
+		else if(xml.name() == QLatin1String("constraint"))
+		{
+			const auto name = xml.attributes().value("name").toString();
+			if(xml.readNextStartElement() && xml.name() == QLatin1String("expression"))
+			{
+				result.checks[name] = xml.readElementText().trimmed();
+				xml.readNext();
+				while(!xml.atEnd() && !(xml.isEndElement() && xml.name() == QLatin1String("constraint")))
+					xml.readNext();
+				continue;
+			}
+		}
+		xml.skipCurrentElement();
+	}
+	return result;
 }
 
 void repairLegacyIdentity(TableState &table)
@@ -283,6 +336,7 @@ struct Mdm::ChangeRegister::Data
 {
 	DatabaseModel *model;
 	QHash<unsigned, MigrationTableStatus> table_status;
+	QHash<unsigned, QHash<unsigned, bool>> column_drafts;
 	bool enabled = false;
 	quint64 next_id = 1;
 	QList<TableState> tables;
@@ -388,11 +442,25 @@ struct Mdm::ChangeRegister::Data
 	void scanStandalone(bool baseline)
 	{
 		static const QRegularExpression sequence_name("^([a-z][a-z0-9]{2})+_[a-z][A-Za-z0-9]*_s$");
+		standalone.removeIf([](const Member &member) {
+			if(member.type != ObjectType::Domain)
+				return false;
+			const auto managed = [](QString signature) {
+				if(!signature.startsWith("public."))
+					return false;
+				return Mdm::isStandardDomain("public", signature.mid(7).remove('"'));
+			};
+			return managed(member.original.name) || managed(member.current.name);
+		});
 		for(auto &member : standalone)
 			member.present = false;
-		for(auto type : {ObjectType::Sequence, ObjectType::View})
+		for(auto type : {ObjectType::Sequence, ObjectType::View, ObjectType::Domain})
 			for(auto *object : *model->getObjectList(type))
 			{
+				if(object->isSQLDisabled() || Mdm::isExternal(object))
+					continue;
+				if(type == ObjectType::Domain && Mdm::isStandardDomain(object->getSchema()->getName(), object->getName()))
+					continue;
 				if(type == ObjectType::View && !static_cast<View *>(object)->isMaterialized())
 					continue;
 				if(type == ObjectType::Sequence && (!sequence_name.match(object->getName()).hasMatch() ||
@@ -429,6 +497,12 @@ struct Mdm::ChangeRegister::Data
 					explicit_drafts.append(live);
 
 		QHash<unsigned, MigrationTableStatus> statuses;
+		QHash<unsigned, QHash<unsigned, bool>> drafts;
+		QHash<QString, QString> renamed_domains;
+		for(const auto &member : standalone)
+			if(member.type == ObjectType::Domain && member.present && !member.original.name.isEmpty() &&
+			   member.original.name != member.current.name)
+				renamed_domains.insert(member.original.name, member.current.name);
 		// Preserve instruction text and order while recomputing activity from the persisted snapshots.
 		for(auto &entry : changes)
 			if(entry.kind != instruction_kind)
@@ -436,6 +510,7 @@ struct Mdm::ChangeRegister::Data
 		QSet<QString> entities;
 		for(const auto &table : tables)
 		{
+			auto *live_table = live_tables.value(table.object_id);
 			entities.insert(table.id);
 			record(table, table.id, "add-table", {}, {}, table.name, table.is_new, true);
 			if(table.is_new && !table.deleted)
@@ -454,15 +529,26 @@ struct Mdm::ChangeRegister::Data
 			for(const auto &member : table.members)
 			{
 				entities.insert(member.id);
-				if(table.is_new)
-					continue;
 				const auto &original = member.original, &current = member.current;
 				const bool added = original.name.isEmpty();
 				const auto object_name = added ? current.name : original.name;
 				const auto add_kind = "add-" + memberTag(member.type);
 				const auto delete_kind = "delete-" + memberTag(member.type);
 				const bool live = !table.deleted && member.present;
+				const bool new_column = added && live && live_table && member.type == ObjectType::Column &&
+					canDraftColumn(live_table, live_table->getColumn(current.name));
+				if(table.is_new && !new_column)
+					continue;
 				record(table, member.id, add_kind, object_name, {}, current.type, added, live);
+				if(new_column)
+				{
+					drafts[table.object_id].insert(member.object_id, member.draft);
+					auto &entry = changes[member.id + ":add-column"];
+					entry.column_draft = member.draft;
+					entry.current_table = table.name;
+				}
+				if(table.is_new)
+					continue;
 				record(table, member.id, delete_kind, object_name, current.type, {},
 					   !added && !member.present, !table.deleted);
 				if(added)
@@ -476,10 +562,13 @@ struct Mdm::ChangeRegister::Data
 				}
 				record(table, member.id, "rename-column", object_name, original.name, current.name,
 					   original.name != current.name, live);
-				const bool base_changed = original.base_type != current.base_type;
+				const auto expected_base = renamed_domains.value(original.base_type, original.base_type);
+				const auto expected_type = original.base_type == expected_base ? original.type :
+					QString(original.type).replace(0, original.base_type.size(), expected_base);
+				const bool base_changed = expected_base != current.base_type;
 				record(table, member.id, "change-type", object_name, original.type, current.type, base_changed, live);
 				record(table, member.id, "change-type-parameters", object_name, original.type, current.type,
-					   !base_changed && original.type != current.type, live);
+					   !base_changed && expected_type != current.type, live);
 				record(table, member.id, "change-not-null", object_name,
 					   original.required ? "NOT NULL" : "NULL", current.required ? "NOT NULL" : "NULL",
 					   original.required != current.required, live);
@@ -530,8 +619,10 @@ struct Mdm::ChangeRegister::Data
 		}
 		order.removeIf([&](const QString &id) { return !changes.contains(id); });
 		const auto previous = std::exchange(table_status, std::move(statuses));
+		const auto previous_drafts = std::exchange(column_drafts, std::move(drafts));
 		for(auto it = live_tables.cbegin(); it != live_tables.cend(); ++it)
-			if(previous.value(it.key()) != table_status.value(it.key()))
+			if(previous.value(it.key()) != table_status.value(it.key()) ||
+			   previous_drafts.value(it.key()) != column_drafts.value(it.key()))
 				it.value()->setModified(true);
 	}
 
@@ -695,6 +786,7 @@ void Mdm::ChangeRegister::load(const QString &filename, const QString &source)
 					member.type = memberType(tag.toString());
 					member.id = xml.attributes().value("id").toString();
 					member.present = xml.attributes().value("deleted") != QLatin1String("true");
+					member.draft = member.type == ObjectType::Column && xml.attributes().value("draft") == QLatin1String("true");
 					const auto object = xml.attributes().value("name").toString();
 					while(xml.readNextStartElement())
 					{
@@ -719,6 +811,8 @@ void Mdm::ChangeRegister::load(const QString &filename, const QString &source)
 			entry.members.removeIf([](const Member &member) {
 				return member.type == ObjectType::Column && (Mdm::isAuditColumn(member.current.name) || Mdm::isAuditColumn(member.original.name));
 			});
+			if(entry.is_new && live)
+				data->update(entry, live, false);
 			data->tables.append(entry);
 		}
 	}
@@ -777,17 +871,16 @@ QByteArray Mdm::ChangeRegister::save()
 				xml.writeTextElement("dependency", definition);
 		}
 		data->writeOperations(xml, table.id);
-		if(table.is_new)
-		{
-			xml.writeEndElement();
-			continue;
-		}
 		for(const auto &member : table.members)
 		{
+			if(table.is_new && !operation_entities.contains(member.id))
+				continue;
 			xml.writeStartElement(memberTag(member.type));
 			xml.writeAttribute("id", member.id);
 			xml.writeAttribute("name", member.original.name.isEmpty() ? member.current.name : member.original.name);
 			xml.writeAttribute("deleted", member.present ? "false" : "true");
+			if(member.type == ObjectType::Column && member.draft && member.original.name.isEmpty())
+				xml.writeAttribute("draft", "true");
 			writeState(xml, "original", member.original);
 			writeState(xml, "current", member.current);
 			data->writeOperations(xml, member.id);
@@ -892,6 +985,34 @@ QString Mdm::migrationTableStatusLabel(MigrationTableStatus status)
 Mdm::MigrationTableStatus Mdm::ChangeRegister::tableStatus(Table *table) const
 {
 	return table ? data->table_status.value(table->getObjectId()) : MigrationTableStatus::Existing;
+}
+
+QHash<unsigned, bool> Mdm::ChangeRegister::columnDrafts(Table *table) const
+{
+	return table ? data->column_drafts.value(table->getObjectId()) : QHash<unsigned, bool>();
+}
+
+QString Mdm::ChangeRegister::toggleColumnDraft(Column *column)
+{
+	auto *table = column ? dynamic_cast<Table *>(column->getParentTable()) : nullptr;
+	if(!table || table->getDatabase() != data->model || data->model->isProtected() ||
+	   table->isProtected() || table->getSchema()->isProtected() || column->isProtected())
+		return tr("This column cannot be edited.");
+	refresh();
+	const auto drafts = columnDrafts(table);
+	const auto id = column->getObjectId();
+	if(!drafts.contains(id))
+		return tr("Only a new column can be marked as a draft.");
+	for(auto &state : data->tables)
+		if(state.object_id == table->getObjectId())
+			for(auto &member : state.members)
+				if(member.type == ObjectType::Column && member.object_id == id)
+				{
+					member.draft = !member.draft;
+					data->updateEntries();
+					return {};
+				}
+	return tr("Only a new column can be marked as a draft.");
 }
 
 QString Mdm::ChangeRegister::toggleTableDraft(Table *table)
@@ -1518,6 +1639,7 @@ void Mdm::ChangeRegister::rebaseColumns(Table *live, Table *projected, QStringLi
 		const auto projected_state = snapshot(projection_column);
 		const bool has_intent = !before.name.isEmpty() || was_new;
 		member.original = projected_state;
+		member.draft = false;
 		if(auto *column = actual)
 		{
 			if(has_intent && !was_new)
@@ -1808,7 +1930,39 @@ bool Mdm::ChangeRegister::rebaseProjectedDeclaration(BaseObject *projected, cons
 			live->setSchema(projected->getSchema());
 			actions.append(tr("Canceled the rename of %1 because both declarations exist in the projection.").arg(before.name));
 		}
-		if(live && !before.name.isEmpty() && before.definition == entry->current.definition)
+		if(auto *domain = dynamic_cast<Domain *>(live); domain && !before.name.isEmpty())
+		{
+			auto *source = static_cast<Domain *>(projected);
+			const auto baseline = domainDefinition(before.definition);
+			const auto draft = domainDefinition(entry->current.definition);
+			if(baseline.type == draft.type)
+				domain->setType(source->getType());
+			if(baseline.default_value == draft.default_value)
+				domain->setDefaultValue(source->getDefaultValue());
+			if(baseline.required == draft.required)
+				domain->setNotNull(source->isNotNull());
+			if(baseline.collation == draft.collation)
+				domain->setCollation(source->getCollation());
+			auto checks = source->getCheckConstraints();
+			QSet<QString> edited;
+			for(const auto &[name, value] : baseline.checks)
+				if(!draft.checks.count(name) || draft.checks.at(name) != value)
+					edited.insert(name);
+			for(const auto &[name, value] : draft.checks)
+				if(!baseline.checks.count(name))
+					edited.insert(name);
+			for(const auto &name : edited)
+				if(draft.checks.count(name))
+					checks[name] = draft.checks.at(name);
+				else
+					checks.erase(name);
+			domain->removeCheckConstraints();
+			for(const auto &[name, expression] : checks)
+				domain->addCheckConstraint(name, expression);
+			domain->updateDependencies();
+			domain->setCodeInvalidated(true);
+		}
+		else if(live && !before.name.isEmpty() && before.definition == entry->current.definition)
 		{
 			if(auto *sequence = dynamic_cast<Sequence *>(live))
 			{

@@ -963,6 +963,17 @@ void ModelWidget::toggleMigrationDraft(Table *table)
 	setModified(true);
 }
 
+void ModelWidget::toggleMigrationDraft(Column *column)
+{
+	const auto error = db_model->getChangeRegister().toggleColumnDraft(column);
+	if(!error.isEmpty())
+	{
+		Messagebox::alert(error);
+		return;
+	}
+	setModified(true);
+}
+
 void ModelWidget::resizeEvent(QResizeEvent *)
 {
 	zoom_info_lbl->move((this->width()/2) - (zoom_info_lbl->width()/2),
@@ -1095,7 +1106,7 @@ bool ModelWidget::eventFilter(QObject *object, QEvent *event)
 		if(diagram_click && !db_model->isProtected())
 		{
 			if(handleDiagramConstraintClick(event->type(), m_event))
-				return true;
+				return false;
 			if(handleDiagramFieldClick(event->type(), m_event))
 				return true;
 			if(event->type() == QEvent::GraphicsSceneMousePress && diagram_field_press.table_field == DiagramTableField::ModuleIdentity)
@@ -1302,7 +1313,8 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 	using Mdm::ColumnField;
 	for(auto *item : scene->items(position, Qt::IntersectsItemShape, Qt::DescendingOrder, viewport->transform()))
 	{
-		if(auto *table = dynamic_cast<TableView *>(item->topLevelItem()))
+		auto *table = dynamic_cast<TableView *>(item->topLevelItem());
+		if(table)
 		{
 			if(!db_model->isProtected() && !table->getUnderlyingObject()->isProtected() &&
 				table->migrationStatusControlAt(position))
@@ -1321,9 +1333,13 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 					!module->isProtected() && Mdm::describe(module))
 				return {table, ColumnField::Name, DiagramTableField::ModuleIdentity};
 		}
-		if(auto *row = dynamic_cast<TableObjectView *>(item))
+		if(auto *row = table ? table->columnRowAt(position) : dynamic_cast<TableObjectView *>(item))
 		{
 			const auto point = row->mapFromScene(position);
+			auto *column = dynamic_cast<Column *>(row->getUnderlyingObject());
+			if(column && !db_model->isProtected() && !column->isProtected() &&
+				!column->getParentTable()->isProtected() && row->migrationStatusAt(position))
+				return {row, ColumnField::Name, DiagramTableField::ColumnMigrationStatus};
 			if(row->isInlineCatalogRow())
 			{
 				const auto *name = row->getChildObject(TableObjectView::NameLabel);
@@ -1336,7 +1352,6 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 					}
 				return {};
 			}
-			auto *column = dynamic_cast<Column *>(row->getUnderlyingObject());
 			if(!Mdm::canEditColumn(column))
 				return {};
 			for(const auto &[id, field] : {std::pair{TableObjectView::ObjDescriptor, ColumnField::Optionality},
@@ -1348,7 +1363,7 @@ ModelWidget::DiagramField ModelWidget::diagramFieldAt(const QPointF &position)
 					return {row, field};
 			}
 		}
-		if(dynamic_cast<BaseTableView *>(item))
+		if(table || dynamic_cast<BaseTableView *>(item))
 			return {};
 	}
 	for(auto *item : scene->items(position, Qt::IntersectsItemBoundingRect, Qt::DescendingOrder, viewport->transform()))
@@ -1384,6 +1399,8 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 	op_list->registerObject(table, Operation::ObjMoved);
 	auto layout = table->getDiagramLayout();
 	layout.catalog_folded = !parent;
+	if(!parent)
+		layout.catalog_offset = view->scenePos() - view->catalogOwner()->scenePos();
 	table->setDiagramLayout(layout);
 	if(parent)
 	{
@@ -1400,25 +1417,32 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 				clearDiagramRoute(relation);
 			}
 		}
+		// Configure the unfolded table before measuring its full width.
+		scene->refreshModuleMemberships();
 		const auto bounds = parent->sceneBoundingRect();
 		const double step = ObjectsScene::getGridSize();
-		QPointF position(bounds.right() + 3 * step, bounds.top());
-		if(ObjectsScene::isAlignObjectsToGrid())
-			position = ObjectsScene::alignPointToGrid(position);
+		const bool align = ObjectsScene::isAlignObjectsToGrid();
 		const auto size = view->boundingRect().size();
-		std::vector<QRectF> obstacles;
-		for(auto *other : scene->getTableViews())
-			if(other->isVisible() && other != parent)
-				obstacles.push_back(other->sceneBoundingRect());
-		std::sort(obstacles.begin(), obstacles.end(), [](const QRectF &first, const QRectF &second) {
-			return first.top() < second.top();
-		});
-		for(const auto &obstacle : obstacles)
-			if(QRectF(position, size).intersects(obstacle))
-			{
-				const auto bottom = obstacle.bottom() + step;
-				position.setY(ObjectsScene::isAlignObjectsToGrid() ? std::ceil(bottom / step) * step : bottom);
-			}
+		QPointF position = layout.catalog_offset ? parent->scenePos() + *layout.catalog_offset :
+							QPointF(bounds.left() - size.width() - 3 * step, bounds.top());
+		if(align)
+			position = ObjectsScene::alignPointToGrid(position);
+		if(!layout.catalog_offset)
+		{
+			std::vector<QRectF> obstacles;
+			for(auto *other : scene->getTableViews())
+				if(other->isVisible() && other != view)
+					obstacles.push_back(other->sceneBoundingRect());
+			std::sort(obstacles.begin(), obstacles.end(), [](const QRectF &first, const QRectF &second) {
+				return first.top() < second.top();
+			});
+			for(const auto &obstacle : obstacles)
+				if(QRectF(position, size).intersects(obstacle))
+				{
+					const auto bottom = obstacle.bottom() + step;
+					position.setY(align ? std::ceil(bottom / step) * step : bottom);
+				}
+		}
 		view->setLayoutPosition(position);
 	}
 	op_list->finishOperationChain();
@@ -1505,6 +1529,13 @@ void ModelWidget::showMembershipMenu(BaseTableView *parent, BaseTableView *child
 		auto *owner = static_cast<Table *>(parent_view->getUnderlyingObject());
 		auto *member = static_cast<Table *>(child_view->getUnderlyingObject());
 		const bool editable = !db_model->isProtected() && !member->isProtected() && !member->getSchema()->isProtected();
+		auto *type_menu = menu.addMenu(tr("Change relationship type"));
+		type_menu->setObjectName(QStringLiteral("mdm_membership_type_menu"));
+		auto *ownership = type_menu->addAction(tr("Ownership"));
+		auto *reference = type_menu->addAction(tr("Reference"));
+		ownership->setObjectName(QStringLiteral("mdm_membership_to_owner"));
+		reference->setObjectName(QStringLiteral("mdm_membership_to_reference"));
+		type_menu->setEnabled(editable && !Mdm::isNamespace(member) && Mdm::physicalTarget(db_model, owner));
 		reset->setEnabled(editable && hasSavedDiagramRoute(member));
 		remove->setEnabled(editable && !Mdm::isDefaultRoot(owner));
 		const auto action = menu.exec(screen_position);
@@ -1518,6 +1549,17 @@ void ModelWidget::showMembershipMenu(BaseTableView *parent, BaseTableView *child
 		}
 		else if(action == remove)
 			removeMembership(parent_view, child_view);
+		else if(action == ownership || action == reference)
+		{
+			const bool own = action == ownership;
+			if(Mdm::connectModules(this, db_model, op_list, own ? Mdm::Kind::Ownership : Mdm::Kind::Reference,
+								   own ? owner : member, own ? member : owner, nullptr, Mdm::MembershipEnds{owner, member}))
+			{
+				scene->refreshModuleMemberships();
+				setModified(true);
+				emit s_objectModified();
+			}
+		}
 	});
 }
 
@@ -1526,8 +1568,10 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 	const bool right_click = type == QEvent::GraphicsSceneMousePress && event->button() == Qt::RightButton;
 	const bool double_click = type == QEvent::GraphicsSceneMouseDoubleClick && event->button() == Qt::LeftButton &&
 			event->modifiers() == Qt::NoModifier;
+	const auto modifiers = event->modifiers();
 	const bool select_row = type == QEvent::GraphicsSceneMousePress && event->button() == Qt::LeftButton &&
-			event->modifiers() == Qt::ControlModifier && !db_model->isProtected();
+			(modifiers == Qt::ControlModifier || modifiers == (Qt::ControlModifier | Qt::ShiftModifier)) &&
+			!db_model->isProtected();
 	if(!right_click && !double_click && !select_row)
 		return false;
 
@@ -1556,6 +1600,8 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 	{
 		if(!row)
 			return false;
+		if(table->isSelected())
+			table->setSelected(false);
 		table->setChildSelected(*row, !row->hasFakeSelection());
 		return true;
 	}
@@ -1607,9 +1653,15 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 			auto *child = qobject_cast<TableObjectView *>(clicked.data());
 			if(auto *object = child ? child->selectableObject() : clicked->getUnderlyingObject())
 			{
-				configurePopupMenu(object);
+				const bool use_selection = child && child->hasFakeSelection() && dynamic_cast<Column *>(object) &&
+					Mdm::constraintSelection(selected_objects).table;
+				if(use_selection)
+					configureObjectSelection();
+				else
+					configurePopupMenu(object);
 				showObjectMenu();
-				configureObjectSelection();
+				if(!use_selection)
+					configureObjectSelection();
 			}
 		});
 	}
@@ -1618,8 +1670,12 @@ bool ModelWidget::handleDiagramTableClick(QEvent::Type type, QGraphicsSceneMouse
 
 bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
-	if(type == QEvent::GraphicsSceneMouseMove)
-		return diagram_constraint_press;
+	if(type == QEvent::GraphicsSceneMouseMove && diagram_constraint_press)
+	{
+		if((event->screenPos() - diagram_constraint_press_screen).manhattanLength() >= QApplication::startDragDistance())
+			diagram_constraint_press = nullptr;
+		return true;
+	}
 	if(event->button() != Qt::LeftButton)
 		return false;
 	if(type == QEvent::GraphicsSceneMouseRelease)
@@ -1632,7 +1688,13 @@ bool ModelWidget::handleDiagramConstraintClick(QEvent::Type type, QGraphicsScene
 				scene->mdmConstraintAt(event->scenePos()) == pressed)
 		{
 			scene->setMdmHoveredConstraint(nullptr);
-			showObjectForm(ObjectType::Constraint, pressed, pressed->getParentTable());
+			const QPointer<PhysicalTable> table(dynamic_cast<PhysicalTable *>(pressed->getParentTable()));
+			const auto name = pressed->getName();
+			QTimer::singleShot(0, this, [this, table, name]() {
+				if(table && table->getDatabase() == db_model)
+					if(auto *constraint = table->getConstraint(name))
+						showObjectForm(ObjectType::Constraint, constraint, table);
+			});
 		}
 		return true;
 	}
@@ -1717,6 +1779,11 @@ bool ModelWidget::handleDiagramFieldClick(QEvent::Type type, QGraphicsSceneMouse
 		}
 		else if(auto *column = dynamic_cast<Column *>(pressed.view->getUnderlyingObject()))
 		{
+			if(pressed.table_field == DiagramTableField::ColumnMigrationStatus)
+			{
+				toggleMigrationDraft(column);
+				return true;
+			}
 			bool changed = false;
 			if(pressed.field == ColumnField::Optionality)
 			{
@@ -7825,6 +7892,7 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 	new_object_menu.clear();
 	quick_actions_menu.clear();
 	popup_menu.clear();
+	mdm_relationship_type_menu.clear();
 	const bool can_create = viewport->isInteractive() && !db_model->isProtected();
 	action_new_module->setEnabled(can_create);
 	action_new_external->setEnabled(can_create);
@@ -7854,6 +7922,32 @@ void ModelWidget::configurePopupMenu(const std::vector<BaseObject *> &objects)
 		{
 			tab_obj = dynamic_cast<TableObject *>(objects.front());
 			configureBasicActions(objects.front());
+			auto *relationship = dynamic_cast<BaseRelationship *>(objects.front());
+			const auto link = Mdm::describeLink(relationship);
+			if(link && !model_protected && !relationship->isProtected() &&
+				(link->kind == Mdm::Kind::Ownership || link->kind == Mdm::Kind::Reference))
+			{
+				mdm_relationship_type_menu.setTitle(tr("Change relationship type"));
+				mdm_relationship_type_menu.setObjectName(QStringLiteral("mdm_relationship_type_menu"));
+				const auto add_type = [&](Mdm::Kind type, const QString &label, const char *name) {
+					auto *action = mdm_relationship_type_menu.addAction(label);
+					action->setObjectName(QString::fromLatin1(name));
+					connect(action, &QAction::triggered, this, [this, rel = QPointer<BaseRelationship>(relationship), type] {
+						if(rel && Mdm::convertModuleRelationship(this, db_model, op_list, rel, type))
+						{
+							scene->refreshModuleMemberships();
+							setModified(true);
+							emit s_objectModified();
+						}
+					});
+				};
+				if(link->kind == Mdm::Kind::Reference)
+					add_type(Mdm::Kind::Ownership, tr("Ownership"), "mdm_convert_owner");
+				else if(relationship->getTable(BaseRelationship::SrcTable) != link->graphical_target)
+					add_type(Mdm::Kind::Reference, tr("Reference"), "mdm_convert_reference");
+				add_type(Mdm::Kind::Membership, tr("Module membership (remove FK column)"), "mdm_convert_membership");
+				popup_menu.addMenu(&mdm_relationship_type_menu);
+			}
 		}		
 	}
 	else

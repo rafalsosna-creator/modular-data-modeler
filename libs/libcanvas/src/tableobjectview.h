@@ -34,6 +34,7 @@
 #include "pgsqltypes/constrainttype.h"
 #include "pgsqltypes/pgsqltype.h"
 #include <QPointer>
+#include <optional>
 
 class BaseRelationship;
 
@@ -52,6 +53,8 @@ class __libcanvas TableObjectView: public BaseObjectView {
 		bool inline_catalog_translated = false;
 		QRectF inline_catalog_icon;
 		QRectF inline_translation_icon;
+		QRectF migration_status_marker;
+		std::optional<bool> migration_draft;
 		QPointer<BaseRelationship> inline_relationship;
 
 		//! \brief Labels used to show objects informatoni (name, type, constraints/aliases)
@@ -105,6 +108,8 @@ class __libcanvas TableObjectView: public BaseObjectView {
 		void setInlineCatalogLabel(const QString &label, bool enumeration, bool translated, BaseRelationship *relationship);
 		BaseObject *selectableObject();
 		void alignInlineCatalogIcons(double right);
+		void setMigrationStatus(std::optional<bool> draft, double size);
+		bool migrationStatusAt(const QPointF &scene_position) const;
 		bool isInlineCatalogRow() const { return !inline_catalog_label.isEmpty(); }
 		bool inlineCatalogIconAt(const QPointF &scene_position) const;
 		bool inlineTranslationControlAt(const QPointF &scene_position) const;

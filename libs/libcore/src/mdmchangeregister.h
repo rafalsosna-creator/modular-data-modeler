@@ -3,16 +3,19 @@
 #define MDMCHANGEREGISTER_H
 
 #include <QDateTime>
+#include <QHash>
 #include <QList>
 #include <QSet>
 #include <QStringList>
 #include <functional>
 #include <memory>
+#include <optional>
 #include "coreglobal.h"
 
 class DatabaseModel;
 class BaseObject;
 class Table;
+class Column;
 class OperationList;
 enum class ObjectType: unsigned;
 
@@ -28,6 +31,8 @@ struct MigrationEntry
 	bool active = true;
 	QDateTime created_at, instruction_changed_at;
 	MigrationTableStatus table_status = MigrationTableStatus::Existing;
+	std::optional<bool> column_draft;
+	QString current_table;
 };
 
 class __libcore ChangeRegister
@@ -44,6 +49,8 @@ class __libcore ChangeRegister
 		QList<MigrationEntry> entries(bool show_inactive) const;
 		MigrationTableStatus tableStatus(Table *table) const;
 		QString toggleTableDraft(Table *table);
+		QHash<unsigned, bool> columnDrafts(Table *table) const;
+		QString toggleColumnDraft(Column *column);
 		QString addInstruction(const QString &instruction);
 		void setInstruction(const QString &id, const QString &instruction);
 		void removeInstruction(const QString &id);

@@ -4,6 +4,7 @@
 #include "databasemodel.h"
 #include "mdm.h"
 #include "mdmchangeregister.h"
+#include "mdmconstraints.h"
 #include "mdmverification.h"
 #include "mdmsystemoperators.h"
 #include "mdmrelationshipform.h"
@@ -120,11 +121,15 @@ const QString catalog_query = QString::fromUtf8(R"SQL(
 SELECT coalesce(jsonb_agg(jsonb_build_object(
  'schema', m.schema_name, 'name', m.table_name, 'id', m.module_id, 'key', m.key_name,
  'columns', (SELECT jsonb_agg(jsonb_build_object('name', a.attname,
-     'type', format_type(a.atttypid, a.atttypmod), 'required', a.attnotnull,
+     'type', CASE WHEN t.typtype = 'd' THEN format('%I.%I', tn.nspname, t.typname)
+                  WHEN e.typtype = 'd' THEN format('%I.%I[]', en.nspname, e.typname)
+                  ELSE format_type(a.atttypid, a.atttypmod) END, 'required', a.attnotnull,
      'generated', a.attgenerated <> '', 'identity', a.attidentity,
      'default', CASE WHEN a.attnum = 1 AND pg_get_serial_sequence(m.relation::regclass::text, a.attname) IS NOT NULL
                      THEN NULL ELSE pg_get_expr(d.adbin, d.adrelid) END) ORDER BY a.attnum)
    FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+   JOIN pg_type t ON t.oid = a.atttypid JOIN pg_namespace tn ON tn.oid = t.typnamespace
+   LEFT JOIN pg_type e ON e.oid = t.typelem LEFT JOIN pg_namespace en ON en.oid = e.typnamespace
    WHERE a.attrelid = m.relation AND a.attnum > 0 AND NOT a.attisdropped),
  'constraints', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', c.conname, 'kind', c.contype,
     'expression', pg_get_expr(c.conbin, c.conrelid), 'definition', pg_get_constraintdef(c.oid, true),
@@ -145,7 +150,8 @@ SELECT coalesce(jsonb_agg(jsonb_build_object(
        FROM unnest(c.conkey) WITH ORDINALITY AS k(num, ordinality)
        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.num))), '[]')
    FROM pg_constraint c WHERE c.conrelid = m.relation
-     AND c.contype IN ('u','c','x') AND right(c.conname, 3) NOT IN ('_au','_ac','_ae')),
+     AND c.contype IN ('u','c','x') AND right(c.conname, 3) NOT IN ('_au','_ac','_ae')
+     AND NOT (m.kind = 'l' AND c.contype = 'c' AND (right(c.conname, 2) = '_c' OR right(c.conname, 3) = '_sc'))),
  'indexes', (SELECT coalesce(jsonb_agg(jsonb_build_object('name', idx.relname, 'unique', i.indisunique,
      'method', am.amname, 'predicate', pg_get_expr(i.indpred, i.indrelid),
      'supported', i.indnatts = i.indnkeyatts AND idx.reloptions IS NULL AND idx.reltablespace = 0
@@ -188,6 +194,32 @@ FROM (
                               'definition', definition, 'populated', ispopulated, 'tablespace', tablespace)
     FROM pg_matviews WHERE matviewname ~ '^([a-z][a-z0-9]{2})+_[a-z][A-Za-z0-9]*_mv$'
 ) objects
+)SQL");
+
+const QString domains_query = QString::fromUtf8(R"SQL(
+WITH RECURSIVE domains AS (
+    SELECT t.oid, 0 AS depth
+    FROM pg_type t JOIN pg_type b ON b.oid = t.typbasetype
+    WHERE t.typtype = 'd' AND b.typtype <> 'd'
+    UNION ALL
+    SELECT t.oid, parent.depth + 1
+    FROM domains parent JOIN pg_type t ON t.typbasetype = parent.oid WHERE t.typtype = 'd'
+)
+SELECT coalesce(jsonb_agg(jsonb_build_object(
+    'schema', n.nspname, 'name', t.typname,
+    'base', CASE WHEN b.typtype = 'd' THEN format('%I.%I', bn.nspname, b.typname)
+                 ELSE format_type(t.typbasetype, t.typtypmod) END,
+    'default', pg_get_expr(t.typdefaultbin, 0), 'required', t.typnotnull,
+    'collation', CASE WHEN t.typcollation <> b.typcollation THEN format('%I.%I', kn.nspname, k.collname) END,
+    'checks', (SELECT coalesce(jsonb_object_agg(c.conname, pg_get_expr(c.conbin, 0)), '{}')
+               FROM pg_constraint c WHERE c.contypid = t.oid AND c.contype = 'c')
+) ORDER BY domains.depth, n.nspname, t.typname), '[]')
+FROM domains JOIN pg_type t ON t.oid = domains.oid JOIN pg_namespace n ON n.oid = t.typnamespace
+JOIN pg_type b ON b.oid = t.typbasetype JOIN pg_namespace bn ON bn.oid = b.typnamespace
+LEFT JOIN pg_collation k ON k.oid = t.typcollation LEFT JOIN pg_namespace kn ON kn.oid = k.collnamespace
+WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema'
+  AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid = 'pg_type'::regclass
+                  AND d.objid = t.oid AND d.deptype = 'e')
 )SQL");
 
 QString qualified(const QJsonObject &entry)
@@ -563,6 +595,166 @@ void reconcileDeclarations(DatabaseModel &model, Table *table, const QJsonObject
 	}
 }
 
+bool domainInScope(const QString &schema, const QString &name, const ProjectionScope &scope)
+{
+	static const QRegularExpression platform_name("^st[A-Z][A-Za-z0-9]*$");
+	return !Mdm::isStandardDomain(schema, name) &&
+		   inScope(schema, platform_name.match(name).hasMatch() ? QStringLiteral("std") : name.section('_', 0, 0), scope);
+}
+
+QString domainTypeName(QString type)
+{
+	if(type.endsWith("[]"))
+		type.chop(2);
+	return type;
+}
+
+void reconcileDomains(DatabaseModel &model, const QJsonArray &objects, const QJsonArray &tables,
+					  const ProjectionScope &scope, bool reset, bool remove, Mdm::ChangeRegister &reg, Report &report)
+{
+	QSet<QString> projected, needed, all_projected;
+	for(const auto &item : objects)
+	{
+		const auto spec = item.toObject();
+		all_projected.insert(qualified(spec));
+		if(domainInScope(spec["schema"].toString(), spec["name"].toString(), scope))
+		{
+			projected.insert(qualified(spec));
+			needed.insert(qualified(spec));
+		}
+	}
+	if(remove)
+	{
+		QStringList actions;
+		std::vector<Domain *> obsolete;
+		for(auto *object : *model.getObjectList(ObjectType::Domain))
+			if(auto *domain = static_cast<Domain *>(object); !domain->isSQLDisabled() &&
+			   domainInScope(domain->getSchema()->getName(), domain->getName(), scope) &&
+			   !projected.contains(domain->getSignature()) &&
+			   (reset || reg.acceptProjectedDeclarationRemoval(ObjectType::Domain, domain->getSignature(), actions)))
+				obsolete.push_back(domain);
+		QHash<Domain *, QString> blocked;
+		while(!obsolete.empty())
+		{
+			const auto previous = obsolete.size();
+			obsolete.erase(std::remove_if(obsolete.begin(), obsolete.end(), [&](Domain *domain) {
+				try
+				{
+					const auto name = domain->getSignature();
+					model.removeObject(domain);
+					reg.forgetProjectedDeclaration(domain);
+					report.add("Info", tr("Removed domain %1.").arg(name));
+					return true;
+				}
+				catch(Exception &error)
+				{
+					blocked.insert(domain, error.getErrorMessage());
+					return false;
+				}
+			}), obsolete.end());
+			if(obsolete.size() == previous)
+			{
+				for(auto *domain : obsolete)
+					report.add("Error", blocked.value(domain));
+				break;
+			}
+		}
+		for(const auto &action : actions)
+			report.add("Info", action);
+		return;
+	}
+
+	for(auto *object : *model.getObjectList(ObjectType::Domain))
+		if(object->isSQLDisabled() && !Mdm::isStandardDomain(object->getSchema()->getName(), object->getName()) &&
+		   !all_projected.contains(object->getSignature()))
+			report.add("Error", tr("External domain %1 is missing from the projection.").arg(object->getSignature()));
+
+	for(const auto &item : tables)
+	{
+		const auto table = item.toObject();
+		if(inScope(table["schema"].toString(), table["id"].toString(), scope))
+			for(const auto &column : table["columns"].toArray())
+				needed.insert(domainTypeName(column.toObject()["type"].toString()));
+	}
+	for(qsizetype idx = objects.size(); idx > 0; --idx)
+	{
+		const auto spec = objects.at(idx - 1).toObject();
+		if(needed.contains(qualified(spec)) || model.getDomain(qualified(spec)))
+			needed.insert(spec["base"].toString());
+	}
+	QStringList actions;
+	for(const auto &item : objects)
+	{
+		const auto spec = item.toObject();
+		const auto name = qualified(spec);
+		auto *existing = model.getDomain(name);
+		if(!existing && !needed.contains(name))
+			continue;
+		try
+		{
+			auto domain = std::make_unique<Domain>();
+			domain->setName(spec["name"].toString());
+			domain->setSchema(schemaFor(model, spec["schema"].toString()));
+			domain->setType(PgSqlType::parseString(spec["base"].toString()));
+			domain->setDefaultValue(spec["default"].toString());
+			domain->setNotNull(spec["required"].toBool());
+			if(!spec["collation"].isNull())
+			{
+				auto *collation = model.getCollation(spec["collation"].toString());
+				if(!collation)
+					fail(tr("Domain %1 requires its modeled collation.").arg(name));
+				domain->setCollation(collation);
+			}
+			const auto checks = spec["checks"].toObject();
+			for(auto it = checks.cbegin(); it != checks.cend(); ++it)
+				domain->addCheckConstraint(it.key(), it.value().toString());
+			const bool external = !projected.contains(name) || (existing && existing->isSQLDisabled());
+			domain->setSQLDisabled(external);
+			if(existing && Mdm::isStandardDomain(spec["schema"].toString(), spec["name"].toString()))
+				continue; // MAM verifies its own domain definition after projection.
+			if(existing && external)
+			{
+				if(!existing->getType().isExactTo(domain->getType()) ||
+				   existing->getDefaultValue() != domain->getDefaultValue() ||
+				   existing->isNotNull() != domain->isNotNull() || existing->getCollation() != domain->getCollation() ||
+				   existing->getCheckConstraints() != domain->getCheckConstraints())
+					report.add("Error", tr("External domain %1 differs from the projection.").arg(name));
+			}
+			else if(existing && reset)
+			{
+				existing->setType(domain->getType());
+				existing->setDefaultValue(domain->getDefaultValue());
+				existing->setNotNull(domain->isNotNull());
+				existing->setCollation(domain->getCollation());
+				existing->removeCheckConstraints();
+				const auto checks = domain->getCheckConstraints();
+				for(const auto &[check, expression] : checks)
+					existing->addCheckConstraint(check, expression);
+				existing->updateDependencies();
+				existing->setCodeInvalidated(true);
+			}
+			else if(external || reset || reg.rebaseProjectedDeclaration(domain.get(), projected, actions))
+			{
+				model.addDomain(domain.get());
+				if(!external)
+					reg.acceptProjectedDeclaration(domain.get());
+				domain.release();
+				report.add("Info", tr("Added domain %1.").arg(name));
+			}
+		}
+		catch(Exception &error)
+		{
+			report.add("Error", tr("%1: %2").arg(name, error.getErrorMessage()));
+		}
+		catch(const std::exception &error)
+		{
+			report.add("Error", tr("%1: %2").arg(name, QString::fromUtf8(error.what())));
+		}
+	}
+	for(const auto &action : actions)
+		report.add("Info", action);
+}
+
 void reconcileStandalone(DatabaseModel &model, const QJsonArray &objects, const ProjectionScope &scope, bool reset,
 						 Mdm::ChangeRegister &reg, Report &report)
 {
@@ -824,6 +1016,7 @@ SELECT json_build_object('version', coalesce((SELECT version FROM public.%1
 
 	const auto tables = query(connection, catalog_query).array();
 	const auto standalone = query(connection, standalone_query).array();
+	const auto domains = query(connection, domains_query).array();
 	connection.executeDDLCommand("ROLLBACK");
 	QHash<QString, QJsonObject> catalog;
 	QSet<QString> projected_roots;
@@ -843,6 +1036,36 @@ SELECT json_build_object('version', coalesce((SELECT version FROM public.%1
 		if(!projected_roots.contains(mnemonic))
 			fail(tr("The projection has no root namespace module (_m) with mnemonic %1.").arg(mnemonic));
 	report.values["roots"] = QJsonArray::fromStringList(rootMnemonics(scope));
+	reconcileDomains(model, domains, tables, scope, reset, false, reg, report);
+	if(!reset)
+	{
+		QSet<QString> projected_domains;
+		for(const auto &domain : domains)
+			projected_domains.insert(qualified(domain.toObject()));
+		QHash<QString, QString> renamed_domains;
+		for(const auto &entry : original_register)
+			if(entry.active && entry.kind == "change-domain" && entry.before != entry.after &&
+			   projected_domains.contains(entry.before) && !projected_domains.contains(entry.after) &&
+			   model.getDomain(entry.after))
+				renamed_domains.insert(entry.before, entry.after);
+		if(!renamed_domains.isEmpty())
+			for(auto it = catalog.begin(); it != catalog.end(); ++it)
+			{
+				auto columns = it.value()["columns"].toArray();
+				for(qsizetype idx = 0; idx < columns.size(); ++idx)
+				{
+					auto column = columns.at(idx).toObject();
+					const auto type = column["type"].toString();
+					const auto domain = domainTypeName(type);
+					if(renamed_domains.contains(domain))
+					{
+						column["type"] = renamed_domains.value(domain) + type.mid(domain.size());
+						columns[idx] = column;
+					}
+				}
+				it.value()["columns"] = columns;
+			}
+	}
 	if(!reset)
 		for(const auto &entry : original_register)
 			if(entry.kind == "delete-table" && !catalog.contains(entry.table))
@@ -919,7 +1142,7 @@ SELECT json_build_object('version', coalesce((SELECT version FROM public.%1
 	int stack = 0;
 	for(const auto &value : tables)
 	{
-		const auto entry = value.toObject();
+		const auto entry = catalog.value(qualified(value.toObject()));
 		if(!inScope(entry["schema"].toString(), entry["id"].toString(), scope))
 			continue;
 		const auto name = qualified(entry);
@@ -1017,6 +1240,7 @@ SELECT json_build_object('version', coalesce((SELECT version FROM public.%1
 		}
 	}
 
+	reconcileDomains(model, domains, tables, scope, reset, true, reg, report);
 	const auto managed = Mdm::verify(&model);
 	for(const auto &notice : managed.repairs)
 		report.add("Info", notice);

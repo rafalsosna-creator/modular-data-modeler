@@ -605,6 +605,7 @@ class __libcanvas RelationshipView: public BaseObjectView {
 														const BaseGraphicObject *routed_object = nullptr,
 														std::optional<std::array<DiagramAnchor, 2>> bent_anchors = {});
 		static std::array<double, 2> mdmRouteClearance(bool membership);
+		static double mdmGlyphHeight();
 		static QPen mdmLinePen();
 		static double mdmCornerRadius();
 		static DiagramAnchor anchorAt(const QRectF &bounds, const QPointF &position);

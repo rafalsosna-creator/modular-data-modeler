@@ -6,11 +6,11 @@ Modular Data Modeler is an editor for the [Standard App Modular Data Modeling st
 
 The [physical naming convention](../../../standard-app/platform/docs/data-model/NAMING_CONVENTIONS.md) uses an underscore between the namespace path and the local camelCase module name. For example, path `cus` and name `contactType` give `cus_contactType_d` for a dictionary. Descriptive column names also use camelCase, as in `activeFlag`.
 
-The [roadmap](roadmap.md) tracks implementation work. The **Approved target** sections describe changes that are still to be implemented. Older models may encode a detached Descriptive selection using an `@d:` FK-column alias. Standard App classifies ordinary FKs to catalogs outside the immediate path as Reference.
+Track current proposals in the [project TODO](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/proposals/TODO.md). The [archived roadmap](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/archive/roadmap.md) records the original plan. The **Approved target** sections describe changes that are still to be implemented. Older models may encode a detached Descriptive selection using an `@d:` FK-column alias. Standard App classifies ordinary FKs to catalogs outside the immediate path as Reference.
 
 ## Verify an MDM diagram
 
-Opening a diagram runs MDM verification on tables identified by their physical key columns. In a hand-authored table, put the conventional key column first and use the exact key types and table name for the module kind. The editor adds a missing single-column PK and derives missing physical FKs from convention-named columns when each target is unambiguous. The resulting constraints create the diagram relationships. An explicit namespace endpoint still depends on the modeled relationship intent.
+Opening a diagram runs MDM verification on tables identified by their physical key columns. The editor moves a recognized local PK column to the first position and keeps the relative order of the other columns. Creating a module or restoring its column order from the change register keeps the PK first. Use the conventional key name and exact type in a hand-authored table. The editor also adds a missing single-column PK when it can identify the key and derives missing physical FKs when each target is unambiguous. The resulting constraints create the diagram relationships. An explicit namespace endpoint still depends on the modeled relationship intent.
 
 In the current editor, the pass repairs names and standard constraints where the definition is clear. It reuses an equivalent simple FK index when exactly one qualifies, including an index previously named with `_i`. The dedicated index uses `<fkConstraintName>_f`. Unresolved collisions, ambiguous definitions and checks that need domain input stay in the report. An existing standard effectivity exclusion is synchronized with its Ownership FKs. The choice to enable a new effectivity exclusion or single-bound UNIQUE stays in the design.
 
@@ -20,7 +20,9 @@ The verification report opens when the diagram has unresolved issues or verifica
 
 Apply the same [MAM rules](../../../standard-app/platform/docs/data-model/MODEL_AUTOMATION.md) in the editor and database. On open and on demand, derive automatic objects from the diagram's table and column declarations, verify their current definitions, and repair unambiguous definitions and names. Report each repair and unresolved problem. Skip drawing audit FK relationships. The database handles audit FKs when the local user table is absent from the model and computes language checks from deployment configuration. The editor recognizes their automatic names and reserves the automatic suffixes in declarative forms.
 
-PK and FK names stay unchanged. Automatic UNIQUE, CHECK and EXCLUDE use `_au`, `_ac` and `_ae`. Declarative versions use `_u`, `_c` and `_e`. Match a dedicated FK index by its physical definition and adopt an equivalent single-column `_i` index under the `_f` name. Keep distinct indexes, such as expression or partial indexes. Use the platform [constraint and index rules](../../../standard-app/platform/docs/data-model/CONSTRAINTS_AND_INDEXES.md) for all standard definitions and owner selection.
+In each schema and parent path, the module's local name and mnemonic are each unique across all table kinds. Language extensions share their main module's identity. The editor rejects collisions when adding, renaming or moving modules. MAM reports existing collisions for manual resolution and skips repairs to the affected modules.
+
+PK and FK names stay unchanged. Automatic UNIQUE, CHECK and EXCLUDE use `_au`, `_ac` and `_ae`. Declarative UNIQUE and EXCLUDE use `_u` and `_e`. All CHECK names are local to the table. MAM renames legacy automatic names such as `stdusrseshiscre_description_nonBlank_ac` to `description_nonBlank_ac`. Use `_sc` for standard presets and `_c` for custom expressions. A copied CHECK on a translated column keeps its source name and suffix. Match a dedicated FK index by its physical definition and adopt an equivalent single-column `_i` index under the `_f` name. Keep distinct indexes, such as expression or partial indexes. Use the platform [constraint and index rules](../../../standard-app/platform/docs/data-model/CONSTRAINTS_AND_INDEXES.md) for all standard definitions and owner selection.
 
 ## Record migration intent
 
@@ -32,6 +34,8 @@ The card details show when the entry was created and when its migration instruct
 
 Click **New**, **Draft**, or **↳ Draft** in the footer of a new table or on its addition card to toggle its own draft flag. **New** uses the green addition color. Both draft statuses are gray. **↳ Draft** means the table inherits its draft status from an ancestor in its namespace. An existing table in that namespace blocks marking the ancestor as a draft. The diagram saves the explicit flag in the change register and derives the inherited status from the current namespace. Reset and Update clear the flag when the table becomes existing. The migration skill omits deferred tables and their FK dependencies from the migration scope.
 
+On a new column, click the green **N** or gray **D** at the right of its diagram row, before the other icons. The matching card uses **New column** and **Draft column**. Columns of new and existing tables support this control. Primary keys and managed audit fields follow the table definition. The table footer aligns its migration status before the other footer icons. The register keeps a column's draft flag when its name changes and clears it when the projection establishes that column. The migration skill defers the column and new objects that depend on it.
+
 Restore an incoming relationship from the card for its deleted FK column in the referring table. If its unique compatible target is in the register, this also restores the target. Restoring a table directly leaves the incoming relationships available individually in the register. A competing live name blocks restoration.
 
 Audit columns and their relationships are managed fields. The table editor exposes audit columns for inspection. The change register and diagram omit them.
@@ -40,7 +44,7 @@ After testing the migration, archive the exact tested `changes.dbm` with its reg
 
 ### Approved target for the register
 
-Track project declarations with migration intent. Extend the register to column defaults and generated expressions, independent indexes, business sequences, materialized views and declared technical trigger bindings. Keep the existing tracking of declarative constraints, original identities and column order. Exclude MAM-owned objects. Record explicit migration intent on each operation or as a standalone instruction. Preserve manual ordering and inspection of inactive entries. [Register specification](../../../standard-app/platform/docs/data-model/MODELING_AND_MIGRATIONS.md#model-change-register)
+Track project declarations with migration intent. Extend the register to column defaults and generated expressions, independent indexes, domains, business sequences, materialized views and declared technical trigger bindings. Track domain additions, renames, edits and removals, including dependencies and original identity. For declared CHECKs, track both `_sc` and `_c` sources. MAM-owned objects, including copies of those CHECKs in `_l`, stay outside the register. Keep the original identities and column order. Record explicit migration intent on each operation or as a standalone instruction. Preserve manual ordering and inspection of inactive entries. [Register specification](../../../standard-app/platform/docs/data-model/MODELING_AND_MIGRATIONS.md#model-change-register)
 
 ### Reset and Update
 
@@ -87,6 +91,8 @@ Adding or reconnecting a structural relationship moves the child into the new pa
 
 If a catalog already has a Descriptive link from a different parent, the editor asks you to remove that relationship before adding the new one.
 
+Use **Change relationship type** in the context menu of a Membership, Ownership or Reference link. Switching between Ownership and Reference keeps the FK column, its data, nullability and label. Converting a physical link to Membership removes the FK and its column. Converting Membership to a physical link adds an FK from the child toward its parent. The existing namespace path determines which markers appear after the conversion. Descriptive links keep their own context actions.
+
 Dropping an FK relationship end on empty canvas with **Alt**, or deleting the relationship, removes the FK constraint and its dedicated index. When the editor removes the FK column, it drops that column from each editable `UNIQUE` constraint. It removes any `UNIQUE` constraint left with zero columns. It retains a shared column where another model object still needs it.
 
 Deleting an individual module also removes its relationships, folded dictionaries (`_d`), folded enums (`_e`) and the language extensions of all removed modules in one undoable edit. Expanded dictionaries and enums stay in the model. Surviving direct descendants of removed modules move to the default root, where applicable, or become top-level modules.
@@ -112,6 +118,8 @@ Templates add the required case-sensitive `code` to enums. The approved forms su
 For **Translation**, select the main table and choose its text fields. The list starts clear. The editor uses `varchar(35)` for `languageCode` and copies the selected fields' type, length and collation. Translated text columns are nullable, including when their main fields are required. Applying edits to an existing language extension makes its selected translated columns nullable. These edits can be undone. See the [language extension standard](../../../standard-app/platform/docs/data-model/MULTILINGUAL_DATA.md) for the generated structure.
 
 Click the table name in the header or the mnemonic in the footer to edit the module name and mnemonic. A mnemonic change updates descendants, language extensions and affected keys as one undoable edit.
+
+The same editor can switch between Business and Register while retaining the module mnemonic and namespace. Those two types expose the type selector.
 
 ### Work with External tables
 
@@ -148,19 +156,23 @@ Use **New → Column** from a data-bearing module's context menu. Enter a camelC
 
 On the diagram, click an editable field's marker to toggle its optionality. Click its name or type to open the form for all three settings. Use the table's **Standard columns** tab to configure which standard fields are included.
 
+### Domains and column types
+
+The approved target treats domains as declared schema objects in the domain editor, the type picker and the change register. Show Platform and project domains by their schema-qualified name. Platform domains use the `st` prefix. Resolve the domain definition before applying a dependent column declaration during Reset or Update. The Platform standard defines [the domain contract and proposed initial catalogue](../../../standard-app/platform/docs/data-model/DATA_TYPES.md#domains).
+
 ## Diagram display
 
-The module header shows the table name. The footer shows the local lowercase mnemonic on the left in the same font. Business modules, dictionaries (`_d`), enums (`_e`) and registers (`_r`) show **L** on the right. The icon is outlined before a language extension exists and filled when it exists. Foldable catalogs show their control immediately to the left of **L**. Namespace modules (`_m`) have no translation control. External tables show the table name in the header and italic *External* at the right of the footer. The footer replaces column pagination for MDM modules. Follow the [standard legend](../../../standard-app/platform/docs/data-model/RELATIONSHIP_NOTATION.md) for relationship symbols and role labels.
+The module header shows the table name. Table column labels use PostgreSQL's short names `varchar`, `timestamptz` and `timestamp`, retaining length, precision and array dimensions. SQL and DBM serialization use the declared types. The footer shows the local lowercase mnemonic on the left in the same font. Business modules, dictionaries (`_d`), enums (`_e`) and registers (`_r`) show **L** on the right. The icon is outlined before a language extension exists and filled when it exists. Foldable catalogs show their control immediately to the left of **L**. Namespace modules (`_m`) have no translation control. External tables show the table name in the header and italic *External* at the right of the footer. The footer replaces column pagination for MDM modules. Follow the [standard legend](../../../standard-app/platform/docs/data-model/RELATIONSHIP_NOTATION.md) for relationship symbols and role labels.
 
 ### CHECK, EXCLUDE and UNIQUE constraints
 
-For the approved forms, declarative constraints use their declarative suffixes and the name field follows the standard camelCase convention. For a UNIQUE on one selected column, propose the column's name as the name member. Reserve automatic names for MAM-managed definitions.
+For a UNIQUE on one selected column, propose the column's name as the name member. For declared UNIQUE and EXCLUDE, retain the module ID prefix and the `_u` or `_e` suffix. Reserve automatic names for MAM-managed definitions.
 
 The editor numbers `CHECK`, `EXCLUDE` and `UNIQUE` together for each module, starting at 1 in constraint-name order. Column numbers appear at the right of the row. For hidden FK columns, the numbers appear beside the relationship symbol on the side that holds the constraint. A folded Descriptive link shows them on the inline row. Table numbers use the column text color and table background. Numbers next to relationships use the relationship label color and diagram background. Hovering draws an outline in the number's color at each occurrence and keeps the background intact.
 
 When a catalog hides its standard columns, the associated standard constraints and their numbers are also hidden. The editor numbers the remaining visible constraints in name order.
 
-The list sits below the columns and starts with a divider. For standard MDM names, it displays the camelCase component between the module ID and the type suffix. At the right, `C`, `E` or `U` identifies the kind. A recognized preset label appears immediately before that letter. The tooltip shows the full physical name, constraint type and SQL definition. Click a number or list entry to open the existing editor. **Delete** removes a constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo.
+The list sits below the columns and starts with a divider. For standard MDM names, it displays the camelCase component between the module ID and the type suffix. At the right, `C`, `E` or `U` identifies the kind. A recognized preset label appears immediately before that letter. The tooltip shows the full physical name, constraint type and SQL definition. Click a number or list entry to open the existing editor. Drag a number or list entry to move the table. **Delete** removes a constraint after confirmation. The editor renumbers the remaining entries after edits, including undo and redo. The module diagram shows column and constraint rows. Indexes and other artifacts are available in the table editor.
 
 For local tables, double-click an empty area of the header or body to open the table editor. Right-click a column, constraint, folded catalog row or relationship line to open the clicked item's menu and preserve the current selection. The menu actions target the clicked item even when another object is selected. Right-click the table header or canvas to open the selection's menu. With an empty selection, right-click the table header or body to open the table menu. Dragging an unselected table moves it without selecting the table or drawing a selection rectangle.
 
@@ -172,9 +184,34 @@ EXCLUDE offers **No overlap** for two compatible bounds of the same PostgreSQL t
 
 The editor derives column references from unique keys, the PostgreSQL expression tree, explicit exclusion columns and the exclusion predicate. It recognizes presets from the stored definitions. The standard `.dbm` stores the physical constraints.
 
+#### CHECK authoring
+
+Select one or several fields and open the context menu on the selection. The CHECK creator offers the compatible Platform presets and **Custom**. For one column, a preset fills and locks the name. For several columns, enter a name for each CHECK.
+
+Each preset declares its supported column counts and types. Filter the **Standard** dropdown to the current selection. With one column, show matching single-column presets. With several columns, show matching multi-column presets and enforce each preset's exact count or minimum and maximum. A preset declared for both contexts can appear in both when its other requirements are met. For example, **Nonblank text** appears for one text column, presence rules appear for two or more columns, and **Valid period** appears only for two `date` columns or two `timestamptz` columns. Keep **Custom** available for a valid selection.
+
+| Selected fields | Custom | Standard |
+| --- | --- | --- |
+| One | `<column>_<enteredName>_c` or `<column>__c` with a blank name | `<column>_<presetName>_sc` |
+| Several | `<enteredName>_c` | `<enteredName>_sc` |
+
+On confirmation of **Custom**, open the native constraint form on **Expression** with the generated name and the comma-separated selected columns already filled in. The designer chooses the camelCase name member for custom `_c` constraints. The CHECK creator uses table-local names.
+
+The Modeler and database MAM both verify declared `_c` and `_sc` names against the columns referenced by the stored expression. For a multi-column `_sc` with a designer-chosen name, MAM recognizes the preset from its expression. If MAM cannot identify an applicable preset, it switches the suffix to `_c` and reports the rename. MAM preserves the expression and reports name collisions for manual resolution. Constraint rows show the full stored name and its suffix in uppercase. [Platform CHECK name verification](../../../standard-app/platform/docs/data-model/CONSTRAINTS_AND_INDEXES.md#check-name-verification-and-repair)
+
+The add and edit column forms have a **Standard checks** tab for presets that accept a single column of the selected type. Both that tab and the selection-based creator use the same built-in Platform definitions and produce declared `_sc` CHECKs. The catalogue includes the existing presence and valid-period checks, plus **Nonblank text** and **Nonblank single-line text**. A future project-supplied catalogue will produce custom `_c` declarations. [Platform CHECK catalogue](../../../standard-app/platform/docs/data-model/CONSTRAINTS_AND_INDEXES.md#standard-and-custom-declared-checks)
+
+Diagram column labels use `varchar` for `character varying`, `timestamptz` for `timestamp with time zone`, and `timestamp` for `timestamp without time zone`. Labels retain the length or precision, and the saved SQL type retains its original definition.
+
+MAM derives nonblank single-line rules for dictionary `name` and enum `label`, and nonblank rules for their `description` when present. It applies the corresponding mandatory text `_ac` to translations, with the single-line variant for names and labels. Only single-column source CHECKs are eligible for copying to `_l`.
+
+In `_l`, reconcile each inherited `_sc` or `_c` after source name verification. Use the exact corrected name from the source table. Preserve `NULL` for absence and keep the mandatory automatic text check separate from copied CHECKs. The source CHECK is the editable declaration. MAM owns the copies. [Translated column rules](../../../standard-app/platform/docs/data-model/MULTILINGUAL_DATA.md#translated-column-checks)
+
+Verify the [allowed constraint set for language extensions](../../../standard-app/platform/docs/data-model/MULTILINGUAL_DATA.md#allowed-constraints). Report unexpected CHECK, UNIQUE, EXCLUDE or FK constraints in **Remaining problems** and leave them in the model for manual resolution. Remove any copied `_c` or `_sc` whose source no longer exists and record the removal in **Applied changes**.
+
 ### Manual layout
 
-A dictionary or enum with only standard columns and a Descriptive link to its direct parent can be folded into that parent. Click the left arrow next to **L** in the catalog footer. The parent displays the local module name and adds `.label` when the Descriptive link has a label. Click that name to edit the catalog table. Click the marker on the left to toggle FK optionality. The catalog symbol and **L** sit at the right of the folded row. Click the catalog symbol to unfold the catalog to the right of its parent. The editor routes the Descriptive line again with standard automatic routing. The folded state is saved as diagram layout. A complete set of standard catalog fields can be hidden when the catalog is foldable or the table box has other visible fields. Standalone catalog boxes show their standard fields when hiding them would leave the body empty. Audit fields stay hidden.
+A dictionary or enum with only standard columns and a Descriptive link to its direct parent can be folded into that parent. Click the left arrow next to **L** in the catalog footer. The parent displays the local module name and adds `.label` when the Descriptive link has a label. Click that name to edit the catalog table. Click the marker on the left to toggle FK optionality. The catalog symbol and **L** sit at the right of the folded row. Click the catalog symbol to unfold the catalog. The editor restores its saved position relative to the parent or places it to the left when the position is unavailable. It snaps the position to the grid when grid alignment is enabled and routes the Descriptive line again. The folded state and relative position are saved as diagram layout. A catalog displayed as a separate table shows its standard fields. Audit fields stay hidden.
 
 Use **Delete** from a folded catalog row's context menu, as with a column. **Ctrl**+click selects several rows for deletion. Deleting the last folded Descriptive link removes the catalog and its language extension in the same undoable edit, provided any other dependencies have been removed. The edit removes their keys, indexes, owned sequences, grants and derived relationship lines. Deleting a Descriptive line from an expanded catalog keeps the table. When a structural change gives a folded catalog or language extension a new path, the editor updates its physical names according to the same naming rules.
 
