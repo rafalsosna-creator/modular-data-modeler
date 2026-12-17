@@ -3,6 +3,7 @@
 #include "mainwindow.h"
 #include "mdmcolumnform.h"
 #include "mdmstandardcolumns.h"
+#include "mdmverification.h"
 #include "modelwidget.h"
 
 #include <QApplication>
@@ -16,6 +17,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -80,8 +82,8 @@ QJsonObject response(const QJsonObject &request, int exit_code, const QString &c
 					 ModelWidget *diagram = nullptr)
 {
 	const QString action = request.value("action").toString();
-	const auto mode = request.value("preview").toBool() ? "preview" :
-					  action == "diagram.list" || action == "diagram.inspect" ? "read" : "apply";
+	const bool reading = action == "diagram.list" || action == "diagram.inspect" || action == "diagram.verify";
+	const auto mode = request.value("preview").toBool() ? "preview" : (reading ? "read" : "apply");
 	QJsonArray diagnostics;
 	if(!message.isEmpty())
 		diagnostics.append(QJsonObject{{"severity", "error"}, {"code", code}, {"message", message}});
@@ -101,6 +103,91 @@ QJsonObject describeColumn(Column &column)
 {
 	return {{"type", *column.getType()}, {"mandatory", column.isNotNull()},
 			{"description", column.getDiagramDescription()}, {"default", column.getDefaultValue()}};
+}
+
+using VerificationDefinitions = QMap<QString, QJsonObject>;
+
+VerificationDefinitions verificationDefinitions(DatabaseModel &model)
+{
+	VerificationDefinitions result;
+	const auto add = [&](BaseObject &object, const QString &kind, const QString &table, int position = -1) {
+		const auto name = table.isEmpty() ? object.getSignature() : object.getName();
+		auto entry = QJsonObject{{"kind", kind}, {"name", name}, {"table", table},
+								 {"definition", object.getSourceCode(SchemaParser::XmlCode)}};
+		if(position >= 0)
+			entry.insert("position", position);
+		result.insert(kind + QChar(0x1f) + table + QChar(0x1f) + name, entry);
+	};
+	for(auto *object : *model.getObjectList(ObjectType::Table))
+	{
+		auto *table = static_cast<Table *>(object);
+		const auto name = table->getSignature();
+		for(unsigned i = 0; i < table->getColumnCount(); ++i)
+			add(*table->getColumn(i), "column", name, static_cast<int>(i));
+		for(auto *constraint : *table->getObjectList(ObjectType::Constraint))
+			add(*constraint, "constraint", name);
+		for(auto *index : *table->getObjectList(ObjectType::Index))
+			add(*index, "index", name);
+	}
+	for(auto *extension : *model.getObjectList(ObjectType::Extension))
+		add(*extension, "extension", {});
+	for(auto *relationship : *model.getObjectList(ObjectType::BaseRelationship))
+		add(*relationship, "relationship", {});
+	return result;
+}
+
+QJsonArray verificationChanges(const VerificationDefinitions &before, const VerificationDefinitions &after)
+{
+	auto keys = before.keys();
+	keys.append(after.keys());
+	keys.removeDuplicates();
+	keys.sort();
+	QJsonArray changes;
+	for(const auto &key : keys)
+	{
+		const auto original = before.value(key);
+		const auto updated = after.value(key);
+		if(original == updated)
+			continue;
+
+		const auto &identified = updated.isEmpty() ? original : updated;
+		auto change = QJsonObject{{"operation", original.isEmpty() ? "create" : updated.isEmpty() ? "remove" : "update"},
+			{"kind", identified.value("kind")}, {"name", identified.value("name")},
+			{"before", original.isEmpty() ? QJsonValue() : QJsonValue(original)},
+			{"after", updated.isEmpty() ? QJsonValue() : QJsonValue(updated)}};
+		if(!identified.value("table").toString().isEmpty())
+			change.insert("table", identified.value("table"));
+		changes.append(change);
+	}
+	return changes;
+}
+
+QJsonObject verifyDiagram(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
+{
+	try
+	{
+		auto snapshot = diagram.getDatabaseModel()->verificationSnapshot(diagram.getFilename());
+		auto *table = table_name.isEmpty() ? nullptr : snapshot->getTable(table_name);
+		if(!table_name.isEmpty() && !table)
+			return response(request, 4, "object_not_found", "The selected table was not found.", &diagram);
+
+		const auto before = verificationDefinitions(*snapshot);
+		const auto verification = Mdm::verify(snapshot.get(), table);
+		const bool clean = verification.problems.isEmpty() && verification.repairs.isEmpty();
+		auto result = response(request, clean ? 0 : 7, clean ? "ok" : "verification_issues", {}, &diagram);
+		result.insert("changes", verificationChanges(before, verificationDefinitions(*snapshot)));
+		QJsonArray diagnostics;
+		for(const auto &message : verification.problems)
+			diagnostics.append(QJsonObject{{"severity", "error"}, {"code", "mdm_problem"}, {"message", message}});
+		for(const auto &message : verification.repairs)
+			diagnostics.append(QJsonObject{{"severity", "warning"}, {"code", "mdm_repair_available"}, {"message", message}});
+		result.insert("diagnostics", diagnostics);
+		return result;
+	}
+	catch(Exception &error)
+	{
+		return response(request, 7, "verification_issues", error.getErrorMessage(), &diagram);
+	}
 }
 
 class LiveCliServer : public QObject
@@ -142,7 +229,8 @@ class LiveCliServer : public QObject
 
 		if(processing)
 			return response(request, 3, "modeler_unavailable", "Modeler is processing another request.");
-		if(auto *dialog = QApplication::activeModalWidget(); action != "diagram.inspect" && dialog && dialog->isVisible())
+		if(auto *dialog = QApplication::activeModalWidget(); action != "diagram.inspect" && action != "diagram.verify" &&
+		   dialog && dialog->isVisible())
 			return response(request, 3, "modeler_unavailable",
 							QStringLiteral("A Modeler dialog is open (%1).").arg(dialog->objectName()));
 		const QScopedValueRollback<bool> operation(processing, true);
@@ -216,6 +304,8 @@ class LiveCliServer : public QObject
 			return result;
 		}
 
+		if(action == "diagram.verify")
+			return verifyDiagram(request, *diagram, table_name);
 		if(action != "diagram.save" && action != "column.add")
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
@@ -536,7 +626,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("targetSession", target.value("sessionId"));
 	request.insert("path", path);
 	QJsonObject reply;
-	if(exchange(endpoint, request, reply, establishing ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify") ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -550,7 +640,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram"};
 	else if(action == "diagram.new")
 		allowed = {"diagram", "from"};
-	else if(action == "diagram.inspect")
+	else if(action == "diagram.inspect" || action == "diagram.verify")
 		allowed = {"diagram", "table"};
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};

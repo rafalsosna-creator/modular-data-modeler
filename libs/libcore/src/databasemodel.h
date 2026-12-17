@@ -547,7 +547,10 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 		void loadModel(const QString &filename, bool override_seg_mode = false,
 										SegmentationMode ovr_seg_mode = NoSegmentation, unsigned ovr_seg_threshold = 0,
 										bool discard_scene_idx = false, std::function<bool()> is_canceled = nullptr,
-										bool force_hide_rels = false);
+										bool force_hide_rels = false, const QString &xml_source = {});
+
+		//! \brief Copies the model's current XML and diagram metadata into an independent model for verification.
+		std::unique_ptr<DatabaseModel> verificationSnapshot(const QString &filename);
 
 		//! \brief Sets the database encoding
 		void setEncoding(EncodingType encod);

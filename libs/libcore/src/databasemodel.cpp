@@ -3904,6 +3904,20 @@ int DatabaseModel::getObjectIndex(BaseObject *object)
 	return -1;
 }
 
+std::unique_ptr<DatabaseModel> DatabaseModel::verificationSnapshot(const QString &filename)
+{
+	const QString path = filename.isEmpty() ? QStringLiteral("verification.dbm") : filename;
+	auto xml = getSourceCode(SchemaParser::XmlCode);
+	const auto root = xml.indexOf(QStringLiteral("<dbmodel"));
+	if(root >= 0)
+		xml.insert(root, QString::fromUtf8(saveDiagramLayout(this, path, {})));
+
+	auto snapshot = std::make_unique<DatabaseModel>();
+	snapshot->createSystemObjects(false);
+	snapshot->loadModel(path, false, NoSegmentation, 0, false, {}, false, xml);
+	return snapshot;
+}
+
 void DatabaseModel::configureDatabase(attribs_map &attribs)
 {
 	encoding=attribs[Attributes::Encoding];
@@ -3924,7 +3938,7 @@ void DatabaseModel::configureDatabase(attribs_map &attribs)
 void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 															 SegmentationMode ovr_seg_mode, unsigned ovr_seg_threshold,
 															 bool discard_scene_idx, std::function<bool()> is_canceled,
-															 bool force_hide_rels)
+															 bool force_hide_rels, const QString &xml_source)
 {
 	if(filename.isEmpty())
 		return;
@@ -3960,8 +3974,11 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 												 GlobalAttributes::ObjectDTDExt,
 												 GlobalAttributes::RootDTD);
 
-		//Loads the file validating it against the root DTD
-		xmlparser.loadXMLFile(filename);
+		// Validate the file or in-memory model against the root DTD.
+		if(xml_source.isEmpty())
+			xmlparser.loadXMLFile(filename);
+		else
+			xmlparser.loadXMLBuffer(xml_source);
 		const auto diagram_layout = readDiagramLayout(xmlparser.getXMLBuffer());
 		change_register_source = xmlparser.getXMLBuffer();
 		static const QRegularExpression projection_marker(QStringLiteral("<!-- pgmodeler-mdm-migration-projection ([A-Za-z0-9+/=]+) -->"));

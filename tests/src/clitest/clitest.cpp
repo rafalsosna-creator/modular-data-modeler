@@ -98,6 +98,20 @@ void CliTest::editsOpenMdmDiagram() try
 	pk->addColumn(id, Constraint::SourceCols);
 	table->addConstraint(pk);
 	model->addTable(table);
+	auto *dictionary = new Table;
+	dictionary->setName("colour_d");
+	dictionary->setSchema(model->getSchema("public"));
+	auto *dictionary_id = new Column;
+	dictionary_id->setName("col_");
+	dictionary_id->setType(PgSqlType("integer"));
+	dictionary_id->setNotNull(true);
+	dictionary->addColumn(dictionary_id);
+	auto *dictionary_pk = new Constraint;
+	dictionary_pk->setName("col_");
+	dictionary_pk->setConstraintType(ConstraintType::PrimaryKey);
+	dictionary_pk->addColumn(dictionary_id, Constraint::SourceCols);
+	dictionary->addConstraint(dictionary_pk);
+	model->addTable(dictionary);
 	seed.saveModel(path);
 
 	QFile original(path);
@@ -155,7 +169,8 @@ void CliTest::editsOpenMdmDiagram() try
 		cli.setProcessEnvironment(env);
 		cli.start(CLI_BIN, QStringList{"--mdm"} + arguments);
 		const auto command = arguments.value(0);
-		const int timeout = command == "diagram.open" || command == "diagram.new" ? 65000 : 10000;
+		const bool long_operation = command == "diagram.open" || command == "diagram.new" || command == "diagram.verify";
+		const int timeout = long_operation ? 65000 : 10000;
 		if(!cli.waitForFinished(timeout))
 		{
 			const auto error = cli.errorString().toUtf8();
@@ -312,6 +327,44 @@ void CliTest::editsOpenMdmDiagram() try
 	const auto empty = invoke({"diagram.new", "--diagram", empty_path});
 	QVERIFY2(empty.exit_code == 0, empty.output.constData());
 	QVERIFY(!QFile::exists(empty_path));
+
+	const QStringList dictionary_edit {"column.add", "--diagram", path, "--table", "public.colour_d",
+		"--column", "name", "--type", "varchar(120)", "--mandatory", "false"};
+	const auto dictionary_preview = invoke(dictionary_edit + QStringList{"--preview"});
+	QVERIFY2(dictionary_preview.exit_code == 0, dictionary_preview.output.constData());
+	const auto dictionary_state = dictionary_preview.json.value("diagram").toObject();
+	const auto dictionary_apply = invoke(dictionary_edit + QStringList{"--if-session",
+		dictionary_state.value("sessionId").toString(), "--if-revision",
+		QString::number(dictionary_state.value("revision").toInteger())});
+	QVERIFY2(dictionary_apply.exit_code == 0, dictionary_apply.output.constData());
+
+	const QStringList verify {"diagram.verify", "--diagram", path, "--table", "public.colour_d"};
+	const auto verified = invoke(verify);
+	QVERIFY2(verified.exit_code == 7, verified.output.constData());
+	QCOMPARE(verified.json.value("code").toString(), QString("verification_issues"));
+	QCOMPARE(verified.json.value("mode").toString(), QString("read"));
+	QCOMPARE(verified.json.value("diagram"), dictionary_apply.json.value("diagram"));
+	const auto repairs = verified.json.value("changes").toArray();
+	QVERIFY2(std::any_of(repairs.cbegin(), repairs.cend(), [](const QJsonValue &item) {
+		const auto object = item.toObject();
+		return object.value("table").toString() == "public.colour_d" &&
+			   object.value("kind").toString() == "constraint" &&
+			   object.value("name").toString() == "col_name_au" &&
+			   object.value("operation").toString() == "create";
+	}), verified.output.constData());
+
+	const auto checked_live = invoke({"diagram.inspect", "--diagram", path, "--table", "public.colour_d"});
+	QVERIFY2(checked_live.exit_code == 0, checked_live.output.constData());
+	const auto columns = checked_live.json.value("data").toObject().value("tables").toArray().at(0)
+						 .toObject().value("columns").toArray();
+	QVERIFY(std::any_of(columns.cbegin(), columns.cend(), [](const QJsonValue &item) {
+		const auto column = item.toObject();
+		return column.value("name").toString() == "name" && !column.value("mandatory").toBool();
+	}));
+	QCOMPARE(checked_live.json.value("diagram"), dictionary_apply.json.value("diagram"));
+	const auto confirmed = invoke(verify);
+	QCOMPARE(confirmed.exit_code, 7);
+	QCOMPARE(confirmed.json.value("changes"), verified.json.value("changes"));
 }
 catch(Exception &error)
 {
