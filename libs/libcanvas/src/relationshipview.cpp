@@ -1115,7 +1115,7 @@ bool RelationshipView::configureMdmNotation(const LineGeometry &geometry)
 	};
 
 	const double factor = std::max(0.5, getFontFactor()) * getScreenDpiFactor();
-	const double length = 14 * factor, half_width = 6 * factor, radius = 4 * factor;
+	const double length = 14 * factor, half_width = mdmGlyphHeight() / 2, radius = 4 * factor;
 	QPainterPath open, filled;
 	const auto at_fk = boundary(BaseRelationship::SrcTable);
 	const auto at_target = boundary(BaseRelationship::DstTable);
@@ -3043,8 +3043,13 @@ std::array<double, 2> RelationshipView::mdmRouteClearance(bool membership)
 {
 	const double dpi = getScreenDpiFactor();
 	const double radius = mdmCornerRadius();
-	return membership ? std::array<double, 2>{0, 8 * dpi + radius} :
+	return membership ? std::array<double, 2>{0, mdmGlyphHeight() + radius} :
 						std::array<double, 2>{32 * std::max(0.5, getFontFactor()) * dpi + radius, radius};
+}
+
+double RelationshipView::mdmGlyphHeight()
+{
+	return 12 * std::max(0.5, getFontFactor()) * getScreenDpiFactor();
 }
 
 RelationshipView::MdmRoute RelationshipView::routeMdmLink(BaseTableView *source, BaseTableView *target,

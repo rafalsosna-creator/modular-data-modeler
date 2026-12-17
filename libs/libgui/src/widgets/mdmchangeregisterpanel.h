@@ -43,8 +43,8 @@ class __libgui ChangeRegisterPanel : public QWidget
 		bool writable() const;
 		const MigrationEntry *selection() const;
 		void scheduleRefresh();
-		void refreshEntries(const QString &selected_id = {});
-		void displayEntries(const QString &selected_id = {});
+		void refreshEntries(const QString &selected_id = {}, bool preserve_scroll = false);
+		void displayEntries(const QString &selected_id = {}, bool preserve_scroll = false);
 		void updateButtons();
 		void editSelection();
 		void addInstruction();

@@ -25,6 +25,28 @@ std::optional<Mdm::Module> Mdm::describe(Table *table)
 	return Module {path, match.captured(2), key};
 }
 
+QString Mdm::moduleName(const QString &physical_name, const QString &path)
+{
+	auto name = path.isEmpty() ? physical_name : physical_name.mid(path.size() + 1);
+	if(name.endsWith("_m") || name.endsWith("_d") || name.endsWith("_e") || name.endsWith("_r"))
+		name.chop(2);
+	return name;
+}
+
+Table *Mdm::findModuleByName(DatabaseModel *model, BaseObject *schema, const QString &path, const QString &name)
+{
+	for(auto *object : *model->getObjectList(ObjectType::Table))
+	{
+		auto *table = static_cast<Table *>(object);
+		if(table->getSchema() != schema || isLanguageExtension(table))
+			continue;
+		const auto module = describe(table);
+		if(module && module->path == path && moduleName(table->getName(), path) == name)
+			return table;
+	}
+	return nullptr;
+}
+
 bool Mdm::isExternal(const BaseObject *object)
 {
 	auto *table = dynamic_cast<const Table *>(object);
@@ -168,20 +190,36 @@ bool Mdm::hasOnlyCatalogColumns(Table *table)
 	});
 }
 
+bool Mdm::putPrimaryKeyFirst(Table *table, Column *key)
+{
+	const auto index = table->getObjectIndex(key);
+	if(index <= 0 || key->isAddedByRelationship())
+		return false;
+	// PhysicalTable moves the second object to the front when the first index is past the end.
+	table->swapObjectsIndexes(ObjectType::Column, table->getColumnCount(), index);
+	table->resetHashCode();
+	return true;
+}
+
 bool Mdm::applyColumnOrder(Table *table, const QStringList &names, bool keep_audit_slots)
 {
+	const auto module = describe(table);
+	auto *key = module ? module->key : translationOwner(table) ?
+		table->getPrimaryKey()->getColumn(0, Constraint::SourceCols) : nullptr;
+	const bool managed_key = key && !isExternal(table) && !key->isAddedByRelationship();
+	bool reordered = managed_key && putPrimaryKeyFirst(table, key);
 	// Native relationship columns stay in their slots.
 	QList<unsigned> column_positions;
 	for(unsigned i = 0; i < table->getColumnCount(); ++i)
-		if(!table->getColumn(i)->isAddedByRelationship() &&
+		if((!managed_key || table->getColumn(i) != key) && !table->getColumn(i)->isAddedByRelationship() &&
 				(!keep_audit_slots || !isAuditColumn(table->getColumn(i)->getName())))
 			column_positions.append(i);
-	bool reordered = false;
 	qsizetype slot = 0;
 	for(const auto &name : names)
 	{
 		auto *column = table->getColumn(name);
-		if(!column || column->isAddedByRelationship() || (keep_audit_slots && isAuditColumn(name)))
+		if(!column || (managed_key && column == key) || column->isAddedByRelationship() ||
+		   (keep_audit_slots && isAuditColumn(name)) || slot >= column_positions.size())
 			continue;
 		const auto current = static_cast<unsigned>(table->getObjectIndex(column));
 		const auto expected = column_positions.at(slot++);

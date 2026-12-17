@@ -2,6 +2,8 @@
 #include "mdmcolumnform.h"
 #include "databasemodel.h"
 #include "mdmstandardcolumns.h"
+#include "mdmconstraints.h"
+#include "mdmverification.h"
 #include <QScopeGuard>
 #include "operationlist.h"
 #include "dbobjects/pgsqltypewidget.h"
@@ -19,6 +21,7 @@
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QSignalBlocker>
+#include <QTabWidget>
 #include <algorithm>
 #include <memory>
 
@@ -29,7 +32,7 @@ constexpr int MaxVarcharLength = 10 * 1024 * 1024;
 constexpr int MaxNumericPrecision = 1000;
 
 const QStringList StandardColumnTypes {"smallint", "integer", "bigint", "numeric", "boolean", "text",
-									   "varchar", "date", "time", "timestamptz", "uuid", "bytea"};
+									   "varchar", "date", "time", "timestamptz", "uuid", "inet", "bytea"};
 
 QString tr(const char *text)
 {
@@ -51,6 +54,159 @@ bool validColumnName(const QString &name)
 	static const QRegularExpression convention(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
 	return convention.match(name).hasMatch();
 }
+
+void rollbackColumnEdit(OperationList *operations, int initial)
+{
+	operations->ignoreOperationChain(true);
+	while(operations->getCurrentIndex() > initial)
+	{
+		operations->undoOperation();
+		operations->removeLastOperation();
+	}
+	operations->ignoreOperationChain(false);
+}
+
+class FieldChecksEditor : public QWidget
+{
+	using Preset = Mdm::ConstraintPreset;
+	QFormLayout *layout;
+	QList<QPair<Preset, QCheckBox *>> options;
+	QHash<Preset, QString> check_names;
+	QLineEdit minimum, maximum;
+
+	QString checkName(Preset preset, const QString &old_name, const QString &new_name) const
+	{
+		const auto existing = check_names.value(preset);
+		if(existing.startsWith(old_name + '_'))
+			return new_name + existing.mid(old_name.size());
+		return existing.isEmpty() ? new_name + '_' + Mdm::fieldCheckLabel(preset) + "_sc" : existing;
+	}
+
+	QString expression(Preset preset, const QString &name) const
+	{
+		return Mdm::fieldCheckExpression(preset, BaseObject::formatName(name), minimum.text(), maximum.text());
+	}
+
+public:
+	explicit FieldChecksEditor(QWidget *parent, Column *column = nullptr) : QWidget(parent)
+	{
+		layout = new QFormLayout(this);
+		auto *table = column ? static_cast<Table *>(column->getParentTable()) : nullptr;
+		for(auto preset : {Preset::Nonblank, Preset::SingleLine, Preset::Email, Preset::WebUrl, Preset::HttpsUrl,
+						   Preset::Iban, Preset::Phone, Preset::Positive, Preset::Nonnegative, Preset::NumericRange})
+		{
+			auto *checkbox = new QCheckBox(Mdm::constraintPresetLabel(preset), this);
+			checkbox->setObjectName("mdm_field_check_" + Mdm::fieldCheckLabel(preset));
+			options.append({preset, checkbox});
+			layout->addRow(checkbox);
+			if(!table)
+				continue;
+			const auto name = checkName(preset, {}, column->getName());
+			auto *constraint = table->getConstraint(name);
+			if(constraint && constraint->getConstraintType() != ConstraintType::Check)
+				constraint = nullptr;
+			if(!constraint)
+				for(auto *object : *table->getObjectList(ObjectType::Constraint))
+				{
+					auto *candidate = static_cast<Constraint *>(object);
+					if(preset != Preset::NumericRange && candidate->getConstraintType() == ConstraintType::Check &&
+					   candidate->getName().endsWith("_sc") &&
+					   candidate->getExpression() == expression(preset, column->getName()))
+					{
+						constraint = candidate;
+						break;
+					}
+				}
+			if(constraint)
+			{
+				check_names.insert(preset, constraint->getName());
+				checkbox->setChecked(true);
+				if(preset == Preset::NumericRange)
+				{
+					const auto bounds = QRegularExpression(R"( BETWEEN ([+\-0-9.]+) AND ([+\-0-9.]+)$)")
+						.match(constraint->getExpression());
+					minimum.setText(bounds.captured(1));
+					maximum.setText(bounds.captured(2));
+				}
+			}
+		}
+		layout->addRow(::tr("Minimum"), &minimum);
+		layout->addRow(::tr("Maximum"), &maximum);
+		QObject::connect(options.back().second, &QCheckBox::toggled, this, [this](bool selected) {
+			layout->setRowVisible(&minimum, selected && !options.back().second->isHidden());
+			layout->setRowVisible(&maximum, selected && !options.back().second->isHidden());
+		});
+	}
+
+	void setType(PgSqlType type)
+	{
+		const auto available = Mdm::fieldCheckPresets(type);
+		for(const auto &[preset, checkbox] : options)
+			layout->setRowVisible(checkbox, std::find(available.begin(), available.end(), preset) != available.end());
+		layout->setRowVisible(&minimum, options.back().second->isChecked() && !options.back().second->isHidden());
+		layout->setRowVisible(&maximum, options.back().second->isChecked() && !options.back().second->isHidden());
+	}
+
+	QString validate(Table *table, const QString &old_name, const QString &new_name)
+	{
+		for(const auto &[preset, checkbox] : options)
+		{
+			if(!checkbox->isChecked() || checkbox->isHidden())
+				continue;
+			const auto name = checkName(preset, old_name, new_name);
+			if(name.toUtf8().size() > BaseObject::ObjectNameMaxLength ||
+			   (name != check_names.value(preset) && table->getConstraint(name)))
+				return ::tr("The generated CHECK name is unavailable.");
+			if(preset == Preset::NumericRange)
+			{
+				static const QRegularExpression decimal(R"(^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$)");
+				if(!decimal.match(minimum.text()).hasMatch() || !decimal.match(maximum.text()).hasMatch() ||
+				   minimum.text().toDouble() > maximum.text().toDouble())
+					return ::tr("Enter a valid minimum and maximum.");
+			}
+		}
+		return {};
+	}
+
+	bool apply(Table *table, OperationList *operations, const QString &old_name, const QString &new_name)
+	{
+		bool changed = false;
+		for(const auto &[preset, checkbox] : options)
+		{
+			auto *existing = check_names.contains(preset) ? table->getConstraint(check_names.value(preset)) : nullptr;
+			const bool selected = checkbox->isChecked() && !checkbox->isHidden();
+			if(existing && !selected)
+			{
+				operations->registerObject(existing, Operation::ObjRemoved, table->getObjectIndex(existing), table);
+				table->removeObject(existing);
+				changed = true;
+			}
+			else if(selected)
+			{
+				const auto name = checkName(preset, old_name, new_name);
+				const auto sql = expression(preset, new_name);
+				if(existing && (existing->getName() != name || existing->getExpression() != sql))
+				{
+					operations->registerObject(existing, Operation::ObjModified, -1, table);
+					existing->setName(name);
+					existing->setExpression(sql);
+					changed = true;
+				}
+				else if(!existing)
+				{
+					auto check = std::make_unique<Constraint>();
+					check->setName(name);
+					check->setConstraintType(ConstraintType::Check);
+					check->setExpression(sql);
+					table->addConstraint(check.get());
+					operations->registerObject(check.release(), Operation::ObjCreated, -1, table);
+					changed = true;
+				}
+			}
+		}
+		return changed;
+	}
+};
 
 bool fixedColumnDefinition(Table *table, const QString &name)
 {
@@ -110,7 +266,7 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 			}
 		}
 	}
-	if(affected.size() > 1 && change_type && (definition.type.getDimension() != 0 || !definition.type.isCharacterType()))
+	if(affected.size() > 1 && change_type && !Mdm::isTextCheckType(definition.type))
 		return tr("Remove the language columns before changing this field to a non-text type.");
 
 	for(auto *field : affected)
@@ -137,12 +293,38 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 		}
 	}
 
-	const bool own_chain = affected.size() > 1 && !operations->isOperationChainStarted();
+	QHash<Constraint *, QString> check_changes;
+	if(rename)
+		for(auto *field : affected)
+		{
+			auto *owner = static_cast<Table *>(field->getParentTable());
+			for(auto *object : *owner->getObjectList(ObjectType::Constraint))
+			{
+				auto *check = static_cast<Constraint *>(object);
+				if(check->getConstraintType() != ConstraintType::Check ||
+				   !Mdm::checkColumns(owner, check->getExpression()).contains(field))
+					continue;
+				if(check->isProtected())
+					return tr("A CHECK that uses this column is protected.");
+				const auto rebound = Mdm::rebindCheckColumn(owner, check->getExpression(), field, definition.name);
+				if(!rebound)
+					return tr("A CHECK that uses this column could not be updated.");
+				check_changes.insert(check, *rebound);
+			}
+		}
+
+	const bool own_chain = (affected.size() > 1 || !check_changes.isEmpty()) && !operations->isOperationChainStarted();
 	const int initial_operation = operations->getCurrentIndex();
 	if(own_chain)
 		operations->startOperationChain(true);
 	try
 	{
+		for(auto it = check_changes.cbegin(); it != check_changes.cend(); ++it)
+		{
+			auto *check = it.key();
+			operations->registerObject(check, Operation::ObjModified, -1, check->getParentTable());
+			check->setExpression(it.value());
+		}
 		for(auto *field : affected)
 		{
 			auto *owner = static_cast<Table *>(field->getParentTable());
@@ -183,13 +365,7 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 	}
 	catch(Exception &error)
 	{
-		operations->ignoreOperationChain(true);
-		while(operations->getCurrentIndex() > initial_operation)
-		{
-			operations->undoOperation();
-			operations->removeLastOperation();
-		}
-		operations->ignoreOperationChain(false);
+		rollbackColumnEdit(operations, initial_operation);
 		if(own_chain)
 			operations->finishOperationChain();
 		return error.getErrorMessage();
@@ -307,7 +483,14 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	QDialog form(parent);
 	form.setObjectName(QStringLiteral("mdm_column_form"));
 	form.setWindowTitle(tr("New column"));
-	QFormLayout layout(&form);
+	QVBoxLayout dialog_layout(&form);
+	QTabWidget tabs;
+	QWidget fields;
+	QFormLayout layout(&fields);
+	FieldChecksEditor checks(&tabs);
+	tabs.addTab(&fields, tr("Column"));
+	tabs.addTab(&checks, tr("Standard checks"));
+	dialog_layout.addWidget(&tabs);
 	QLineEdit name;
 	QPlainTextEdit description;
 	description.setObjectName(QStringLiteral("mdm_column_description"));
@@ -320,6 +503,8 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	QComboBox type;
 	type.setObjectName(QStringLiteral("mdm_column_type"));
 	type.addItems(StandardColumnTypes);
+	for(auto *domain : *model->getObjectList(ObjectType::Domain))
+		type.addItem(domain->getSignature());
 	type.setCurrentText(QStringLiteral("varchar"));
 	QLineEdit length, precision, scale;
 	length.setObjectName(QStringLiteral("mdm_column_length"));
@@ -365,12 +550,13 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		layout.setRowVisible(&length, type.currentText() == "varchar");
 		layout.setRowVisible(&precision, numeric);
 		layout.setRowVisible(&scale, numeric);
+		checks.setType(PgSqlType::parseString(type.currentText()));
 	};
 	QObject::connect(&type, &QComboBox::currentTextChanged, &form, show_type_parameters);
 	show_type_parameters();
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	auto *advanced = buttons.addButton(tr("Advanced"), QDialogButtonBox::ActionRole);
-	layout.addRow(&buttons);
+	dialog_layout.addWidget(&buttons);
 	ColumnDialogResult result = ColumnDialogResult::Cancelled;
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(advanced, &QPushButton::clicked, &form, [&]() {
@@ -386,7 +572,44 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		return false;
 	};
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
-		const auto type_name = type.currentText();
+		const auto column_name = name.text().trimmed();
+		if(!canAddColumn(table) || model->isProtected())
+		{
+			error.setText(tr("The module is protected or unavailable."));
+			return;
+		}
+		if(!validColumnName(column_name))
+		{
+			error.setText(tr("Use camelCase without underscores for the column name."));
+			return;
+		}
+		if(table->getColumn(column_name))
+		{
+			error.setText(tr("A column with this name already exists."));
+			return;
+		}
+		if(const auto failure = checks.validate(table, {}, column_name); !failure.isEmpty())
+		{
+			error.setText(failure);
+			tabs.setCurrentIndex(0);
+			return;
+		}
+		const bool required = isRequiredDictionaryColumn(kind, column_name);
+		const auto effectivity_type = effectivityColumnType(kind, column_name);
+		if(!effectivity_type.isEmpty())
+		{
+			QStringList names {column_name};
+			for(const auto &name : effectivityColumns())
+				if(table->getColumn(name))
+					names << name;
+			if(mixesEffectivityTypes(names))
+			{
+				error.setText(tr("Choose Date or Dati effectivity columns for this module."));
+				return;
+			}
+		}
+		const auto type_name = required && column_name == "activeFlag" ? QStringLiteral("boolean") :
+								effectivity_type.isEmpty() ? type.currentText() : effectivity_type;
 		if(type_name == "varchar" && !valid_parameter(length, length_label))
 			return;
 		const int precision_value = precision.validator()->locale().toInt(precision.text());
@@ -408,6 +631,11 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 				return;
 			}
 		}
+		const bool own_chain = !operations->isOperationChainStarted();
+		const int initial_operation = operations->getCurrentIndex();
+		if(own_chain)
+			operations->startOperationChain(true);
+		const auto finish = qScopeGuard([&] { if(own_chain) operations->finishOperationChain(); });
 		try
 		{
 			auto column_type = PgSqlType::parseString(type_name);
@@ -419,17 +647,19 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 				column_type.setPrecision(scale_value);
 			}
 			const auto failure = addColumn(model, operations, table,
-										   {name.text(), column_type, !optional.isChecked(), description.toPlainText(), {}});
+										   {column_name, column_type, !optional.isChecked(), description.toPlainText(), {}});
 			if(!failure.isEmpty())
 			{
 				error.setText(failure);
 				return;
 			}
+			checks.apply(table, operations, {}, column_name);
 			result = ColumnDialogResult::Created;
 			form.accept();
 		}
 		catch(Exception &failure)
 		{
+			rollbackColumnEdit(operations, initial_operation);
 			error.setText(failure.getErrorMessage());
 		}
 	});
@@ -494,7 +724,14 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 {
 	auto *source = mainColumn(column);
 	QDialog form(parent);
-	QFormLayout layout(&form);
+	QVBoxLayout dialog_layout(&form);
+	QTabWidget tabs;
+	QWidget fields;
+	QFormLayout layout(&fields);
+	FieldChecksEditor checks(&tabs, source);
+	tabs.addTab(&fields, tr("Column"));
+	tabs.addTab(&checks, tr("Standard checks"));
+	dialog_layout.addWidget(&tabs);
 	form.setObjectName(QStringLiteral("mdm_edit_column_form"));
 	form.setWindowTitle(tr("Edit column"));
 	QLineEdit name(source->getName());
@@ -513,18 +750,25 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 		base_type = QStringLiteral("timestamptz");
 	else if(base_type == "character varying")
 		base_type = QStringLiteral("varchar");
-	const int original_index = original_type.getDimension() == 0 && !original_type.isUserType() ?
-								StandardColumnTypes.indexOf(base_type) : -1;
+	auto type_names = StandardColumnTypes;
+	for(auto *domain : *model->getObjectList(ObjectType::Domain))
+		type_names.append(domain->getSignature());
+	const int original_index = original_type.getDimension() == 0 ?
+								type_names.indexOf(original_type.isUserType() ? original_type.getObject()->getSignature() : base_type) : -1;
 	{
 		const QSignalBlocker blocking(&type_choices);
 		type_choices.setEditable(false);
 		type_choices.clear();
-		type_choices.addItems(StandardColumnTypes);
+		type_choices.addItems(type_names);
 		type_choices.setPlaceholderText(tr("Current type (%1)").arg(original_type.getTypeSql()));
 		type_choices.setCurrentIndex(-1);
 	}
 	type_choices.setCurrentIndex(original_index);
 	const auto initial_type = original_index < 0 ? original_type : type.getPgSQLType();
+	checks.setType(original_type);
+	QObject::connect(&type_choices, &QComboBox::currentTextChanged, &form, [&](const QString &selected) {
+		checks.setType(selected.isEmpty() ? original_type : PgSqlType::parseString(selected));
+	});
 	QCheckBox optional(tr("Optional"));
 	optional.setObjectName(QStringLiteral("mdm_edit_column_optional"));
 	optional.setChecked(!source->isNotNull());
@@ -550,7 +794,7 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 	error.setWordWrap(true);
 	layout.addRow(&error);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-	layout.addRow(&buttons);
+	dialog_layout.addWidget(&buttons);
 	bool changed = false;
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
@@ -571,6 +815,19 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 			}
 		}
 		const bool mandatory = !optional.isChecked();
+		auto *table = static_cast<Table *>(source->getParentTable());
+		const auto old_name = source->getName();
+		if(const auto failure = checks.validate(table, old_name, new_name); !failure.isEmpty())
+		{
+			error.setText(failure);
+			tabs.setCurrentIndex(0);
+			return;
+		}
+		const bool own_chain = !operations->isOperationChainStarted();
+		const int initial_operation = operations->getCurrentIndex();
+		if(own_chain)
+			operations->startOperationChain(true);
+		const auto finish = qScopeGuard([&] { if(own_chain) operations->finishOperationChain(); });
 		const ColumnUpdate update {new_name, new_type, mandatory, description.toPlainText(), {}};
 		const auto message = updateColumn(model, operations, source, update, changed);
 		if(!message.isEmpty())
@@ -578,6 +835,19 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 			error.setText(message);
 			return;
 		}
+		try
+		{
+			changed = checks.apply(table, operations, old_name, new_name) || changed;
+		}
+		catch(Exception &failure)
+		{
+			rollbackColumnEdit(operations, initial_operation);
+			changed = false;
+			error.setText(failure.getErrorMessage());
+			return;
+		}
+		if(changed)
+			table->setModified(true);
 		form.accept();
 	});
 	form.exec();

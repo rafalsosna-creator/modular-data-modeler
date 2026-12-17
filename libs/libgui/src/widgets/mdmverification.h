@@ -2,6 +2,7 @@
 #ifndef MDMVERIFICATION_H
 #define MDMVERIFICATION_H
 
+#include "guiglobal.h"
 #include <QStringList>
 
 class DatabaseModel;
@@ -16,7 +17,7 @@ struct Verification
 	QStringList problems;
 };
 
-Verification verify(DatabaseModel *model, Table *only = nullptr, OperationList *operations = nullptr);
+__libgui Verification verify(DatabaseModel *model, Table *only = nullptr, OperationList *operations = nullptr);
 }
 
 #endif

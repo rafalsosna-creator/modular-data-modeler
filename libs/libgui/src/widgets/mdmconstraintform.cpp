@@ -14,9 +14,11 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QScopeGuard>
+#include <QSignalBlocker>
 #include <algorithm>
 #include <memory>
 
@@ -56,6 +58,8 @@ QString expressionFor(Preset preset, const QStringList &names, const Period &per
 		return names.join(", ");
 	if(preset == Preset::ValidPeriod)
 		return period.second->getName(true) + " >= " + period.first->getName(true);
+	if(names.size() == 1 && !Mdm::fieldCheckLabel(preset).isEmpty())
+		return Mdm::fieldCheckExpression(preset, names.front());
 	const auto count = QStringLiteral("num_nonnulls(%1)").arg(names.join(", "));
 	switch(preset)
 	{
@@ -124,6 +128,9 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 	QListWidget ordered;
 	ordered.setObjectName("mdm_constraint_columns");
 	QComboBox preset, period_choice;
+	QLineEdit minimum, maximum;
+	minimum.setObjectName("mdm_check_minimum");
+	maximum.setObjectName("mdm_check_maximum");
 	preset.setObjectName("mdm_constraint_preset");
 	period_choice.setObjectName("mdm_constraint_period");
 	std::vector<Period> periods;
@@ -143,19 +150,11 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 		preset.addItem(tr("Custom"), static_cast<int>(Preset::Custom));
 		if(type == ConstraintType::Check)
 		{
-			add(Preset::OptionalOne);
-			add(Preset::RequiredOne);
-			add(Preset::AllOrNone);
-			add(Preset::AtLeastOne);
-			if(selection.columns.size() == 2)
+			for(const auto item : standardCheckPresets(selection.columns))
 			{
-				auto *first = selection.columns[0], *second = selection.columns[1];
-				const auto range = constraintRangeConstructor(first->getType());
-				if((range == "daterange" || range == "tstzrange") && range == constraintRangeConstructor(second->getType()))
-				{
-					periods.push_back(periodInOrder(first, second));
-					add(Preset::ValidPeriod);
-				}
+				add(item);
+				if(item == Preset::ValidPeriod)
+					periods.push_back(periodInOrder(selection.columns[0], selection.columns[1]));
 			}
 		}
 		else
@@ -183,6 +182,11 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 				add(Preset::NoOverlap);
 		}
 		layout.addRow(tr("Preset"), &preset);
+		if(type == ConstraintType::Check)
+		{
+			layout.addRow(tr("Minimum"), &minimum);
+			layout.addRow(tr("Maximum"), &maximum);
+		}
 		if(type == ConstraintType::Exclude && periods.size() > 1)
 		{
 			layout.addRow(tr("Period bounds"), &period_choice);
@@ -198,23 +202,56 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 	layout.addRow(&error);
 	QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
 	layout.addRow(&buttons);
+	QString custom_name = name.text();
 	const auto update_name = [&]() {
-		const auto label = name.text().trimmed();
-		const auto generated = module->fullMnemonic() + '_' + label + suffix;
+		const auto chosen = static_cast<Preset>(preset.currentData().toInt());
+		const bool check = type == ConstraintType::Check;
+		const bool standard = check && chosen != Preset::Custom;
+		const bool one_column = selection.columns.size() == 1;
+		const bool fixed_name = standard && one_column;
+		const auto label = fixed_name ? fieldCheckLabel(chosen) : custom_name.trimmed();
+		{
+			const QSignalBlocker blocker(&name);
+			name.setText(fixed_name ? label : custom_name);
+			name.setEnabled(!fixed_name);
+		}
+		const bool range = check && chosen == Preset::NumericRange;
+		if(check)
+		{
+			layout.setRowVisible(&minimum, range);
+			layout.setRowVisible(&maximum, range);
+		}
+		const auto prefix = check ? (one_column ? selection.columns.front()->getName() + "_" : QString())
+								  : module->fullMnemonic() + '_';
+		const auto generated = prefix + label + (standard ? "_sc" : suffix);
 		preview.setText(generated);
 		static const QRegularExpression camel_case("^[a-z][A-Za-z0-9]*$");
 		QString message;
-		if(!camel_case.match(label).hasMatch())
+		if(!(check && one_column && !standard && label.isEmpty()) && !camel_case.match(label).hasMatch())
 			message = tr("Enter a camelCase name without underscores.");
 		else if(generated.toUtf8().size() > BaseObject::ObjectNameMaxLength)
 			message = tr("The generated name exceeds PostgreSQL's identifier length limit.");
 		else if(selection.table->getConstraint(generated) || (type != ConstraintType::Check &&
 				 relationNameExists(model, selection.table->getSchema(), generated)))
 			message = tr("The generated name is already in use.");
+		else if(range)
+		{
+			static const QRegularExpression decimal(R"(^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$)");
+			if(!decimal.match(minimum.text()).hasMatch() || !decimal.match(maximum.text()).hasMatch() ||
+				minimum.text().toDouble() > maximum.text().toDouble())
+				message = tr("Enter a valid minimum and maximum.");
+		}
 		error.setText(message);
 		buttons.button(QDialogButtonBox::Ok)->setEnabled(message.isEmpty());
 	};
-	QObject::connect(&name, &QLineEdit::textChanged, &form, update_name);
+	QObject::connect(&name, &QLineEdit::textChanged, &form, [&](const QString &text) {
+		if(name.isEnabled())
+			custom_name = text;
+		update_name();
+	});
+	QObject::connect(&preset, &QComboBox::currentIndexChanged, &form, update_name);
+	QObject::connect(&minimum, &QLineEdit::textChanged, &form, update_name);
+	QObject::connect(&maximum, &QLineEdit::textChanged, &form, update_name);
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, &QDialog::accept);
 	update_name();
@@ -230,7 +267,8 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 		for(int idx = 0; idx < ordered.count(); ++idx)
 			draft.columns.push_back(selection.columns.at(names.indexOf(ordered.item(idx)->text())));
 	else if(type == ConstraintType::Check)
-		draft.expression = expressionFor(chosen, names, periods.empty() ? Period{} : periods.front());
+		draft.expression = chosen == Preset::NumericRange ? fieldCheckExpression(chosen, names.front(), minimum.text(), maximum.text()) :
+														   expressionFor(chosen, names, periods.empty() ? Period{} : periods.front());
 	else
 	{
 		if(chosen == Preset::NoOverlap)

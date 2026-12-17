@@ -104,6 +104,8 @@ QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, cons
 				entry.insert("size", QJsonArray{layout.table_size.width(), layout.table_size.height()});
 			if(type == ObjectType::Table && layout.catalog_folded)
 				entry.insert("catalog-folded", true);
+			if(type == ObjectType::Table && layout.catalog_offset)
+				entry.insert("catalog-offset", QJsonArray{layout.catalog_offset->x(), layout.catalog_offset->y()});
 			if(type == ObjectType::Table && layout.root_hidden)
 				entry.insert("root-hidden", *layout.root_hidden);
 			if(layout.external_table)
@@ -224,6 +226,9 @@ void applyDiagramLayout(DatabaseModel *model, const QString &filename, const QJs
 			object->setSQLDisabled(true);
 		}
 		layout.catalog_folded = type == ObjectType::Table && entry.value("catalog-folded").toBool();
+		if(const auto offset = entry.value("catalog-offset").toArray();
+		   type == ObjectType::Table && offset.size() == 2 && offset.at(0).isDouble() && offset.at(1).isDouble())
+			layout.catalog_offset = QPointF(offset.at(0).toDouble(), offset.at(1).toDouble());
 		if(type == ObjectType::Table && entry.value("root-hidden").isBool())
 			layout.root_hidden = entry.value("root-hidden").toBool();
 		const auto size = entry.value("size").toArray();

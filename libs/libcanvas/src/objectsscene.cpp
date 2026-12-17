@@ -992,9 +992,13 @@ void ObjectsScene::scheduleModuleMembershipUpdate()
 Constraint *ObjectsScene::mdmConstraintAt(const QPointF &position) const
 {
 	for(auto *item : items(position))
+	{
 		if(auto *markers = dynamic_cast<MdmConstraintMarkers *>(item))
 			if(auto *constraint = markers->constraintAt(position))
 				return constraint;
+		if(dynamic_cast<BaseTableView *>(item))
+			break;
+	}
 	return nullptr;
 }
 
@@ -1177,7 +1181,7 @@ void ObjectsScene::updateFoldedCatalogs()
 	}
 	for(auto *view : table_views)
 		if(auto *table = dynamic_cast<TableView *>(view))
-			table->setCatalogPresentation(parents.value(table) != nullptr, folded.value(table), rows.take(table), available(table));
+			table->setCatalogPresentation(parents.value(table), folded.value(table), rows.take(table), available(table));
 
 	for(auto *view : rel_views)
 	{
@@ -1240,7 +1244,7 @@ void ObjectsScene::updateModuleMemberships()
 		if(physical_hierarchy.contains(QPair<BaseObject *, BaseObject *>{parent_table, child_table}))
 			continue;
 
-		const double size = 8 * BaseObjectView::getScreenDpiFactor();
+		const double size = RelationshipView::mdmGlyphHeight();
 		auto route = RelationshipView::routeMdmLink(parent_view, child_view, child_table->getDiagramLayout(),
 														 RelationshipView::mdmRouteClearance(true), {}, {}, {}, child_table);
 		if(route.points.size() < 2)

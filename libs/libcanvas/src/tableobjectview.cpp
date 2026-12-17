@@ -21,6 +21,8 @@
 
 #include "tableobjectview.h"
 #include "mdm.h"
+#include "mdmchangeregister.h"
+#include <algorithm>
 #include "rule.h"
 #include "index.h"
 #include "trigger.h"
@@ -197,7 +199,19 @@ QString TableObjectView::formatUserTypeName(PgSqlType type)
 {
 	QString fmt_type_name = *type;
 
-	if(type.isUserType() && type.getObject() && hide_sch_name_usr_type)
+	if(!type.isUserType())
+	{
+		if(fmt_type_name.startsWith("character varying"))
+			fmt_type_name.replace(0, QStringLiteral("character varying").size(), "varchar");
+		else if(fmt_type_name.startsWith("timestamp") && fmt_type_name.contains(" with time zone"))
+		{
+			fmt_type_name.replace(0, QStringLiteral("timestamp").size(), "timestamptz");
+			fmt_type_name.remove(" with time zone");
+		}
+		else if(fmt_type_name.startsWith("timestamp"))
+			fmt_type_name.remove(" without time zone");
+	}
+	else if(type.getObject() && hide_sch_name_usr_type)
 	{
 		BaseObject *obj = type.getObject();
 		fmt_type_name.remove(obj->getSchema()->getName() + ".");
@@ -548,6 +562,26 @@ void TableObjectView::alignInlineCatalogIcons(double right)
 	calculateBoundingRect();
 }
 
+void TableObjectView::setMigrationStatus(std::optional<bool> draft, double size)
+{
+	migration_draft = draft;
+	if(!draft)
+		migration_status_marker = {};
+	else
+	{
+		const auto *type = getChildObject(TypeLabel);
+		const auto *label = type->isVisible() ? type : getChildObject(NameLabel);
+		const auto left = label->pos().x() + label->boundingRect().right() + HorizSpacing;
+		migration_status_marker = QRectF(left, bounding_rect.center().y() - size / 2, size, size);
+	}
+	calculateBoundingRect();
+}
+
+bool TableObjectView::migrationStatusAt(const QPointF &scene_position) const
+{
+	return migration_draft && migration_status_marker.contains(mapFromScene(scene_position));
+}
+
 bool TableObjectView::inlineCatalogIconAt(const QPointF &scene_position) const
 {
 	return !inline_catalog_icon.isEmpty() && inline_catalog_icon.adjusted(-2, -2, 2, 2).contains(mapFromScene(scene_position));
@@ -576,7 +610,7 @@ void TableObjectView::calculateBoundingRect()
 			width = label->pos().x() + label->boundingRect().width();
 	}
 
-	width = std::max(width, inline_translation_icon.right());
+	width = std::max({width, inline_translation_icon.right(), migration_status_marker.right()});
 	prepareGeometryChange();
 	bounding_rect = QRectF(QPointF(0,0), QSizeF(width + (4 * HorizSpacing), height + (VertSpacing * 0.80)));
 	if(!inline_catalog_icon.isEmpty())
@@ -743,6 +777,13 @@ void TableObjectView::paint(QPainter *painter, const QStyleOptionGraphicsItem *o
 		const auto ink = lables[0]->brush().color();
 		Mdm::paintCatalogGlyph(painter, inline_catalog_icon, ink, inline_catalog_enum);
 		Mdm::paintTranslationGlyph(painter, inline_translation_icon, ink, inline_catalog_translated);
+	}
+
+	if(migration_draft)
+	{
+		const auto status = *migration_draft ? Mdm::MigrationTableStatus::Draft : Mdm::MigrationTableStatus::New;
+		const auto label = *migration_draft ? QLatin1Char('D') : QLatin1Char('N');
+		Mdm::paintLetterGlyph(painter, migration_status_marker, Mdm::migrationTableStatusColor(status), label, true);
 	}
 
 	if(fake_selection)

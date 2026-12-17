@@ -233,6 +233,7 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Stores the quick actions
 		quick_actions_menu,
+		mdm_relationship_type_menu,
 
 		//! \brief Stores the schemas used by the "move to schema" operation
 		schemas_menu,
@@ -297,7 +298,7 @@ class __libgui ModelWidget: public QWidget {
 		QPoint mdm_drag_origin;
 		bool mdm_drag_moved = false;
 		QPointer<BaseGraphicObject> diagram_drag_object;
-		enum class DiagramTableField { None, ModuleIdentity, FoldedCatalogName, RootVisibility, MigrationStatus };
+		enum class DiagramTableField { None, ModuleIdentity, FoldedCatalogName, RootVisibility, MigrationStatus, ColumnMigrationStatus };
 		struct DiagramField
 		{
 			QPointer<BaseObjectView> view;
@@ -714,6 +715,7 @@ class __libgui ModelWidget: public QWidget {
 		//! \brief Returns the currently active object scene used by the model
 		ObjectsScene *getScene();
 		void toggleMigrationDraft(Table *table);
+		void toggleMigrationDraft(Column *column);
 
 		//! \brief Returns the scene at the given index in the scenes collection (nullptr if idx is out of bounds)
 		ObjectsScene *getScene(int idx);

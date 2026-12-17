@@ -37,6 +37,7 @@ class MdmModuleFooter;
 #include "tabletitleview.h"
 #include "tableobjectview.h"
 #include <QPointer>
+#include <QHash>
 
 class __libcanvas TableView: public BaseTableView {
 	Q_OBJECT
@@ -62,8 +63,7 @@ class __libcanvas TableView: public BaseTableView {
 	private:
 		std::map<TableObject *, std::vector<QPointF>> conn_points;
 		std::vector<InlineCatalog> inline_catalogs;
-		QPointer<TableView> catalog_parent;
-		bool catalog_foldable = false;
+		QPointer<TableView> catalog_owner, catalog_parent;
 		bool catalog_hidden = false;
 		bool translation_present = false;
 		MdmModuleFooter *mdm_footer;
@@ -72,9 +72,11 @@ class __libcanvas TableView: public BaseTableView {
 		QList<TableObjectView *> constraint_rows;
 		MdmConstraintMarkers *constraint_markers;
 		std::vector<Mdm::DiagramConstraint> diagram_constraints;
+		QHash<unsigned, bool> column_drafts;
 		QSizeF last_layout_size;
 		bool footerCatalogControlAt(const QPointF &scene_position) const;
 		QVariant itemChange(GraphicsItemChange change, const QVariant &value) override;
+		void hoverMoveEvent(QGraphicsSceneHoverEvent *event) override;
 
 	public:
 		TableView(PhysicalTable *table);
@@ -92,9 +94,10 @@ class __libcanvas TableView: public BaseTableView {
 		void refreshRootVisibility();
 		std::vector<std::pair<Constraint *, int>> constraintNumbers(const std::vector<Column *> &columns) const;
 		int diagramConstraintCount() const { return static_cast<int>(diagram_constraints.size()); }
-		bool isCatalogFoldable() const { return catalog_foldable; }
+		bool isCatalogFoldable() const { return catalog_owner; }
+		TableView *catalogOwner() const { return catalog_owner; }
 		TableView *catalogParent() const { return catalog_parent; }
-		void setCatalogPresentation(bool foldable, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas);
+		void setCatalogPresentation(TableView *owner, TableView *parent, std::vector<InlineCatalog> rows, bool show_on_canvas);
 
 	private slots:
 		void configureObject() override;

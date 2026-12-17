@@ -23,6 +23,7 @@
 #include <QToolButton>
 #include <QShowEvent>
 #include <QSignalBlocker>
+#include <QScrollBar>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -49,6 +50,8 @@ QString operationLabel(const QString &kind)
 		{"add-trigger", registerText("Add technical trigger")}, {"delete-trigger", registerText("Delete technical trigger")},
 		{"change-trigger", registerText("Change technical trigger")}, {"add-sequence", registerText("Add sequence")},
 		{"delete-sequence", registerText("Delete sequence")}, {"change-sequence", registerText("Change sequence")},
+		{"add-domain", registerText("Add domain")}, {"delete-domain", registerText("Delete domain")},
+		{"change-domain", registerText("Change domain")},
 		{"add-materialized-view", registerText("Add materialized view")}, {"delete-materialized-view", registerText("Delete materialized view")},
 		{"change-materialized-view", registerText("Change materialized view")}
 	};
@@ -86,10 +89,11 @@ QString cardIcon(const Mdm::MigrationEntry &entry)
 	if(kind.endsWith("-index")) return "index";
 	if(kind.endsWith("-trigger")) return "trigger";
 	if(kind.endsWith("-sequence")) return "sequence";
+	if(kind.endsWith("-domain")) return "domain";
 	if(kind.endsWith("-materialized-view")) return "view";
 	if(kind.endsWith("-constraint"))
 	{
-		if(entry.object.endsWith("_c")) return "constraint_ck";
+		if(entry.object.endsWith("_c") || entry.object.endsWith("_sc")) return "constraint_ck";
 		if(entry.object.endsWith("_u")) return "constraint_uq";
 		if(entry.object.endsWith("_e")) return "constraint_ex";
 		return "constraint";
@@ -251,7 +255,7 @@ void Mdm::ChangeRegisterPanel::scheduleRefresh()
 	QTimer::singleShot(0, this, [this] {
 		refresh_pending = false;
 		if(isVisible())
-			refreshEntries(selection() ? selection()->id : QString());
+			refreshEntries(selection() ? selection()->id : QString(), true);
 	});
 }
 
@@ -266,7 +270,7 @@ const Mdm::MigrationEntry *Mdm::ChangeRegisterPanel::selection() const
 	return row >= 0 && row < visible_entries.size() ? &visible_entries.at(row) : nullptr;
 }
 
-void Mdm::ChangeRegisterPanel::refreshEntries(const QString &selected_id)
+void Mdm::ChangeRegisterPanel::refreshEntries(const QString &selected_id, bool preserve_scroll)
 {
 	try
 	{
@@ -275,17 +279,18 @@ void Mdm::ChangeRegisterPanel::refreshEntries(const QString &selected_id)
 	}
 	catch(Exception &error)
 	{
-		displayEntries(selected_id);
+		displayEntries(selected_id, preserve_scroll);
 		empty->setText(error.getErrorMessage());
 		empty->show();
 		return;
 	}
-	displayEntries(selected_id);
+	displayEntries(selected_id, preserve_scroll);
 }
 
-void Mdm::ChangeRegisterPanel::displayEntries(const QString &selected_id)
+void Mdm::ChangeRegisterPanel::displayEntries(const QString &selected_id, bool preserve_scroll)
 {
 	const QString keep = selected_id;
+	const auto scroll = cards->verticalScrollBar()->value();
 	const bool enabled = model && model->getDatabaseModel()->getChangeRegister().isEnabled();
 	const QSignalBlocker blocker(cards);
 	visible_entries = enabled ? model->getDatabaseModel()->getChangeRegister().entries(show_inactive->isChecked()) : QList<MigrationEntry>{};
@@ -318,21 +323,32 @@ void Mdm::ChangeRegisterPanel::displayEntries(const QString &selected_id)
 			entry.kind.startsWith("delete-") ? QColor("#a83a45") :
 			entry.kind.startsWith("add-") ? new_color :
 			entry.kind.startsWith("rename-") ? QColor("#865616") : QColor("#61568c");
-		if(entry.table_status != MigrationTableStatus::Existing)
+		if(entry.table_status != MigrationTableStatus::Existing || entry.column_draft)
 		{
 			auto *status = new QToolButton(card);
-			const auto text = migrationTableStatusLabel(entry.table_status);
-			status->setObjectName("mdm_register_migration_status");
+			const auto color_status = entry.column_draft ?
+				(*entry.column_draft ? MigrationTableStatus::Draft : MigrationTableStatus::New) : entry.table_status;
+			const auto text = entry.column_draft ?
+				(*entry.column_draft ? registerText("Draft column") : registerText("New column")) :
+				entry.table_status == MigrationTableStatus::New ? registerText("New table") :
+				entry.table_status == MigrationTableStatus::Draft ? registerText("Draft table") : registerText("↳ Draft table");
+			status->setObjectName(entry.column_draft ? "mdm_register_column_migration_status" : "mdm_register_migration_status");
 			status->setText(text);
 			status->setAccessibleName(operation + " · " + text);
 			status->setEnabled(write);
 			status->setStyleSheet(QStringLiteral("QToolButton { color: white; background: %1; border-radius: 4px; padding: 1px 5px; }")
-									 .arg(migrationTableStatusColor(entry.table_status).name()));
+									 .arg(migrationTableStatusColor(color_status).name()));
 			header->addWidget(status);
-			connect(status, &QToolButton::clicked, this, [this, item, name = entry.after] {
-				cards->setCurrentItem(item);
-				if(model)
-					model->toggleMigrationDraft(model->getDatabaseModel()->getTable(name));
+			connect(status, &QToolButton::clicked, this, [this, entry] {
+				if(!model)
+					return;
+				if(entry.column_draft)
+				{
+					if(auto *table = model->getDatabaseModel()->getTable(entry.current_table))
+						model->toggleMigrationDraft(table->getColumn(entry.object));
+				}
+				else
+					model->toggleMigrationDraft(model->getDatabaseModel()->getTable(entry.after));
 			});
 		}
 		else
@@ -385,8 +401,14 @@ void Mdm::ChangeRegisterPanel::displayEntries(const QString &selected_id)
 	}
 	if(!visible_entries.isEmpty())
 	{
-		cards->setCurrentRow(qMax(0, selected_row));
-		cards->scrollToItem(cards->currentItem());
+		cards->setCurrentRow(preserve_scroll ? selected_row : qMax(0, selected_row));
+		if(preserve_scroll)
+		{
+			cards->doItemsLayout();
+			cards->verticalScrollBar()->setValue(scroll);
+		}
+		else
+			cards->scrollToItem(cards->currentItem());
 	}
 	cards->setVisible(!visible_entries.isEmpty());
 	empty->setVisible(visible_entries.isEmpty());

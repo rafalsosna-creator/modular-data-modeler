@@ -21,7 +21,10 @@ __libgui bool connectModules(QWidget *parent, DatabaseModel *model, OperationLis
 					Table *start, Table *end, BaseRelationship *replaced = nullptr,
 					std::optional<MembershipEnds> original_membership = {}, bool outside_path_selected = false);
 
-bool disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations, BaseRelationship *relationship);
+__libgui bool convertModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+									   BaseRelationship *relationship, Kind target_kind);
+bool disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+								  BaseRelationship *relationship, bool keep_path = false);
 QString disconnectModuleMembership(DatabaseModel *model, OperationList *operations, Table *parent, Table *child);
 QString removeModule(DatabaseModel *model, OperationList *operations, Table *table);
 QString removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table);
