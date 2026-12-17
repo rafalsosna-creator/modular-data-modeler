@@ -831,6 +831,58 @@ void CliTest::editsOpenMdmDiagram() try
 		QCOMPARE(after_projection.json.value("diagram"), before_projection.json.value("diagram"));
 		QCOMPARE(after_projection.json.value("data"), before_projection.json.value("data"));
 	}
+
+	const QStringList schema_create {"schema.create", "--diagram", path, "--schema", "cli_assets", "--description", "CLI schema"};
+	const auto schema_preview = invoke(schema_create + QStringList{"--preview"});
+	QVERIFY2(schema_preview.exit_code == 0, schema_preview.output.constData());
+	const auto schema_created = invoke(schema_create + preconditions(schema_preview.json));
+	QVERIFY2(schema_created.exit_code == 0, schema_created.output.constData());
+	QCOMPARE(schema_created.json.value("changes"), schema_preview.json.value("changes"));
+	const QStringList schema_update {"schema.update", "--diagram", path, "--schema", "cli_assets",
+									 "--new-name", "cli_data", "--description", "CLI data"};
+	const auto schema_update_preview = invoke(schema_update + QStringList{"--preview"});
+	QVERIFY2(schema_update_preview.exit_code == 0, schema_update_preview.output.constData());
+	const auto schema_updated = invoke(schema_update + preconditions(schema_update_preview.json));
+	QVERIFY2(schema_updated.exit_code == 0, schema_updated.output.constData());
+	QCOMPARE(schema_updated.json.value("changes"), schema_update_preview.json.value("changes"));
+
+	const auto spec_file = tmp_dir.filePath("domain-checks.json");
+	QFile specification(spec_file);
+	QVERIFY(specification.open(QIODevice::WriteOnly));
+	QVERIFY(specification.write(QJsonDocument(QJsonObject{{"checks", QJsonObject{{"positive_c", "VALUE > 0"}}}}).toJson()) > 0);
+	specification.close();
+	const QStringList domain_create {"domain.create", "--diagram", path, "--domain", "cli_data.status_code",
+									  "--type", "integer", "--mandatory", "true", "--default", "1", "--spec-json", spec_file};
+	const auto domain_preview = invoke(domain_create + QStringList{"--preview"});
+	QVERIFY2(domain_preview.exit_code == 0, domain_preview.output.constData());
+	QVERIFY(domain_preview.output.contains("positive_c"));
+	const auto domain_created = invoke(domain_create + preconditions(domain_preview.json));
+	QVERIFY2(domain_created.exit_code == 0, domain_created.output.constData());
+	QCOMPARE(domain_created.json.value("changes"), domain_preview.json.value("changes"));
+
+	const QStringList domain_update {"domain.update", "--diagram", path, "--domain", "cli_data.status_code",
+									  "--new-name", "state_code", "--mandatory", "false", "--clear-default"};
+	const auto domain_update_preview = invoke(domain_update + QStringList{"--preview"});
+	QVERIFY2(domain_update_preview.exit_code == 0, domain_update_preview.output.constData());
+	const auto domain_updated = invoke(domain_update + preconditions(domain_update_preview.json));
+	QVERIFY2(domain_updated.exit_code == 0, domain_updated.output.constData());
+	QCOMPARE(domain_updated.json.value("changes"), domain_update_preview.json.value("changes"));
+
+	const QStringList schema_remove {"schema.remove", "--diagram", path, "--schema", "cli_data"};
+	const auto blocked_schema = invoke(schema_remove + QStringList{"--preview"});
+	QCOMPARE(blocked_schema.exit_code, 7);
+	const QStringList domain_remove {"domain.remove", "--diagram", path, "--domain", "cli_data.state_code"};
+	const auto domain_remove_preview = invoke(domain_remove + QStringList{"--preview"});
+	QVERIFY2(domain_remove_preview.exit_code == 0, domain_remove_preview.output.constData());
+	const auto domain_removed = invoke(domain_remove + preconditions(domain_remove_preview.json));
+	QVERIFY2(domain_removed.exit_code == 0, domain_removed.output.constData());
+	QCOMPARE(domain_removed.json.value("changes"), domain_remove_preview.json.value("changes"));
+
+	const auto schema_remove_preview = invoke(schema_remove + QStringList{"--preview"});
+	QVERIFY2(schema_remove_preview.exit_code == 0, schema_remove_preview.output.constData());
+	const auto schema_removed = invoke(schema_remove + preconditions(schema_remove_preview.json));
+	QVERIFY2(schema_removed.exit_code == 0, schema_removed.output.constData());
+	QCOMPARE(schema_removed.json.value("changes"), schema_remove_preview.json.value("changes"));
 }
 catch(Exception &error)
 {

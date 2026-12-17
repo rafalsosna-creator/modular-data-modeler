@@ -11,6 +11,8 @@
 #include "mdmstandardcolumns.h"
 #include "mdmverification.h"
 #include "modelwidget.h"
+#include "dbobjects/domainwidget.h"
+#include "dbobjects/schemawidget.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
@@ -31,6 +33,7 @@
 #include <QThread>
 #include <QScopedValueRollback>
 #include <QPointer>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QSet>
 #include <QTimer>
@@ -131,6 +134,12 @@ std::optional<Mdm::Kind> relationshipKind(const QString &kind)
 bool isProjectionEdit(const QString &action)
 {
 	return action == "projection.reset" || action == "projection.update";
+}
+
+bool isDeclarationEdit(const QString &action)
+{
+	return action == "schema.create" || action == "schema.update" || action == "schema.remove" ||
+		   action == "domain.create" || action == "domain.update" || action == "domain.remove";
 }
 
 bool isReadAction(const QString &action)
@@ -525,12 +534,98 @@ bool applyRelationshipEdit(const QJsonObject &request, DatabaseModel *model, Ope
 									  relationship, kind == Kind::Reference ? std::nullopt : membership);
 }
 
+QString identifierName(QString value)
+{
+	value = value.trimmed();
+	if(value.startsWith('"') && value.endsWith('"'))
+		value = value.mid(1, value.size() - 2).replace(QString(2, QChar(34)), QString(QChar(34)));
+	return value;
+}
+
+QRegularExpressionMatch qualifiedDomain(const QString &name)
+{
+	static const QRegularExpression pattern(QStringLiteral(R"sql(^("(?:[^"]|"")*"|[^".]+)\.("(?:[^"]|"")*"|[^".]+)$)sql"));
+	return pattern.match(name);
+}
+
+void applyDeclarationEdit(const QJsonObject &request, DatabaseModel *model, OperationList *operations)
+{
+	const auto action = request.value("action").toString();
+	const bool schema_edit = action.startsWith("schema.");
+	const bool creating = action.endsWith(".create");
+	const bool removing = action.endsWith(".remove");
+	const auto name = request.value(schema_edit ? "schema" : "domain").toString();
+	const auto domain_name = qualifiedDomain(name);
+	const auto schema_name = identifierName(schema_edit ? name : domain_name.captured(1));
+	auto *schema = model->getSchema(BaseObject::formatName(schema_name));
+	if(!schema && (!schema_edit || !creating))
+		throw MissingMdmObject("The selected schema was not found.");
+	auto *domain = schema_edit ? nullptr : model->getDomain(schema->getName(true) + '.' +
+												 BaseObject::formatName(identifierName(domain_name.captured(2))));
+	BaseObject *existing = schema_edit ? static_cast<BaseObject *>(schema) : domain;
+	if(creating && existing)
+		throw std::runtime_error("An object of this kind already uses the selected name.");
+	if(!creating && !existing)
+		throw MissingMdmObject("The selected declaration was not found.");
+	if(model->isProtected() || (schema && schema->isProtected()) ||
+	   (existing && (existing->isProtected() || existing->isSystemObject())))
+		throw std::runtime_error("The selected declaration is protected.");
+
+	if(removing)
+	{
+		operations->registerObject(existing, Operation::ObjRemoved);
+		try
+		{
+			model->removeObject(existing);
+		}
+		catch(...)
+		{
+			operations->removeLastOperation();
+			throw;
+		}
+		return;
+	}
+
+	const auto requested_name = identifierName(request.value("new-name").toString(schema_edit ?
+															schema_name : identifierName(domain_name.captured(2))));
+	if(schema_edit)
+	{
+		SchemaWidget editor;
+		editor.setAttributes(model, operations, schema);
+		editor.name_edt->setText(requested_name);
+		if(request.contains("description"))
+			editor.comment_edt->setPlainText(request.value("description").toString());
+		editor.applyConfiguration();
+		return;
+	}
+
+	DomainWidget editor;
+	editor.setAttributes(model, operations, schema, domain);
+	editor.name_edt->setText(requested_name);
+	const auto type = request.contains("type") ? PgSqlType::parseString(request.value("type").toString()) : domain->getType();
+	const auto required = request.value("mandatory").toBool(domain && domain->isNotNull());
+	const auto default_value = request.value("clear-default").toBool() ? QString() :
+							 request.value("default").toString(domain ? domain->getDefaultValue() : QString());
+	auto checks = domain ? domain->getCheckConstraints() : attribs_map{};
+	const auto spec = request.value("spec-json").toObject();
+	if(spec.contains("checks"))
+	{
+		checks.clear();
+		const auto specified_checks = spec.value("checks").toObject();
+		for(auto it = specified_checks.constBegin(); it != specified_checks.constEnd(); ++it)
+			checks[it.key()] = it.value().toString();
+	}
+	editor.setDefinition(type, required, default_value, checks);
+	editor.applyConfiguration();
+}
+
 QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
 {
 	const auto action = request.value("action").toString();
 	const bool relationship_edit = isRelationshipEdit(action);
+	const bool declaration_edit = isDeclarationEdit(action);
 	const bool preview = request.value("preview").toBool();
-	const bool removing = action == "module.remove";
+	const bool removing = action.endsWith(".remove");
 	if(!preview && diagram.getOperationList()->isOperationChainStarted())
 		return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", &diagram);
 
@@ -539,8 +634,8 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 		auto *model = diagram.getDatabaseModel();
 		auto snapshot = preview ? model->verificationSnapshot(diagram.getFilename(), true) : nullptr;
 		auto *target = snapshot ? snapshot.get() : model;
-		auto *table = relationship_edit ? nullptr : target->getTable(table_name);
-		if(!relationship_edit && !table)
+		auto *table = relationship_edit || declaration_edit ? nullptr : target->getTable(table_name);
+		if(!relationship_edit && !declaration_edit && !table)
 			return response(request, 4, "object_not_found", "The selected module was not found.", &diagram);
 		if(table && (Mdm::isExternal(table) || Mdm::isLanguageExtension(table)))
 			return response(request, 7, "validation_rejected", "Select an MDM module.", &diagram);
@@ -556,6 +651,8 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 		bool changed = true;
 		if(relationship_edit)
 			changed = applyRelationshipEdit(request, target, operations);
+		else if(declaration_edit)
+			applyDeclarationEdit(request, target, operations);
 		else if(action == "module.move")
 		{
 			auto *parent = request.contains("parent") ? target->getTable(request.value("parent").toString()) : nullptr;
@@ -827,7 +924,7 @@ class LiveCliServer : public QObject
 			return verifyDiagram(request, *diagram, table_name);
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
 		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
-		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action))
+		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action) && !isDeclarationEdit(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -839,7 +936,7 @@ class LiveCliServer : public QObject
 			return projectOpenDiagram(request, window, *diagram);
 		if(isRegisterEdit(action))
 			return editRegister(request, *diagram);
-		if(isModuleEdit(action) || isRelationshipEdit(action))
+		if(isModuleEdit(action) || isRelationshipEdit(action) || isDeclarationEdit(action))
 			return editStructure(request, *diagram, table_name);
 
 		if(action == "diagram.repair")
@@ -1299,7 +1396,7 @@ QJsonObject forward(QJsonObject request)
 	QJsonObject reply;
 	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
 		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
-		isRelationshipEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
+		isRelationshipEdit(action) || isDeclarationEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
 	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
 	if(exchange(endpoint, request, reply, timeout) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
@@ -1346,6 +1443,20 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			allowed << "parent" << "child" << "fk-table" << "fk-constraint";
 		if(action != "relationship.remove")
 			allowed << "from" << "to" << "kind" << "role" << "mandatory" << "outside-path";
+	}
+	else if(isDeclarationEdit(action))
+	{
+		const bool schema = action.startsWith("schema.");
+		allowed = {"diagram", "preview", "if-session", "if-revision", schema ? "schema" : "domain"};
+		if(!action.endsWith(".remove"))
+		{
+			if(action.endsWith(".update"))
+				allowed << "new-name";
+			if(schema)
+				allowed << "description";
+			else
+				allowed << "type" << "mandatory" << "default" << "clear-default" << "spec-json";
+		}
 	}
 	else if(isProjectionEdit(action))
 		allowed = {"diagram", "connection-info", "roots", "preview", "if-session", "if-revision"};
@@ -1500,6 +1611,43 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		}
 	}
 
+	if(isDeclarationEdit(action))
+	{
+		const bool schema = action.startsWith("schema.");
+		const auto identifier = parser.value(schema ? "schema" : "domain");
+		if(identifier.trimmed().isEmpty() || (!schema && !qualifiedDomain(identifier).hasMatch()))
+			return response(base, 2, "invalid_request", "Select a schema or specify a domain as schema.name.");
+		if(action == "domain.create" && parser.value("type").isEmpty())
+			return response(base, 2, "invalid_request", "A domain base type is required.");
+		if(parser.isSet("clear-default") && (parser.isSet("default") || action != "domain.update"))
+			return response(base, 2, "invalid_request", "Use clear-default on an update without a default value.");
+		if(action.endsWith(".update") && !parser.isSet("new-name") && !parser.isSet("description") &&
+		   !parser.isSet("type") && !parser.isSet("mandatory") && !parser.isSet("default") &&
+		   !parser.isSet("clear-default") && !parser.isSet("spec-json"))
+			return response(base, 2, "invalid_request", "Specify at least one declaration property to update.");
+		if(parser.isSet("spec-json"))
+		{
+			const auto filepath = parser.value("spec-json");
+			QFile input(filepath == "-" ? QString() : filepath);
+			if(!(filepath == "-" ? input.open(stdin, QIODevice::ReadOnly) : input.open(QIODevice::ReadOnly)))
+				return response(base, 8, "io_error", "Could not read the domain specification.");
+			const auto raw = input.read(RequestLimit + 1);
+			QJsonParseError error;
+			const auto spec = QJsonDocument::fromJson(raw, &error);
+			if(raw.size() > RequestLimit || error.error != QJsonParseError::NoError || !spec.isObject())
+				return response(base, 2, "invalid_request", "The domain specification must be a JSON object.");
+			const auto definition = spec.object();
+			const auto checks = definition.value("checks");
+			if(definition.size() != 1 || (!checks.isObject() && !checks.isNull()))
+				return response(base, 2, "invalid_request", "The domain specification must contain a checks object.");
+			const auto values = checks.toObject();
+			for(auto it = values.constBegin(); it != values.constEnd(); ++it)
+				if(it.key().trimmed().isEmpty() || !it.value().isString() || it.value().toString().trimmed().isEmpty())
+					return response(base, 2, "invalid_request", "A domain check requires a name and a SQL expression.");
+			request.insert("spec-json", definition);
+		}
+	}
+
 	if(isProjectionEdit(action))
 	{
 		if(parser.value("connection-info").isEmpty())
@@ -1509,7 +1657,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 
 	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
 	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
-	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action))
+	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) || isDeclarationEdit(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

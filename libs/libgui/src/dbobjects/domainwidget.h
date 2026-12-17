@@ -44,6 +44,7 @@ class __libgui DomainWidget: public BaseObjectWidget, public Ui::DomainWidget {
 	public:
 		DomainWidget(QWidget * parent = nullptr);
 		void setAttributes(DatabaseModel *model, OperationList *op_list, Schema *schema, Domain *domain);
+		void setDefinition(PgSqlType type, bool mandatory, const QString &default_value, const attribs_map &checks);
 		
 	private slots:
 		void handleConstraint(int row);
