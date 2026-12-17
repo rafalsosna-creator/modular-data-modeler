@@ -969,6 +969,24 @@ void CliTest::editsOpenMdmDiagram() try
 	compareEdit(QStringList{"constraint.update"} + invoice_table + exclude_name +
 				QStringList{"--spec-json", exclusion_file}, {"memo IS NOT NULL"});
 	compareEdit(QStringList{"constraint.remove"} + invoice_table + exclude_name, {"inv_booking_e"});
+
+	const auto fields_file = tmp_dir.filePath("standard-fields.json");
+	QFile fields_specification(fields_file);
+	QVERIFY(fields_specification.open(QIODevice::WriteOnly));
+	QVERIFY(fields_specification.write(R"JSON({"fields": {
+		"effectiveDate": {"enabled": true, "mandatory": true}, "expiryDate": {"enabled": true}
+	}})JSON") > 0);
+	fields_specification.close();
+	const QStringList edit_fields = QStringList{"module.standard-fields"} + invoice_table + QStringList{"--spec-json", fields_file};
+	compareEdit(edit_fields, {"effectiveDate", "expiryDate", "daterange"});
+
+	const auto fields_unchanged = invoke(edit_fields + QStringList{"--preview"});
+	QVERIFY2(fields_unchanged.exit_code == 0, fields_unchanged.output.constData());
+	QVERIFY(fields_unchanged.json.value("changes").toArray().isEmpty());
+	QVERIFY(fields_specification.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QVERIFY(fields_specification.write(R"JSON({"fields": {"expiryDate": {"enabled": false}}})JSON") > 0);
+	fields_specification.close();
+	compareEdit(edit_fields, {"expiryDate", "daterange"});
 }
 catch(Exception &error)
 {

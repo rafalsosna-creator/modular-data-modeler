@@ -119,7 +119,8 @@ bool isRegisterEdit(const QString &action)
 
 bool isModuleEdit(const QString &action)
 {
-	return action == "module.update" || action == "module.remove" || action == "module.move";
+	return action == "module.update" || action == "module.remove" || action == "module.move" ||
+		   action == "module.standard-fields";
 }
 
 bool isRelationshipEdit(const QString &action)
@@ -1024,6 +1025,64 @@ void applyConstraintEdit(const QJsonObject &request, DatabaseModel *model, Opera
 	}
 }
 
+QString validateStandardFieldsSpec(const QJsonObject &spec)
+{
+	const auto fields = spec.value("fields").toObject();
+	if(spec.size() != 1 || fields.isEmpty())
+		return QStringLiteral("Specify a nonempty fields object.");
+	for(auto field = fields.constBegin(); field != fields.constEnd(); ++field)
+	{
+		const auto options = field.value().toObject();
+		if(field.key().trimmed().isEmpty() || options.isEmpty())
+			return QStringLiteral("A standard field requires a name and options.");
+		for(auto option = options.constBegin(); option != options.constEnd(); ++option)
+			if((option.key() != "enabled" && option.key() != "mandatory") || !option.value().isBool())
+				return QStringLiteral("Standard field options are enabled and mandatory, each with a Boolean value.");
+	}
+	return {};
+}
+
+bool applyStandardFields(const QJsonObject &request, DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto kind = Mdm::standardColumnKind(table);
+	if(!kind)
+		throw std::runtime_error("The selected module has no editable standard fields.");
+	const auto groups = Mdm::optionalColumnGroups(*kind);
+	const auto fields = request.value("spec-json").toObject().value("fields").toObject();
+	for(auto field = fields.constBegin(); field != fields.constEnd(); ++field)
+		if(std::none_of(groups.cbegin(), groups.cend(), [&field](const auto &group) {
+			return group.names.front() == field.key() && group.enabled != &Mdm::ColumnOptions::changes;
+		}))
+			throw std::runtime_error("A selected standard field is not editable on this module.");
+
+	std::vector<Mdm::OptionalColumnChange> changes;
+	for(const auto &group : groups)
+	{
+		const auto &name = group.names.front();
+		if(!fields.contains(name))
+			continue;
+		const auto options = fields.value(name).toObject();
+		auto *column = table->getColumn(name);
+		const auto enabled = options.value("enabled").toBool(column != nullptr);
+		if(options.contains("mandatory") && (!group.effectivity || !enabled))
+			throw std::runtime_error("Only an enabled effectivity field supports a mandatory setting.");
+
+		const auto mandatory = group.effectivity && enabled ?
+			std::optional<bool>(options.value("mandatory").toBool(column && column->isNotNull())) : std::nullopt;
+		if(enabled != (column != nullptr) || (column && mandatory && column->isNotNull() != *mandatory))
+			changes.push_back({group, enabled, mandatory});
+	}
+	if(changes.empty())
+		return false;
+
+	operations->startOperationChain(true);
+	const auto finish = qScopeGuard([&] { operations->finishOperationChain(); });
+	if(const auto error = Mdm::updateOptionalColumns(model, operations, table, *kind, changes); !error.isEmpty())
+		throw std::runtime_error(error.toUtf8().constData());
+	table->setModified(true);
+	return true;
+}
+
 QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
 {
 	const auto action = request.value("action").toString();
@@ -1062,6 +1121,8 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 			applyIndexEdit(request, target, operations, table);
 		else if(isConstraintEdit(action))
 			applyConstraintEdit(request, target, operations, table);
+		else if(action == "module.standard-fields")
+			changed = applyStandardFields(request, target, operations, table);
 		else if(action == "module.move")
 		{
 			auto *parent = request.contains("parent") ? target->getTable(request.value("parent").toString()) : nullptr;
@@ -1847,6 +1908,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			allowed << "name" << "mnemonic" << "kind" << "description";
 		else if(action == "module.move")
 			allowed << "parent" << "to-root";
+		else if(action == "module.standard-fields")
+			allowed << "spec-json";
 	}
 	else if(isRelationshipEdit(action))
 	{
@@ -2003,6 +2066,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	{
 		if(parser.value("table").isEmpty())
 			return response(base, 2, "invalid_request", "A module is required.");
+		if(action == "module.standard-fields" && !parser.isSet("spec-json"))
+			return response(base, 2, "invalid_request", "A standard fields specification is required.");
 		if(action == "module.update" && !parser.isSet("name") && !parser.isSet("mnemonic") &&
 		   !parser.isSet("description") && !parser.isSet("kind"))
 			return response(base, 2, "invalid_request", "Specify at least one module property to update.");
@@ -2092,6 +2157,11 @@ QJsonObject parseAndRun(const QStringList &arguments)
 				return response(base, 2, "invalid_request", error);
 			if((action == "index.create" || definition.contains("keys")) && definition.value("keys").toArray().isEmpty())
 				return response(base, 2, "invalid_request", "Specify at least one index key.");
+		}
+		else if(action == "module.standard-fields")
+		{
+			if(const auto error = validateStandardFieldsSpec(definition); !error.isEmpty())
+				return response(base, 2, "invalid_request", error);
 		}
 		else if(isConstraintEdit(action))
 		{
