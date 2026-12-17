@@ -93,6 +93,16 @@ void IndexWidget::setAttributes(DatabaseModel *model, OperationList *op_list, Ba
 	elements_tab->setElements<IndexElement>(idx_elems);
 }
 
+void IndexWidget::setDefinition(IndexingType method, const std::vector<IndexElement> &keys,
+								const std::vector<Column *> &include, const QString &predicate, bool unique)
+{
+	indexing_cmb->setCurrentIndex(indexing_cmb->findText(~method));
+	elements_tab->setElements(keys);
+	incl_cols_picker_wgt->setColumns(include);
+	predicate_txt->setPlainText(predicate);
+	unique_chk->setChecked(unique);
+}
+
 void IndexWidget::applyConfiguration()
 {
 	try

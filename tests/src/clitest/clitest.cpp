@@ -883,6 +883,45 @@ void CliTest::editsOpenMdmDiagram() try
 	const auto schema_removed = invoke(schema_remove + preconditions(schema_remove_preview.json));
 	QVERIFY2(schema_removed.exit_code == 0, schema_removed.output.constData());
 	QCOMPARE(schema_removed.json.value("changes"), schema_remove_preview.json.value("changes"));
+
+	const auto index_file = tmp_dir.filePath("index.json");
+	QFile index_specification(index_file);
+	QVERIFY(index_specification.open(QIODevice::WriteOnly));
+	QVERIFY(index_specification.write(R"JSON({
+		"keys": [{"expression": "lower(memo)", "order": "DESC", "nulls": "LAST"}, {"column": "inv_"}],
+		"method": "btree", "include": ["itemCode"], "where": "memo IS NOT NULL", "unique": true
+	})JSON") > 0);
+	index_specification.close();
+	const QStringList index_create {"index.create", "--diagram", path, "--table", "public.invoice",
+									 "--index", "inv_memo_i", "--spec-json", index_file};
+	const auto index_preview = invoke(index_create + QStringList{"--preview"});
+	QVERIFY2(index_preview.exit_code == 0, index_preview.output.constData());
+	QVERIFY(index_preview.output.contains("lower(memo)"));
+	QVERIFY(index_preview.output.contains("memo IS NOT NULL"));
+	const auto index_created = invoke(index_create + preconditions(index_preview.json));
+	QVERIFY2(index_created.exit_code == 0, index_created.output.constData());
+	QCOMPARE(index_created.json.value("changes"), index_preview.json.value("changes"));
+
+	QVERIFY(index_specification.open(QIODevice::WriteOnly | QIODevice::Truncate));
+	QVERIFY(index_specification.write(R"JSON({"include": null, "where": null, "unique": false})JSON") > 0);
+	index_specification.close();
+	const QStringList index_update {"index.update", "--diagram", path, "--table", "public.invoice",
+									 "--index", "inv_memo_i", "--new-name", "inv_search_i", "--spec-json", index_file};
+	const auto index_update_preview = invoke(index_update + QStringList{"--preview"});
+	QVERIFY2(index_update_preview.exit_code == 0, index_update_preview.output.constData());
+	const auto index_updated = invoke(index_update + preconditions(index_update_preview.json));
+	QVERIFY2(index_updated.exit_code == 0, index_updated.output.constData());
+	QCOMPARE(index_updated.json.value("changes"), index_update_preview.json.value("changes"));
+
+	const QStringList index_remove {"index.remove", "--diagram", path, "--table", "public.invoice", "--index", "inv_search_i"};
+	const auto index_remove_preview = invoke(index_remove + QStringList{"--preview"});
+	QVERIFY2(index_remove_preview.exit_code == 0, index_remove_preview.output.constData());
+	QVERIFY(index_remove_preview.output.contains("lower(memo)"));
+	QVERIFY(!index_remove_preview.output.contains("memo IS NOT NULL"));
+	QVERIFY(!index_remove_preview.output.contains("itemCode"));
+	const auto index_removed = invoke(index_remove + preconditions(index_remove_preview.json));
+	QVERIFY2(index_removed.exit_code == 0, index_removed.output.constData());
+	QCOMPARE(index_removed.json.value("changes"), index_remove_preview.json.value("changes"));
 }
 catch(Exception &error)
 {

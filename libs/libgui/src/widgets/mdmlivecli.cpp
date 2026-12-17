@@ -12,6 +12,7 @@
 #include "mdmverification.h"
 #include "modelwidget.h"
 #include "dbobjects/domainwidget.h"
+#include "dbobjects/indexwidget.h"
 #include "dbobjects/schemawidget.h"
 
 #include <QApplication>
@@ -140,6 +141,11 @@ bool isDeclarationEdit(const QString &action)
 {
 	return action == "schema.create" || action == "schema.update" || action == "schema.remove" ||
 		   action == "domain.create" || action == "domain.update" || action == "domain.remove";
+}
+
+bool isIndexEdit(const QString &action)
+{
+	return action == "index.create" || action == "index.update" || action == "index.remove";
 }
 
 bool isReadAction(const QString &action)
@@ -619,6 +625,152 @@ void applyDeclarationEdit(const QJsonObject &request, DatabaseModel *model, Oper
 	editor.applyConfiguration();
 }
 
+QString validateIndexSpec(const QJsonObject &spec)
+{
+	for(auto it = spec.constBegin(); it != spec.constEnd(); ++it)
+	{
+		const auto &key = it.key();
+		const auto &value = it.value();
+		const bool valid = (key == "keys" && value.isArray()) ||
+						   (key == "include" && (value.isArray() || value.isNull())) ||
+						   (key == "unique" && value.isBool()) ||
+						   (key == "method" && value.isString()) ||
+						   (key == "where" && (value.isString() || value.isNull()));
+		if(!valid)
+			return QStringLiteral("Invalid index specification property: %1.").arg(key);
+	}
+	for(const auto &value : spec.value("keys").toArray())
+	{
+		const auto key = value.toObject();
+		if(key.contains("column") == key.contains("expression"))
+			return QStringLiteral("Each index key requires exactly one column or expression.");
+		for(auto it = key.constBegin(); it != key.constEnd(); ++it)
+		{
+			const auto &name = it.key();
+			const auto &property = it.value();
+			if(name != "column" && name != "expression" && name != "order" && name != "nulls" &&
+			   name != "operatorClass" && name != "collation")
+				return QStringLiteral("Unknown index key property: %1.").arg(name);
+			if(property.isNull() && name != "column" && name != "expression")
+				continue;
+			if(!property.isString() || property.toString().trimmed().isEmpty())
+				return QStringLiteral("Index key property %1 requires a value.").arg(name);
+		}
+		const auto order = key.value("order").toString().toLower();
+		const auto nulls = key.value("nulls").toString().toLower();
+		if((!order.isEmpty() && order != "asc" && order != "desc") ||
+		   (!nulls.isEmpty() && nulls != "first" && nulls != "last"))
+			return QStringLiteral("Use ASC or DESC for order and FIRST or LAST for nulls.");
+	}
+	for(const auto &value : spec.value("include").toArray())
+		if(!value.isString() || value.toString().trimmed().isEmpty())
+			return QStringLiteral("Specify included columns by name.");
+	if(spec.contains("method") && !IndexingType::getTypes().contains(spec.value("method").toString().toLower()))
+		return QStringLiteral("The index method is not supported by Modeler.");
+	return {};
+}
+
+void applyIndexEdit(const QJsonObject &request, DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto action = request.value("action").toString();
+	const auto name = identifierName(request.value("index").toString());
+	const auto new_name = identifierName(request.value("new-name").toString(name));
+	auto *index = table->getIndex(name);
+	if(action == "index.create" && index)
+		throw std::runtime_error("An index with the selected name already exists.");
+	if(action != "index.create" && !index)
+		throw MissingMdmObject("The selected index was not found.");
+	if(!name.endsWith("_i") || !new_name.endsWith("_i"))
+		throw std::runtime_error("Select an independent index with an _i suffix.");
+	if(model->isProtected() || table->isProtected() ||
+	   (index && (index->isProtected() || index->isAddedByRelationship())))
+		throw std::runtime_error("The selected object is protected.");
+	if(index && action == "index.remove")
+	{
+		operations->registerObject(index, Operation::ObjRemoved, table->getObjectIndex(index), table);
+		try
+		{
+			table->removeObject(index);
+		}
+		catch(...)
+		{
+			operations->removeLastOperation();
+			throw;
+		}
+		table->setModified(true);
+		return;
+	}
+
+	const auto spec = request.value("spec-json").toObject();
+	const auto method = spec.contains("method") ? IndexingType(spec.value("method").toString().toLower()) :
+												  (index ? index->getIndexingType() : IndexingType(IndexingType::Btree));
+	const auto predicate = spec.value("where").toString(spec.contains("where") || !index ? QString() : index->getPredicate());
+	const auto unique = spec.value("unique").toBool(index && index->getIndexAttribute(Index::Unique));
+	const auto resolveColumn = [table](const QString &identifier) {
+		auto *column = table->getColumn(identifierName(identifier));
+		if(!column)
+			throw MissingMdmObject("An index column was not found on the selected table.");
+		return column;
+	};
+	std::vector<Column *> include;
+	if(spec.contains("include"))
+	{
+		for(const auto &value : spec.value("include").toArray())
+		{
+			auto *column = resolveColumn(value.toString());
+			if(std::find(include.cbegin(), include.cend(), column) != include.cend())
+				throw std::runtime_error("An included index column was repeated.");
+			include.push_back(column);
+		}
+	}
+	else if(index)
+		include = index->getColumns();
+
+	std::vector<IndexElement> keys;
+	if(spec.contains("keys"))
+	{
+		for(const auto &value : spec.value("keys").toArray())
+		{
+			const auto definition = value.toObject();
+			IndexElement key;
+			if(definition.contains("column"))
+				key.setColumn(resolveColumn(definition.value("column").toString()));
+			else
+				key.setExpression(definition.value("expression").toString());
+			const auto order = definition.value("order").toString().toLower();
+			const auto nulls = definition.value("nulls").toString().toLower();
+			key.setSortingEnabled(!order.isEmpty() || !nulls.isEmpty());
+			key.setSortingAttribute(Element::AscOrder, order != "desc");
+			key.setSortingAttribute(Element::NullsFirst, nulls.isEmpty() ? order == "desc" : nulls == "first");
+			if(const auto op_class = definition.value("operatorClass").toString(); !op_class.isEmpty())
+			{
+				auto *object = model->getOperatorClass(op_class);
+				if(!object)
+					throw MissingMdmObject("The index operator class was not found in the model.");
+				key.setOperatorClass(object);
+			}
+			if(const auto collation = definition.value("collation").toString(); !collation.isEmpty())
+			{
+				auto *object = model->getCollation(collation);
+				if(!object)
+					throw MissingMdmObject("The index collation was not found in the model.");
+				key.setCollation(object);
+			}
+			keys.push_back(key);
+		}
+	}
+	else if(index)
+		keys = index->getIndexElements();
+	if(keys.empty())
+		throw std::runtime_error("Specify at least one index key.");
+
+	IndexWidget editor;
+	editor.setAttributes(model, operations, table, index);
+	editor.name_edt->setText(new_name);
+	editor.setDefinition(method, keys, include, predicate, unique);
+	editor.applyConfiguration();
+}
+
 QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
 {
 	const auto action = request.value("action").toString();
@@ -653,6 +805,8 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 			changed = applyRelationshipEdit(request, target, operations);
 		else if(declaration_edit)
 			applyDeclarationEdit(request, target, operations);
+		else if(isIndexEdit(action))
+			applyIndexEdit(request, target, operations, table);
 		else if(action == "module.move")
 		{
 			auto *parent = request.contains("parent") ? target->getTable(request.value("parent").toString()) : nullptr;
@@ -924,7 +1078,8 @@ class LiveCliServer : public QObject
 			return verifyDiagram(request, *diagram, table_name);
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
 		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
-		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action) && !isDeclarationEdit(action))
+		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action) &&
+		   !isDeclarationEdit(action) && !isIndexEdit(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -936,7 +1091,7 @@ class LiveCliServer : public QObject
 			return projectOpenDiagram(request, window, *diagram);
 		if(isRegisterEdit(action))
 			return editRegister(request, *diagram);
-		if(isModuleEdit(action) || isRelationshipEdit(action) || isDeclarationEdit(action))
+		if(isModuleEdit(action) || isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action))
 			return editStructure(request, *diagram, table_name);
 
 		if(action == "diagram.repair")
@@ -1396,7 +1551,7 @@ QJsonObject forward(QJsonObject request)
 	QJsonObject reply;
 	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
 		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
-		isRelationshipEdit(action) || isDeclarationEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
+		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
 	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
 	if(exchange(endpoint, request, reply, timeout) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
@@ -1457,6 +1612,14 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			else
 				allowed << "type" << "mandatory" << "default" << "clear-default" << "spec-json";
 		}
+	}
+	else if(isIndexEdit(action))
+	{
+		allowed = {"diagram", "table", "index", "preview", "if-session", "if-revision"};
+		if(action != "index.remove")
+			allowed << "spec-json";
+		if(action == "index.update")
+			allowed << "new-name";
 	}
 	else if(isProjectionEdit(action))
 		allowed = {"diagram", "connection-info", "roots", "preview", "if-session", "if-revision"};
@@ -1611,6 +1774,47 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		}
 	}
 
+	if(isIndexEdit(action))
+	{
+		if(parser.value("table").trimmed().isEmpty() || parser.value("index").trimmed().isEmpty())
+			return response(base, 2, "invalid_request", "Select a table and an independent index name.");
+		if(action == "index.create" && !parser.isSet("spec-json"))
+			return response(base, 2, "invalid_request", "An index specification is required.");
+		if(action == "index.update" && !parser.isSet("spec-json") && !parser.isSet("new-name"))
+			return response(base, 2, "invalid_request", "Specify at least one index property to update.");
+	}
+
+	if(parser.isSet("spec-json"))
+	{
+		const auto filepath = parser.value("spec-json");
+		QFile input(filepath == "-" ? QString() : filepath);
+		if(!(filepath == "-" ? input.open(stdin, QIODevice::ReadOnly) : input.open(QIODevice::ReadOnly)))
+			return response(base, 8, "io_error", "Could not read the specification.");
+		const auto raw = input.read(RequestLimit + 1);
+		const auto spec = QJsonDocument::fromJson(raw);
+		if(raw.size() > RequestLimit || !spec.isObject())
+			return response(base, 2, "invalid_request", "The specification must be a JSON object.");
+		const auto definition = spec.object();
+		if(isIndexEdit(action))
+		{
+			if(const auto error = validateIndexSpec(definition); !error.isEmpty())
+				return response(base, 2, "invalid_request", error);
+			if((action == "index.create" || definition.contains("keys")) && definition.value("keys").toArray().isEmpty())
+				return response(base, 2, "invalid_request", "Specify at least one index key.");
+		}
+		else
+		{
+			const auto checks = definition.value("checks");
+			if(definition.size() != 1 || (!checks.isObject() && !checks.isNull()))
+				return response(base, 2, "invalid_request", "The domain specification must contain a checks object.");
+			const auto values = checks.toObject();
+			for(auto it = values.constBegin(); it != values.constEnd(); ++it)
+				if(it.key().trimmed().isEmpty() || !it.value().isString() || it.value().toString().trimmed().isEmpty())
+					return response(base, 2, "invalid_request", "A domain check requires a name and a SQL expression.");
+		}
+		request.insert("spec-json", definition);
+	}
+
 	if(isDeclarationEdit(action))
 	{
 		const bool schema = action.startsWith("schema.");
@@ -1625,27 +1829,6 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		   !parser.isSet("type") && !parser.isSet("mandatory") && !parser.isSet("default") &&
 		   !parser.isSet("clear-default") && !parser.isSet("spec-json"))
 			return response(base, 2, "invalid_request", "Specify at least one declaration property to update.");
-		if(parser.isSet("spec-json"))
-		{
-			const auto filepath = parser.value("spec-json");
-			QFile input(filepath == "-" ? QString() : filepath);
-			if(!(filepath == "-" ? input.open(stdin, QIODevice::ReadOnly) : input.open(QIODevice::ReadOnly)))
-				return response(base, 8, "io_error", "Could not read the domain specification.");
-			const auto raw = input.read(RequestLimit + 1);
-			QJsonParseError error;
-			const auto spec = QJsonDocument::fromJson(raw, &error);
-			if(raw.size() > RequestLimit || error.error != QJsonParseError::NoError || !spec.isObject())
-				return response(base, 2, "invalid_request", "The domain specification must be a JSON object.");
-			const auto definition = spec.object();
-			const auto checks = definition.value("checks");
-			if(definition.size() != 1 || (!checks.isObject() && !checks.isNull()))
-				return response(base, 2, "invalid_request", "The domain specification must contain a checks object.");
-			const auto values = checks.toObject();
-			for(auto it = values.constBegin(); it != values.constEnd(); ++it)
-				if(it.key().trimmed().isEmpty() || !it.value().isString() || it.value().toString().trimmed().isEmpty())
-					return response(base, 2, "invalid_request", "A domain check requires a name and a SQL expression.");
-			request.insert("spec-json", definition);
-		}
 	}
 
 	if(isProjectionEdit(action))
@@ -1657,7 +1840,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 
 	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
 	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
-	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) || isDeclarationEdit(action))
+	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) || isDeclarationEdit(action) || isIndexEdit(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);
