@@ -20,6 +20,14 @@
 */
 
 #include <QtTest/QtTest>
+#include <QDirIterator>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScopeGuard>
+#include <algorithm>
+#include "mdmchangeregister.h"
+#include "modelwidget.h"
 #include "pgmodelerunittest.h"
 
 // Runs the fix storing the fixed file path in var, skipping the test when the executable can't run
@@ -60,6 +68,7 @@ class CliTest: public QObject, public PgModelerUnitTest {
 		CliTest() : PgModelerUnitTest(SCHEMASDIR){}
 
 	private slots:
+		void editsOpenMdmDiagram();
 		void fixedModelKeepsSchemaSegmentation();
 		void fixedModelKeepsThresholdSegmentation();
 		void fixedModelKeepsOtherHeaderAttributes();
@@ -67,6 +76,177 @@ class CliTest: public QObject, public PgModelerUnitTest {
 		void fixingModelWithoutSegmentationKeepsItUnsegmented();
 		void objectsAfterIdCommentsAreNotDiscarded();
 };
+
+
+void CliTest::editsOpenMdmDiagram() try
+{
+	const auto path = tmp_dir.filePath("changes.dbm");
+	ModelWidget seed;
+	auto *model = seed.getDatabaseModel();
+	model->createSystemObjects(true);
+	auto *table = new Table;
+	table->setName("invoice");
+	table->setSchema(model->getObject("public", ObjectType::Schema));
+	auto *id = new Column;
+	id->setName("inv_");
+	id->setType(PgSqlType("bigint"));
+	id->setNotNull(true);
+	table->addColumn(id);
+	auto *pk = new Constraint;
+	pk->setName("inv_");
+	pk->setConstraintType(ConstraintType::PrimaryKey);
+	pk->addColumn(id, Constraint::SourceCols);
+	table->addConstraint(pk);
+	model->addTable(table);
+	seed.saveModel(path);
+
+	QFile original(path);
+	QVERIFY(original.open(QIODevice::ReadOnly));
+	const auto saved_before = original.readAll();
+	original.close();
+
+	const auto conf = tmp_dir.filePath("live-cli-conf");
+	const auto work = tmp_dir.filePath("live-cli-tmp");
+	QVERIFY(QDir().mkpath(conf));
+	QVERIFY(QDir().mkpath(work));
+	const QDir templates(GlobalAttributes::getTmplConfigurationPath());
+	QDirIterator files(templates.path(), QDir::Files, QDirIterator::Subdirectories);
+	while(files.hasNext())
+	{
+		const auto source = files.next();
+		const auto target = QDir(conf).filePath(templates.relativeFilePath(source));
+		QVERIFY(QDir().mkpath(QFileInfo(target).absolutePath()));
+		QVERIFY(QFile::copy(source, target));
+	}
+
+	auto env = QProcessEnvironment::systemEnvironment();
+#if defined(Q_OS_WIN)
+	const QString library_path = "PATH";
+#elif defined(Q_OS_MACOS)
+	const QString library_path = "DYLD_LIBRARY_PATH";
+#else
+	const QString library_path = "LD_LIBRARY_PATH";
+#endif
+	env.insert(library_path, QString(CLI_LIBS_PATH) + QDir::listSeparator() + env.value(library_path));
+	env.insert("QT_QPA_PLATFORM", "offscreen");
+	env.insert(GlobalAttributes::EnvConfPath, conf);
+	env.insert(GlobalAttributes::EnvTmpPath, work);
+
+	QProcess editor, duplicate;
+	const auto stop = [](QProcess &process) {
+		if(process.state() == QProcess::NotRunning)
+			return;
+		process.kill();
+		process.waitForFinished(5000);
+	};
+	const auto stop_editors = qScopeGuard([&]() { stop(duplicate); stop(editor); });
+	editor.setProcessEnvironment(env);
+	editor.start(CLI_GUI_BIN, {path});
+	QVERIFY2(editor.waitForStarted(5000), qPrintable(editor.errorString()));
+
+	struct Reply
+	{
+		int exit_code;
+		QJsonObject json;
+		QByteArray output;
+	};
+	const auto invoke = [&](const QStringList &arguments) -> Reply {
+		QProcess cli;
+		cli.setProcessEnvironment(env);
+		cli.start(CLI_BIN, QStringList{"--mdm"} + arguments);
+		if(!cli.waitForFinished(10000))
+		{
+			stop(cli);
+			return {-1, {}, cli.errorString().toUtf8()};
+		}
+		const auto out = cli.readAllStandardOutput();
+		return {cli.exitCode(), QJsonDocument::fromJson(out).object(), out + cli.readAllStandardError()};
+	};
+	const auto waitForDiagrams = [&](qsizetype count) {
+		QElapsedTimer timer;
+		timer.start();
+		while(timer.elapsed() < 15000)
+		{
+			const auto reply = invoke({"diagram.list"});
+			if(reply.exit_code == 0 && reply.json.value("data").toObject().value("diagrams").toArray().size() == count)
+				return true;
+			if(editor.state() == QProcess::NotRunning)
+				return false;
+			QTest::qWait(50);
+		}
+		return false;
+	};
+
+	QVERIFY2(waitForDiagrams(1), editor.readAllStandardError().constData());
+	const QStringList edit {"column.add", "--diagram", path, "--table", "public.invoice", "--column", "itemCode",
+		"--type", "varchar(42)", "--mandatory", "true", "--description", "Item code"};
+	auto oversized = edit;
+	oversized[oversized.indexOf("--type") + 1] = "varchar(10485761)";
+	const auto invalid_type = invoke(oversized + QStringList{"--preview"});
+	QCOMPARE(invalid_type.exit_code, 7);
+
+	const auto preview = invoke(edit + QStringList{"--preview"});
+	QVERIFY2(preview.exit_code == 0, preview.output.constData());
+	QCOMPARE(preview.json.value("mode").toString(), QString("preview"));
+	const auto before = preview.json.value("diagram").toObject();
+	const auto condition = QStringList{"--if-session", before.value("sessionId").toString(),
+		"--if-revision", QString::number(before.value("revision").toInteger())};
+	const auto before_apply = invoke({"diagram.inspect", "--diagram", path, "--table", "public.invoice"});
+	QVERIFY2(before_apply.exit_code == 0, before_apply.output.constData());
+	QVERIFY(!before_apply.output.contains("itemCode"));
+	QCOMPARE(before_apply.json.value("diagram").toObject().value("revision"), before.value("revision"));
+
+	const auto applied = invoke(edit + condition);
+	QVERIFY2(applied.exit_code == 0, applied.output.constData());
+	QCOMPARE(applied.json.value("changes"), preview.json.value("changes"));
+	const auto after = applied.json.value("diagram").toObject();
+	QCOMPARE(after.value("revision").toInteger(), before.value("revision").toInteger() + 1);
+	QVERIFY(after.value("dirty").toBool());
+
+	const auto stale = invoke(edit + condition);
+	QVERIFY2(stale.exit_code == 6, (stale.output + editor.readAllStandardError()).constData());
+	QCOMPARE(stale.json.value("code").toString(), QString("stale_preview"));
+	const auto rejected = invoke(edit + QStringList{"--preview"});
+	QVERIFY2(rejected.exit_code == 7, rejected.output.constData());
+	const auto inspected = invoke({"diagram.inspect", "--diagram", path, "--table", "public.invoice"});
+	QCOMPARE(inspected.exit_code, 0);
+	QVERIFY(inspected.output.contains("itemCode"));
+	QCOMPARE(inspected.json.value("diagram").toObject().value("revision"), after.value("revision"));
+
+	QVERIFY(original.open(QIODevice::ReadOnly));
+	QCOMPARE(original.readAll(), saved_before);
+	original.close();
+
+	duplicate.setProcessEnvironment(env);
+	duplicate.start(CLI_GUI_BIN, {path});
+	QVERIFY2(duplicate.waitForStarted(5000), qPrintable(duplicate.errorString()));
+	QVERIFY2(waitForDiagrams(2), duplicate.readAllStandardError().constData());
+	const QStringList save {"diagram.save", "--diagram", path, "--if-session", after.value("sessionId").toString(),
+		"--if-revision", QString::number(after.value("revision").toInteger())};
+	const auto blocked = invoke(save);
+	QCOMPARE(blocked.exit_code, 5);
+	QCOMPARE(blocked.json.value("data").toObject().value("copies").toArray().size(), 2);
+	stop(duplicate);
+
+	const auto saved = invoke(save);
+	QVERIFY2(saved.exit_code == 0, (saved.output + editor.readAllStandardError()).constData());
+	QVERIFY(!saved.json.value("diagram").toObject().value("dirty").toBool());
+	QVERIFY(original.open(QIODevice::ReadOnly));
+	QVERIFY(original.readAll().contains("itemCode"));
+	original.close();
+
+	DatabaseModel persisted;
+	persisted.createSystemObjects(false);
+	persisted.loadModel(path);
+	const auto entries = persisted.getChangeRegister().entries(false);
+	QVERIFY(std::any_of(entries.cbegin(), entries.cend(), [](const auto &entry) {
+		return entry.object == "itemCode";
+	}));
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
+}
 
 QString CliTest::fixtureFile(const QString &name)
 {

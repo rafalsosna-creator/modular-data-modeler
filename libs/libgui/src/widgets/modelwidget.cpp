@@ -88,6 +88,7 @@
 #include "pgmodelerguiplugin.h"
 #include <QScrollBar>
 #include <QRandomGenerator>
+#include <QUuid>
 #include <cmath>
 
 namespace
@@ -197,7 +198,8 @@ ModelWidget *ModelWidget::src_model {};
 std::vector<BaseObject *> ModelWidget::copied_objects;
 std::vector<BaseObject *> ModelWidget::cut_objects;
 
-ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
+ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent),
+	mdm_edit_session_id(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
 	QFont font;
 	QLabel *label=nullptr;
@@ -931,9 +933,22 @@ ModelWidget::~ModelWidget()
 	break_rel_menu.clear();
 }
 
+QString ModelWidget::addMdmColumn(Table *table, const Mdm::NewColumn &definition)
+{
+	const auto error = Mdm::addColumn(db_model, op_list, table, definition);
+	if(error.isEmpty())
+	{
+		setModified(true);
+		emit s_objectCreated();
+	}
+	return error;
+}
+
 void ModelWidget::setModified(bool value)
 {
 	this->modified = value;
+	if(value)
+		++mdm_edit_revision;
 	if(value && db_model && db_model->getChangeRegister().isEnabled() && !change_register_update_pending)
 	{
 		change_register_update_pending = true;
@@ -4063,6 +4078,8 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 
 		task_prog_wgt.close();
 		setProtected(db_model->isProtected());
+		mdm_edit_session_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		mdm_edit_revision = 0;
 		setModified(false);
 		verifyMdm();
 		if(!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty())
@@ -4424,6 +4441,11 @@ void ModelWidget::saveModelCopy(const QString &filename)
 
 void ModelWidget::saveModel(const QString &filename)
 {
+	saveModel(filename, true);
+}
+
+void ModelWidget::saveModel(const QString &filename, bool show_progress)
+{
 	TaskProgressWidget task_prog_wgt(this);
 	QString bkpfile;
 	QFileInfo fi(filename);
@@ -4431,9 +4453,12 @@ void ModelWidget::saveModel(const QString &filename)
 
 	try
 	{
-		connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
-		task_prog_wgt.setWindowTitle(tr("Saving database model"));
-		task_prog_wgt.show();
+		if(show_progress)
+		{
+			connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
+			task_prog_wgt.setWindowTitle(tr("Saving database model"));
+			task_prog_wgt.show();
+		}
 
 		/* If the original file exists we need to make a backup first to avoid
 		 * data loss so we can recover it in case of saving failures */

@@ -40,7 +40,7 @@
 #include "newobjectoverlaywidget.h"
 #include "layerswidget.h"
 
-namespace Mdm { enum class ColumnField; }
+namespace Mdm { enum class ColumnField; struct NewColumn; }
 
 class PgModelerGuiPlugin;
 class CodePreviewWidget;
@@ -77,6 +77,9 @@ class __libgui ModelWidget: public QWidget {
 		NewObjectOverlayWidget *new_obj_overlay_wgt;
 
 		LayersWidget *layers_wgt;
+
+		QString mdm_edit_session_id;
+		qint64 mdm_edit_revision = 0;
 
 		//! \brief Current zoom aplied to the scene
 		double current_zoom;
@@ -754,6 +757,10 @@ class __libgui ModelWidget: public QWidget {
 		//! \brief Returns the operation list used by database model
 		OperationList *getOperationList();
 
+		QString addMdmColumn(Table *table, const Mdm::NewColumn &definition);
+		const QString &mdmEditSessionId() const { return mdm_edit_session_id; }
+		qint64 mdmEditRevision() const { return mdm_edit_revision; }
+
 		//! \brief Returns the currently selected list of objects
 		std::vector<BaseObject *> getSelectedObjects();
 
@@ -1032,6 +1039,7 @@ class __libgui ModelWidget: public QWidget {
 		 * an extra save+reload round-trip. Defaults to no use of suggestion. */
 		void loadModel(const QString &filename, bool check_alt_seg_mode = false);
 		void saveModel(const QString &filename);
+		void saveModel(const QString &filename, bool show_progress);
 		void saveModel();
 		void saveModelCopy(const QString &filename);
 

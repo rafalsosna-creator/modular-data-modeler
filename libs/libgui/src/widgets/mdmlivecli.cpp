@@ -1,0 +1,497 @@
+/* Modular Data Modeling support for pgModeler. Licensed under GPL-3.0. */
+#include "mdmlivecli.h"
+#include "mainwindow.h"
+#include "mdmcolumnform.h"
+#include "mdmstandardcolumns.h"
+#include "modelwidget.h"
+
+#include <QApplication>
+#include <QCommandLineParser>
+#include <QDateTime>
+#include <QDeadlineTimer>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QScopedValueRollback>
+#include <QPointer>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUuid>
+#include <cstdio>
+
+namespace
+{
+constexpr int TimeoutMs = 3000;
+constexpr qsizetype RequestLimit = 1024 * 1024;
+
+QString sessionDirectory()
+{
+	const auto config = qEnvironmentVariable("PGMODELER_CONF_PATH");
+	if(!config.isEmpty())
+		return QDir(config).filePath("mdm-sessions");
+	const auto base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+	return QDir(base).filePath("pgmodeler/mdm-sessions");
+}
+
+QString canonicalPath(const QString &path)
+{
+	if(path.isEmpty())
+		return {};
+	const QFileInfo file(path);
+	const auto canonical = file.canonicalFilePath();
+	return canonical.isEmpty() ? file.absoluteFilePath() : canonical;
+}
+
+bool samePath(const QString &left, const QString &right)
+{
+#ifdef Q_OS_WIN
+	return left.compare(right, Qt::CaseInsensitive) == 0;
+#else
+	return left == right;
+#endif
+}
+
+QJsonObject describeDiagram(ModelWidget &diagram)
+{
+	return {{"path", canonicalPath(diagram.getFilename())},
+			{"sessionId", diagram.mdmEditSessionId()}, {"revision", diagram.mdmEditRevision()},
+			{"dirty", diagram.isModified()}};
+}
+
+QJsonObject response(const QJsonObject &request, int exit_code, const QString &code, const QString &message = {},
+					 ModelWidget *diagram = nullptr)
+{
+	const QString action = request.value("action").toString();
+	const auto mode = request.value("preview").toBool() ? "preview" :
+					  action == "diagram.list" || action == "diagram.inspect" ? "read" : "apply";
+	QJsonArray diagnostics;
+	if(!message.isEmpty())
+		diagnostics.append(QJsonObject{{"severity", "error"}, {"code", code}, {"message", message}});
+	return {{"schemaVersion", 1}, {"action", action.isEmpty() ? QJsonValue() : QJsonValue(action)},
+			{"mode", action.isEmpty() ? QJsonValue() : QJsonValue(mode)}, {"ok", exit_code == 0}, {"code", code},
+			{"diagram", diagram ? QJsonValue(describeDiagram(*diagram)) : QJsonValue()},
+			{"changes", QJsonArray()}, {"diagnostics", diagnostics}, {"data", QJsonObject()},
+			{"exitCode", exit_code}};
+}
+
+QByteArray frame(const QJsonObject &object)
+{
+	return QJsonDocument(object).toJson(QJsonDocument::Compact) + '\n';
+}
+
+QJsonObject describeColumn(Column &column)
+{
+	return {{"type", *column.getType()}, {"mandatory", column.isNotNull()},
+			{"description", column.getDiagramDescription()}, {"default", column.getDefaultValue()}};
+}
+
+class LiveCliServer : public QObject
+{
+	MainWindow &window;
+	QLocalServer server;
+	QString registration;
+	qint64 last_active = QDateTime::currentMSecsSinceEpoch();
+	bool processing = false;
+
+	bool eventFilter(QObject *watched, QEvent *event) override
+	{
+		if(watched == &window && event->type() == QEvent::WindowActivate)
+			last_active = QDateTime::currentMSecsSinceEpoch();
+		return QObject::eventFilter(watched, event);
+	}
+
+	QJsonObject dispatch(const QJsonObject &request)
+	{
+		const auto action = request.value("action").toString();
+		if(action == "diagram.list")
+		{
+			QJsonArray diagrams;
+			for(int i = 0; i < window.getModelCount(); ++i)
+			{
+				auto *model = window.getModel(i);
+				auto info = describeDiagram(*model);
+				const bool active = model == window.getCurrentModel();
+				info.insert("active", active);
+				info.insert("focused", active && window.isActiveWindow());
+				info.insert("lastActive", active ? last_active : 0);
+				diagrams.append(info);
+			}
+			auto result = response(request, 0, "ok");
+			result.insert("data", QJsonObject{{"diagrams", diagrams}});
+			return result;
+		}
+
+		if(processing || QApplication::activeModalWidget())
+			return response(request, 3, "modeler_unavailable", "Modeler is busy or a dialog is open.");
+		const QScopedValueRollback<bool> operation(processing, true);
+		ModelWidget *diagram = nullptr;
+		const auto session = request.value("targetSession").toString();
+		const auto path = request.value("path").toString();
+		int copies = 0;
+		for(int i = 0; i < window.getModelCount(); ++i)
+		{
+			auto *candidate = window.getModel(i);
+			if(candidate->mdmEditSessionId() == session)
+				diagram = candidate;
+			if(!path.isEmpty() && samePath(canonicalPath(candidate->getFilename()), path))
+				++copies;
+		}
+		if(copies > 1)
+			return response(request, 5, "duplicate_diagram", "Leave exactly one copy of the diagram open.");
+		if(!diagram || !samePath(canonicalPath(diagram->getFilename()), path))
+			return response(request, 6, "stale_preview", "The diagram session has changed.");
+
+		auto *model = diagram->getDatabaseModel();
+		const auto table_name = request.value("table").toString();
+		auto *table = table_name.isEmpty() ? nullptr : dynamic_cast<Table *>(model->getObject(table_name, ObjectType::Table));
+		if(!table_name.isEmpty() && !table)
+			return response(request, 4, "object_not_found", "The selected table was not found.", diagram);
+
+		if(action == "diagram.inspect")
+		{
+			QJsonArray tables;
+			for(auto *object : *model->getObjectList(ObjectType::Table))
+			{
+				auto *current = static_cast<Table *>(object);
+				if(table && current != table)
+					continue;
+				QJsonArray columns;
+				for(unsigned i = 0; i < current->getColumnCount(); ++i)
+				{
+					auto *field = current->getColumn(i);
+					auto definition = describeColumn(*field);
+					definition.insert("name", field->getName());
+					columns.append(definition);
+				}
+				tables.append(QJsonObject{{"name", current->getSignature()}, {"columns", columns}});
+			}
+			auto result = response(request, 0, "ok", {}, diagram);
+			result.insert("data", QJsonObject{{"tables", tables}});
+			return result;
+		}
+
+		if(action != "diagram.save" && action != "column.add")
+			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
+
+		const bool preview = request.value("preview").toBool();
+		if(!preview && (request.value("if-session").toString() != diagram->mdmEditSessionId() ||
+					   request.value("if-revision").toInteger(-1) != diagram->mdmEditRevision()))
+			return response(request, 6, "stale_preview", "The diagram revision no longer matches.", diagram);
+
+		if(action == "diagram.save")
+		{
+			if(preview || diagram->getFilename().isEmpty())
+				return response(request, 8, "save_conflict", "A diagram file path is required for saving.", diagram);
+			try
+			{
+				diagram->saveModel(diagram->getFilename(), false);
+				return response(request, 0, "ok", {}, diagram);
+			}
+			catch(Exception &error)
+			{
+				return response(request, 8, "io_error", error.getErrorMessage(), diagram);
+			}
+		}
+
+		if(!table || !request.value("column").isString() || !request.value("type").isString())
+			return response(request, 2, "invalid_request", "A table, column and type are required.", diagram);
+
+		try
+		{
+			Mdm::NewColumn definition {request.value("column").toString(),
+				PgSqlType::parseString(request.value("type").toString()), request.value("mandatory").toBool(),
+				request.value("description").toString(), request.value("default").toString()};
+			const auto failure = Mdm::prepareNewColumn(model, table, definition);
+			if(!failure.isEmpty())
+				return response(request, 7, "validation_rejected", failure, diagram);
+			if(Mdm::standardColumnKind(table) == Mdm::TableKind::Dictionary && definition.name == "ordinal")
+				return response(request, 2, "invalid_request", "This CLI operation does not yet support generated ordinal constraints.", diagram);
+
+			QJsonObject after {{"type", *definition.type}, {"mandatory", definition.mandatory},
+							   {"description", definition.description}, {"default", definition.default_value}};
+			if(!preview)
+			{
+				const auto failure = diagram->addMdmColumn(table, definition);
+				if(!failure.isEmpty())
+					return response(request, 7, "validation_rejected", failure, diagram);
+				after = describeColumn(*table->getColumn(definition.name));
+			}
+
+			auto result = response(request, 0, "ok", {}, diagram);
+			result.insert("changes", QJsonArray{QJsonObject{{"operation", "create"}, {"kind", "column"},
+				{"table", table->getSignature()}, {"name", definition.name}, {"before", QJsonValue()}, {"after", after}}});
+			return result;
+		}
+		catch(Exception &error)
+		{
+			return response(request, 7, "validation_rejected", error.getErrorMessage(), diagram);
+		}
+	}
+
+	void acceptConnections()
+	{
+		while(auto *socket = server.nextPendingConnection())
+		{
+			connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+			QTimer::singleShot(TimeoutMs * 3, socket, &QLocalSocket::abort);
+			socket->setReadBufferSize(RequestLimit + 1);
+			auto readRequest = [this, socket]() {
+				if(socket->bytesAvailable() > RequestLimit)
+				{
+					socket->disconnectFromServer();
+					return;
+				}
+				if(!socket->canReadLine())
+					return;
+				QObject::disconnect(socket, nullptr, this, nullptr);
+				const auto request = QJsonDocument::fromJson(socket->readLine()).object();
+				const QPointer<QLocalSocket> connection(socket);
+				QMetaObject::invokeMethod(this, [this, connection, request]() {
+					if(!connection)
+						return;
+					QJsonObject result;
+					try
+					{
+						result = dispatch(request);
+					}
+					catch(Exception &error)
+					{
+						result = response(request, 1, "internal_error", error.getErrorMessage());
+					}
+					if(connection)
+					{
+						connection->write(frame(result));
+						connection->flush();
+					}
+				}, Qt::QueuedConnection);
+			};
+			connect(socket, &QLocalSocket::readyRead, this, readRequest);
+			readRequest();
+		}
+	}
+
+public:
+	explicit LiveCliServer(MainWindow &window) : QObject(&window), window(window)
+	{
+		const auto directory = sessionDirectory();
+		if(!QDir().mkpath(directory))
+			return;
+
+		const auto name = QStringLiteral("pgmodeler-mdm-") + QUuid::createUuid().toString(QUuid::Id128);
+		server.setSocketOptions(QLocalServer::UserAccessOption);
+		if(!server.listen(name))
+			return;
+
+		QFile entry(QDir(directory).filePath(name + ".session"));
+		if(!entry.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+		{
+			server.close();
+			return;
+		}
+		registration = entry.fileName();
+		window.installEventFilter(this);
+		connect(&window, &MainWindow::s_currentModelChanged, this, [this]() { last_active = QDateTime::currentMSecsSinceEpoch(); });
+		connect(&server, &QLocalServer::newConnection, this, [this]() { acceptConnections(); });
+	}
+
+	~LiveCliServer() override
+	{
+		if(!registration.isEmpty())
+			QFile::remove(registration);
+	}
+};
+
+enum class ExchangeStatus { Ok, Absent, Failed };
+
+ExchangeStatus exchange(const QString &endpoint, const QJsonObject &request, QJsonObject &reply)
+{
+	QLocalSocket socket;
+	QDeadlineTimer deadline(TimeoutMs);
+	socket.connectToServer(endpoint);
+	if(!socket.waitForConnected(TimeoutMs))
+	{
+		if(socket.error() == QLocalSocket::ServerNotFoundError || socket.error() == QLocalSocket::ConnectionRefusedError)
+			return ExchangeStatus::Absent;
+		return ExchangeStatus::Failed;
+	}
+	if(socket.write(frame(request)) < 0)
+		return ExchangeStatus::Failed;
+	while(socket.bytesToWrite() > 0)
+		if(deadline.hasExpired() || !socket.waitForBytesWritten(static_cast<int>(deadline.remainingTime())))
+			return ExchangeStatus::Failed;
+	QByteArray answer;
+	while(true)
+	{
+		answer += socket.readAll();
+		if(answer.endsWith('\n'))
+			break;
+		if(deadline.hasExpired() || !socket.waitForReadyRead(static_cast<int>(deadline.remainingTime())))
+		{
+			answer += socket.readAll();
+			break;
+		}
+	}
+	reply = QJsonDocument::fromJson(answer).object();
+	return reply.value("exitCode").isDouble() ? ExchangeStatus::Ok : ExchangeStatus::Failed;
+}
+
+QJsonObject forward(QJsonObject request)
+{
+	QJsonArray diagrams;
+	QStringList endpoints;
+	const auto directory = QDir(sessionDirectory());
+	for(const auto &entry : directory.entryInfoList({"pgmodeler-mdm-*.session"}, QDir::Files | QDir::NoSymLinks))
+	{
+		const auto endpoint = entry.completeBaseName();
+		QJsonObject reply;
+		const auto status = exchange(endpoint, {{"action", "diagram.list"}}, reply);
+		if(status == ExchangeStatus::Absent)
+		{
+			QFile::remove(entry.absoluteFilePath());
+			continue;
+		}
+		if(status == ExchangeStatus::Failed || !reply.value("ok").toBool())
+			return response(request, 3, "transport_timeout", "Could not check the open Modeler instances.");
+		for(const auto &diagram : reply.value("data").toObject().value("diagrams").toArray())
+		{
+			auto described = diagram.toObject();
+			described.insert("instanceId", endpoint);
+			diagrams.append(described);
+			endpoints.append(endpoint);
+		}
+	}
+
+	if(request.value("action").toString() == "diagram.list")
+	{
+		auto result = response(request, 0, "ok");
+		result.insert("data", QJsonObject{{"diagrams", diagrams}});
+		return result;
+	}
+
+	const auto requested = canonicalPath(request.value("diagram").toString());
+	qsizetype selected = -1;
+	for(qsizetype i = 0; i < diagrams.size(); ++i)
+	{
+		const auto candidate = diagrams.at(i).toObject();
+		if(!requested.isEmpty())
+		{
+			if(samePath(candidate.value("path").toString(), requested))
+				selected = i;
+		}
+		else if(candidate.value("active").toBool())
+		{
+			const auto current = diagrams.at(selected < 0 ? i : selected).toObject();
+			if(selected < 0 || (candidate.value("focused").toBool() && !current.value("focused").toBool()) ||
+			   (candidate.value("focused") == current.value("focused") &&
+				candidate.value("lastActive").toInteger() > current.value("lastActive").toInteger()))
+				selected = i;
+		}
+	}
+	if(selected < 0)
+		return response(request, 4, "diagram_not_found", "Open the target diagram in Modeler.");
+
+	const auto target = diagrams.at(selected).toObject();
+	const auto path = target.value("path").toString();
+	QJsonArray copies;
+	if(!path.isEmpty())
+	{
+		for(const auto &diagram : diagrams)
+			if(samePath(diagram.toObject().value("path").toString(), path))
+				copies.append(diagram);
+	}
+	if(copies.size() > 1)
+	{
+		auto result = response(request, 5, "duplicate_diagram", "Leave exactly one copy of the diagram open.");
+		result.insert("data", QJsonObject{{"copies", copies}});
+		return result;
+	}
+
+	request.insert("targetSession", target.value("sessionId"));
+	request.insert("path", path);
+	QJsonObject reply;
+	if(exchange(endpoints.at(selected), request, reply) != ExchangeStatus::Ok)
+		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
+	return reply;
+}
+
+QJsonObject parseAndRun(const QStringList &arguments)
+{
+	const auto action = arguments.value(0);
+	const QJsonObject base {{"action", action}};
+	QStringList allowed;
+	if(action == "diagram.inspect")
+		allowed = {"diagram", "table"};
+	else if(action == "diagram.save")
+		allowed = {"diagram", "if-session", "if-revision"};
+	else if(action == "column.add")
+		allowed = {"diagram", "table", "column", "type", "mandatory", "description", "default", "preview", "if-session", "if-revision"};
+	else if(action != "diagram.list")
+		return response(base, 2, "invalid_request", "This MDM action is not available.");
+
+	QCommandLineParser parser;
+	for(const auto &flag : allowed)
+	{
+		QCommandLineOption option(flag);
+		if(flag != "preview")
+			option.setValueName("value");
+		parser.addOption(option);
+	}
+	if(!parser.parse(arguments) || !parser.positionalArguments().isEmpty())
+		return response(base, 2, "invalid_request", parser.errorText().isEmpty() ? "Unexpected positional argument." : parser.errorText());
+
+	QJsonObject request = base;
+	for(const auto &flag : parser.optionNames())
+	{
+		if(parser.optionNames().count(flag) > 1)
+			return response(base, 2, "invalid_request", "Parameters must not be repeated.");
+		if(flag == "preview")
+			request.insert(flag, true);
+		else
+			request.insert(flag, parser.value(flag));
+	}
+	if(request.contains("mandatory"))
+	{
+		const auto value = request.value("mandatory").toString();
+		if(value != "true" && value != "false")
+			return response(base, 2, "invalid_request", "Mandatory must be true or false.");
+		request.insert("mandatory", value == "true");
+	}
+	if(action == "column.add" && (parser.value("table").isEmpty() || parser.value("column").isEmpty() || parser.value("type").isEmpty()))
+		return response(base, 2, "invalid_request", "A table, column and type are required.");
+
+	if(action == "column.add" || action == "diagram.save")
+	{
+		bool valid = false;
+		const auto revision = parser.value("if-revision").toLongLong(&valid);
+		const bool preview = request.value("preview").toBool();
+		if(preview && (request.contains("if-session") || request.contains("if-revision")))
+			return response(request, 2, "invalid_request", "Preview and apply preconditions are mutually exclusive.");
+		if(!preview)
+		{
+			if(parser.value("if-session").isEmpty() || !valid || revision < 0)
+				return response(request, 2, "invalid_request", "A diagram session and revision are required.");
+			request.insert("if-revision", revision);
+		}
+	}
+	return forward(request);
+}
+}
+
+void Mdm::startLiveCli(MainWindow &window)
+{
+	new LiveCliServer(window);
+}
+
+int Mdm::runLiveCli(const QStringList &arguments)
+{
+	auto result = parseAndRun(arguments);
+	const auto exit_code = result.take("exitCode").toInt(1);
+	const auto bytes = frame(result);
+	std::fwrite(bytes.constData(), 1, static_cast<size_t>(bytes.size()), stdout);
+	return exit_code;
+}

@@ -25,6 +25,9 @@
 namespace
 {
 
+constexpr int MaxVarcharLength = 10 * 1024 * 1024;
+constexpr int MaxNumericPrecision = 1000;
+
 const QStringList StandardColumnTypes {"smallint", "integer", "bigint", "numeric", "boolean", "text",
 									   "varchar", "date", "time", "timestamptz", "uuid", "bytea"};
 
@@ -199,6 +202,96 @@ bool Mdm::canEditColumn(Column *column)
 			!fixedColumnDefinition(owner, source->getName());
 }
 
+QString Mdm::prepareNewColumn(DatabaseModel *model, Table *table, NewColumn &definition)
+{
+	if(!canAddColumn(table) || model->isProtected())
+		return tr("The module is protected or unavailable.");
+
+	definition.name = definition.name.trimmed();
+	if(!validColumnName(definition.name) || definition.name.size() > BaseObject::ObjectNameMaxLength)
+		return tr("Use camelCase without underscores for the column name.");
+	if(table->getColumn(definition.name))
+		return tr("A column with this name already exists.");
+
+	const auto kind = standardColumnKind(table);
+	if(isRequiredDictionaryColumn(kind, definition.name))
+	{
+		definition.mandatory = true;
+		if(definition.name == "ordinal")
+		{
+			if(!definition.default_value.isEmpty())
+				return tr("The modeling standard defines this column.");
+			definition.type = table->getPrimaryKey()->getColumn(0, Constraint::SourceCols)->getType().getAliasType();
+		}
+		else
+			definition.type = PgSqlType("boolean");
+	}
+
+	const auto effectivity_type = effectivityColumnType(kind, definition.name);
+	if(!effectivity_type.isEmpty())
+	{
+		QStringList names {definition.name};
+		for(const auto &name : effectivityColumns())
+			if(table->getColumn(name))
+				names << name;
+		if(mixesEffectivityTypes(names))
+			return tr("Choose Date or Dati effectivity columns for this module.");
+		definition.type = PgSqlType(effectivity_type);
+	}
+
+	const auto type_name = definition.type.getTypeName(false);
+	if((type_name == "varchar" || type_name == "character varying") && definition.type.getLength() > MaxVarcharLength)
+		return tr("%1 must be an integer from %2 to %3.").arg(tr("Length")).arg(1).arg(MaxVarcharLength);
+	if((type_name == "numeric" || type_name == "decimal") && definition.type.getLength() > MaxNumericPrecision)
+		return tr("%1 must be an integer from %2 to %3.").arg(tr("Precision")).arg(1).arg(MaxNumericPrecision);
+
+	return {};
+}
+
+QString Mdm::addColumn(DatabaseModel *model, OperationList *operations, Table *table, NewColumn definition)
+{
+	if(const auto failure = prepareNewColumn(model, table, definition); !failure.isEmpty())
+		return failure;
+
+	auto column = std::make_unique<Column>();
+	try
+	{
+		const auto kind = standardColumnKind(table);
+		if(kind == TableKind::Dictionary && definition.name == "ordinal")
+		{
+			const std::vector<OptionalColumnChange> changes {{{{"ordinal"}, {}, &ColumnOptions::ordinal}, true}};
+			const bool own_chain = !operations->isOperationChainStarted();
+			if(own_chain)
+				operations->startOperationChain();
+			const auto finish = qScopeGuard([&]() { if(own_chain) operations->finishOperationChain(); });
+			const auto failure = updateOptionalColumns(model, operations, table, *kind, changes);
+			if(!failure.isEmpty())
+				return failure;
+			table->getColumn(definition.name)->setDiagramDescription(definition.description);
+		}
+		else
+		{
+			column->setName(definition.name);
+			column->setDiagramDescription(definition.description);
+			column->setType(definition.type);
+			column->setNotNull(definition.mandatory);
+			if(!definition.default_value.isEmpty())
+				column->setDefaultValue(definition.default_value);
+			table->addColumn(column.get());
+			operations->registerObject(column.get(), Operation::ObjCreated, -1, table);
+			column.release();
+		}
+		table->setModified(true);
+		return {};
+	}
+	catch(Exception &failure)
+	{
+		if(column && column->getParentTable() == table && table->getColumn(definition.name) == column.get())
+			table->removeObject(column.get());
+		return failure.getErrorMessage();
+	}
+}
+
 Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
 {
 	QDialog form(parent);
@@ -220,11 +313,11 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	type.setCurrentText(QStringLiteral("varchar"));
 	QLineEdit length, precision, scale;
 	length.setObjectName(QStringLiteral("mdm_column_length"));
-	length.setValidator(new QIntValidator(1, 10 * 1024 * 1024, &length));
+	length.setValidator(new QIntValidator(1, MaxVarcharLength, &length));
 	precision.setObjectName(QStringLiteral("mdm_column_precision"));
-	precision.setValidator(new QIntValidator(1, 1000, &precision));
+	precision.setValidator(new QIntValidator(1, MaxNumericPrecision, &precision));
 	scale.setObjectName(QStringLiteral("mdm_column_scale"));
-	scale.setValidator(new QIntValidator(0, 1000, &scale));
+	scale.setValidator(new QIntValidator(0, MaxNumericPrecision, &scale));
 	const auto kind = standardColumnKind(table);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, [&](const QString &text) {
 		const auto column_name = text.trimmed();
@@ -283,38 +376,7 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 		return false;
 	};
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
-		const auto column_name = name.text().trimmed();
-		if(!canAddColumn(table) || model->isProtected())
-		{
-			error.setText(tr("The module is protected or unavailable."));
-			return;
-		}
-		if(!validColumnName(column_name))
-		{
-			error.setText(tr("Use camelCase without underscores for the column name."));
-			return;
-		}
-		if(table->getColumn(column_name))
-		{
-			error.setText(tr("A column with this name already exists."));
-			return;
-		}
-		const bool required = isRequiredDictionaryColumn(kind, column_name);
-		const auto effectivity_type = effectivityColumnType(kind, column_name);
-		if(!effectivity_type.isEmpty())
-		{
-			QStringList names {column_name};
-			for(const auto &name : effectivityColumns())
-				if(table->getColumn(name))
-					names << name;
-			if(mixesEffectivityTypes(names))
-			{
-				error.setText(tr("Choose Date or Dati effectivity columns for this module."));
-				return;
-			}
-		}
-		const auto type_name = required && column_name == "activeFlag" ? QStringLiteral("boolean") :
-								effectivity_type.isEmpty() ? type.currentText() : effectivity_type;
+		const auto type_name = type.currentText();
 		if(type_name == "varchar" && !valid_parameter(length, length_label))
 			return;
 		const int precision_value = precision.validator()->locale().toInt(precision.text());
@@ -336,28 +398,8 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 				return;
 			}
 		}
-		auto column = std::make_unique<Column>();
 		try
 		{
-			if(required && column_name == "ordinal")
-			{
-				const std::vector<OptionalColumnChange> changes {{{{"ordinal"}, {}, &ColumnOptions::ordinal}, true}};
-				operations->startOperationChain();
-				const auto finish = qScopeGuard([&]() { operations->finishOperationChain(); });
-				const auto failure = updateOptionalColumns(model, operations, table, *kind, changes);
-				if(!failure.isEmpty())
-				{
-					error.setText(failure);
-					return;
-				}
-				table->getColumn(column_name)->setDiagramDescription(description.toPlainText());
-				table->setModified(true);
-				result = ColumnDialogResult::Created;
-				form.accept();
-				return;
-			}
-			column->setName(column_name);
-			column->setDiagramDescription(description.toPlainText());
 			auto column_type = PgSqlType::parseString(type_name);
 			if(type_name == "varchar")
 				column_type.setLength(length.validator()->locale().toInt(length.text()));
@@ -366,19 +408,18 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 				column_type.setLength(precision_value);
 				column_type.setPrecision(scale_value);
 			}
-			column->setType(column_type);
-			column->setNotNull(required || !optional.isChecked());
-			table->addColumn(column.get());
-			operations->registerObject(column.get(), Operation::ObjCreated, -1, table);
-			column.release();
-			table->setModified(true);
+			const auto failure = addColumn(model, operations, table,
+										   {name.text(), column_type, !optional.isChecked(), description.toPlainText(), {}});
+			if(!failure.isEmpty())
+			{
+				error.setText(failure);
+				return;
+			}
 			result = ColumnDialogResult::Created;
 			form.accept();
 		}
 		catch(Exception &failure)
 		{
-			if(column && column->getParentTable() == table && table->getColumn(column_name) == column.get())
-				table->removeObject(column.get());
 			error.setText(failure.getErrorMessage());
 		}
 	});

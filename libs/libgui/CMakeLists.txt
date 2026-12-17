@@ -110,6 +110,7 @@ set(SOURCES
     src/widgets/mdmmoduleform.cpp src/widgets/mdmmoduleform.h
     src/widgets/mdmexternalform.cpp src/widgets/mdmexternalform.h
     src/widgets/mdmcolumnform.cpp src/widgets/mdmcolumnform.h
+    src/widgets/mdmlivecli.cpp src/widgets/mdmlivecli.h
     src/widgets/mdmconstraintform.cpp src/widgets/mdmconstraintform.h
     src/widgets/mdmrelationshipform.cpp src/widgets/mdmrelationshipform.h
     src/widgets/mdmstandardcolumns.cpp src/widgets/mdmstandardcolumns.h
@@ -253,7 +254,7 @@ pgm_add_library(gui
 
 pgm_inc_priv_core_sources(${PGM_TARGET} ON)
 
-target_link_libraries(gui PRIVATE Qt6::Core)
+target_link_libraries(gui PRIVATE Qt6::Core Qt6::Network)
 
 target_sources(gui
 	PRIVATE

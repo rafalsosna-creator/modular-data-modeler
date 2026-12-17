@@ -84,6 +84,7 @@
 #include "relmarkeritem.h"
 #include "objectsscene.h"
 #include "operationlist.h"
+#include "operationlistwidget.h"
 #include "permission.h"
 #include "sequence.h"
 #include "basegraphicobject.h"
@@ -5783,9 +5784,16 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 	add_column("unrestricted", "numeric", 0, 0);
 	add_column("createdTime", "time", 0, 0);
 	add_column("paidDati", "timestamptz", 0, 0);
-	widget.getOperationList()->undoOperation();
+	OperationListWidget history;
+	history.setModel(&widget);
+	const auto before_undo = widget.mdmEditRevision();
+	history.undoOperation();
 	QVERIFY(!table->getColumn("paidDati"));
-	widget.getOperationList()->redoOperation();
+	QVERIFY(widget.mdmEditRevision() > before_undo);
+	const auto before_redo = widget.mdmEditRevision();
+	history.redoOperation();
+	QVERIFY(table->getColumn("paidDati"));
+	QVERIFY(widget.mdmEditRevision() > before_redo);
 	const auto check_types = [](Table *invoice) {
 		QVERIFY(invoice);
 		const std::pair<QString, PgSqlType> expected[] {
@@ -5812,7 +5820,9 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 	verifyUpstreamMdmExport(file, false);
 	ModelWidget restored;
 	restored.getDatabaseModel()->createSystemObjects(false);
+	const auto previous_session = restored.mdmEditSessionId();
 	restored.loadModel(file);
+	QVERIFY(restored.mdmEditSessionId() != previous_session);
 	check_types(restored.getDatabaseModel()->getTable("public.invoice"));
 }
 catch(Exception &error)

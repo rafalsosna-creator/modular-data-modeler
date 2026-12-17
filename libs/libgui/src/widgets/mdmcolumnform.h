@@ -2,6 +2,8 @@
 #ifndef MDMCOLUMNFORM_H
 #define MDMCOLUMNFORM_H
 
+#include "pgsqltypes/pgsqltype.h"
+
 class DatabaseModel;
 class Column;
 class OperationList;
@@ -11,6 +13,18 @@ class QString;
 
 namespace Mdm
 {
+
+struct NewColumn
+{
+	QString name;
+	PgSqlType type;
+	bool mandatory = false;
+	QString description;
+	QString default_value;
+};
+
+QString prepareNewColumn(DatabaseModel *model, Table *table, NewColumn &definition);
+QString addColumn(DatabaseModel *model, OperationList *operations, Table *table, NewColumn definition);
 
 enum class ColumnDialogResult { Cancelled, Created, Advanced };
 enum class ColumnField { Optionality, Name, Type };
