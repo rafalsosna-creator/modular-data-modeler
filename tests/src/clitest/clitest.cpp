@@ -922,6 +922,53 @@ void CliTest::editsOpenMdmDiagram() try
 	const auto index_removed = invoke(index_remove + preconditions(index_remove_preview.json));
 	QVERIFY2(index_removed.exit_code == 0, index_removed.output.constData());
 	QCOMPARE(index_removed.json.value("changes"), index_remove_preview.json.value("changes"));
+
+	const auto compareEdit = [&](const QStringList &arguments, const QList<QByteArray> &expected) {
+		const auto preview = invoke(arguments + QStringList{"--preview"});
+		QVERIFY2(preview.exit_code == 0, preview.output.constData());
+		const auto applied = invoke(arguments + preconditions(preview.json));
+		QVERIFY2(applied.exit_code == 0, applied.output.constData());
+		QCOMPARE(applied.json.value("changes"), preview.json.value("changes"));
+		for(const auto &value : expected)
+			QVERIFY2(preview.output.contains(value), preview.output.constData());
+	};
+	const QStringList invoice_table {"--diagram", path, "--table", "public.invoice"};
+	const QStringList check_name {"--constraint", "memo_nonBlank_sc"};
+	compareEdit(QStringList{"constraint.create"} + invoice_table + check_name +
+				QStringList{"--kind", "check", "--columns", "memo", "--preset", "nonBlank"}, {"btrim"});
+	compareEdit(QStringList{"constraint.update"} + invoice_table + check_name +
+				QStringList{"--new-name", "memoLength_c", "--expression", "length(memo) < 500"},
+				{"memoLength_c", "length(memo)"});
+	compareEdit(QStringList{"constraint.remove"} + invoice_table + QStringList{"--constraint", "memoLength_c"},
+				{"memoLength_c"});
+
+	const QStringList unique_name {"--constraint", "inv_itemCode_u"};
+	compareEdit(QStringList{"constraint.create"} + invoice_table + unique_name +
+				QStringList{"--kind", "unique", "--columns", "itemCode", "--nulls-not-distinct", "true"},
+				{"inv_itemCode_u", "nulls-not-distinct"});
+	compareEdit(QStringList{"constraint.update"} + invoice_table + unique_name +
+				QStringList{"--columns", "itemCode,memo", "--nulls-not-distinct", "false"}, {"memo"});
+	compareEdit(QStringList{"constraint.remove"} + invoice_table + unique_name, {"inv_itemCode_u"});
+
+	for(const auto &name : {QStringLiteral("startDay"), QStringLiteral("endDay")})
+		compareEdit(QStringList{"column.add"} + invoice_table + QStringList{"--column", name, "--type", "date"}, {name.toUtf8()});
+	const QStringList exclude_name {"--constraint", "inv_booking_e"};
+	const QStringList overlap {"--preset", "no-overlap", "--lower-column", "startDay", "--upper-column", "endDay"};
+	compareEdit(QStringList{"constraint.create"} + invoice_table + exclude_name + QStringList{"--kind", "exclude"} + overlap,
+				{"daterange"});
+	compareEdit(QStringList{"constraint.update"} + invoice_table + exclude_name + overlap +
+				QStringList{"--partition-columns", "inv_"}, {"btree_gist", "daterange"});
+
+	const auto exclusion_file = tmp_dir.filePath("exclusion.json");
+	QFile exclusion_specification(exclusion_file);
+	QVERIFY(exclusion_specification.open(QIODevice::WriteOnly));
+	QVERIFY(exclusion_specification.write(R"JSON({
+		"method": "gist", "elements": [{"column": "inv_", "operator": "="}], "where": "memo IS NOT NULL"
+	})JSON") > 0);
+	exclusion_specification.close();
+	compareEdit(QStringList{"constraint.update"} + invoice_table + exclude_name +
+				QStringList{"--spec-json", exclusion_file}, {"memo IS NOT NULL"});
+	compareEdit(QStringList{"constraint.remove"} + invoice_table + exclude_name, {"inv_booking_e"});
 }
 catch(Exception &error)
 {

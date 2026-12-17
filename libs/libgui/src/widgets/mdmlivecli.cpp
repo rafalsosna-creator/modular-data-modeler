@@ -5,12 +5,15 @@
 #include "mdmchangeregisterpanel.h"
 #include "objectsscene.h"
 #include "mdmcolumnform.h"
+#include "mdmconstraintform.h"
+#include "mdmsystemoperators.h"
 #include "mdmmoduleform.h"
 #include "mdmprojection.h"
 #include "mdmrelationshipform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmverification.h"
 #include "modelwidget.h"
+#include "dbobjects/constraintwidget.h"
 #include "dbobjects/domainwidget.h"
 #include "dbobjects/indexwidget.h"
 #include "dbobjects/schemawidget.h"
@@ -33,6 +36,7 @@
 #include <QProcess>
 #include <QThread>
 #include <QScopedValueRollback>
+#include <QScopeGuard>
 #include <QPointer>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -146,6 +150,11 @@ bool isDeclarationEdit(const QString &action)
 bool isIndexEdit(const QString &action)
 {
 	return action == "index.create" || action == "index.update" || action == "index.remove";
+}
+
+bool isConstraintEdit(const QString &action)
+{
+	return action == "constraint.create" || action == "constraint.update" || action == "constraint.remove";
 }
 
 bool isReadAction(const QString &action)
@@ -771,6 +780,250 @@ void applyIndexEdit(const QJsonObject &request, DatabaseModel *model, OperationL
 	editor.applyConfiguration();
 }
 
+QString validateExclusionSpec(const QJsonObject &spec)
+{
+	for(auto it = spec.constBegin(); it != spec.constEnd(); ++it)
+	{
+		const auto &key = it.key();
+		const auto &value = it.value();
+		const bool valid = (key == "method" && (value.isNull() ||
+							(value.isString() && IndexingType::getTypes().contains(value.toString().toLower())))) ||
+						   (key == "elements" && value.isArray() && !value.toArray().isEmpty()) ||
+						   (key == "where" && (value.isNull() || value.isString()));
+		if(!valid)
+			return QStringLiteral("Invalid exclusion specification property: %1.").arg(key);
+	}
+	for(const auto &value : spec.value("elements").toArray())
+	{
+		const auto element = value.toObject();
+		if(element.size() != 2 || element.contains("column") == element.contains("expression") ||
+		   element.value("operator").toString().trimmed().isEmpty() ||
+		   element.value(element.contains("column") ? "column" : "expression").toString().trimmed().isEmpty())
+			return QStringLiteral("An exclusion element requires exactly one column or expression and an operator.");
+	}
+	return {};
+}
+
+std::vector<Column *> constraintColumns(Table *table, const QString &raw)
+{
+	std::vector<Column *> columns;
+	if(raw.trimmed().isEmpty())
+		return columns;
+	for(const auto &name : raw.split(','))
+	{
+		auto *column = table->getColumn(identifierName(name.trimmed()));
+		if(!column)
+			throw MissingMdmObject("A selected constraint column was not found on the table.");
+		if(std::find(columns.cbegin(), columns.cend(), column) != columns.cend())
+			throw std::runtime_error("A selected constraint column was repeated.");
+		columns.push_back(column);
+	}
+	return columns;
+}
+
+void applyConstraintEdit(const QJsonObject &request, DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto action = request.value("action").toString();
+	const auto name = identifierName(request.value("constraint").toString());
+	const auto new_name = identifierName(request.value("new-name").toString(name));
+	auto *constraint = table->getConstraint(name);
+	if(action == "constraint.create" && constraint)
+		throw std::runtime_error("A constraint with the selected name already exists.");
+	if(action != "constraint.create" && !constraint)
+		throw MissingMdmObject("The selected constraint was not found.");
+	if(model->isProtected() || table->isProtected() || table->getSchema()->isProtected() ||
+	   (constraint && (!Mdm::isDiagramConstraint(constraint) || constraint->isProtected() ||
+					   constraint->isAddedByRelationship())))
+		throw std::runtime_error("The selected constraint cannot be edited.");
+	if(constraint && action == "constraint.remove")
+	{
+		operations->registerObject(constraint, Operation::ObjRemoved, table->getObjectIndex(constraint), table);
+		try
+		{
+			table->removeObject(constraint);
+		}
+		catch(...)
+		{
+			operations->removeLastOperation();
+			throw;
+		}
+		table->setModified(true);
+		static_cast<Schema *>(table->getSchema())->setModified(true);
+		return;
+	}
+
+	const auto kind = request.value("kind").toString();
+	auto type = constraint ? constraint->getConstraintType() :
+					  ConstraintType(kind == "unique" ? ConstraintType::Unique :
+									 kind == "check" ? ConstraintType::Check : ConstraintType::Exclude);
+	const auto requireOnly = [&request](const QStringList &compatible) {
+		for(const auto &flag : {"preset", "columns", "expression", "nulls-not-distinct", "minimum", "maximum",
+								"lower-column", "upper-column", "partition-columns", "spec-json"})
+			if(request.contains(flag) && !compatible.contains(flag))
+				throw std::runtime_error("A parameter does not apply to the selected constraint type.");
+	};
+	auto expression = constraint ? constraint->getExpression() : QString();
+	auto columns = constraint ? constraint->getColumns(Constraint::SourceCols) : std::vector<Column *>{};
+	auto elements = constraint ? constraint->getExcludeElements() : std::vector<ExcludeElement>{};
+	auto method = constraint ? constraint->getIndexType() : IndexingType(IndexingType::Null);
+	bool nulls_not_distinct = constraint && constraint->isNullsNotDistinct();
+	std::unique_ptr<Extension> gist;
+	if(type == ConstraintType::Unique)
+	{
+		requireOnly({"columns", "nulls-not-distinct"});
+		if(request.contains("columns"))
+			columns = constraintColumns(table, request.value("columns").toString());
+		if(columns.empty())
+			throw std::runtime_error("Specify the columns of the unique constraint.");
+		nulls_not_distinct = request.value("nulls-not-distinct").toBool(nulls_not_distinct);
+	}
+	else if(type == ConstraintType::Check)
+	{
+		requireOnly({"expression", "preset", "columns", "minimum", "maximum"});
+		if(request.contains("preset"))
+		{
+			if(request.contains("expression"))
+				throw std::runtime_error("Use a check preset or an explicit expression.");
+			const auto selection = constraintColumns(table, request.value("columns").toString());
+			const auto presets = Mdm::standardCheckPresets(selection);
+			const auto label = request.value("preset").toString();
+			const auto preset = std::find_if(presets.cbegin(), presets.cend(), [&label](auto option) {
+				return Mdm::fieldCheckLabel(option).compare(label, Qt::CaseInsensitive) == 0;
+			});
+			if(preset == presets.cend())
+				throw std::runtime_error("The requested check preset does not apply to the selected columns.");
+			const auto minimum = request.value("minimum").toString();
+			const auto maximum = request.value("maximum").toString();
+			if(*preset == Mdm::ConstraintPreset::NumericRange)
+			{
+				static const QRegularExpression decimal(R"(^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$)");
+				if(!decimal.match(minimum).hasMatch() || !decimal.match(maximum).hasMatch() ||
+				   minimum.toDouble() > maximum.toDouble())
+					throw std::runtime_error("Supply valid minimum and maximum values for the numeric range.");
+			}
+			else if(request.contains("minimum") || request.contains("maximum"))
+				throw std::runtime_error("Only the numericRange preset accepts minimum and maximum values.");
+			expression = Mdm::checkPresetExpression(*preset, selection, minimum, maximum);
+		}
+		else
+		{
+			if(request.contains("columns") || request.contains("minimum") || request.contains("maximum"))
+				throw std::runtime_error("Pass preset arguments with a check preset.");
+			expression = request.value("expression").toString(expression);
+		}
+		if(expression.trimmed().isEmpty())
+			throw std::runtime_error("Specify a check expression or preset.");
+	}
+	else
+	{
+		requireOnly({"preset", "lower-column", "upper-column", "partition-columns", "spec-json"});
+		if(request.contains("preset"))
+		{
+			if(request.value("preset") != "no-overlap" || request.contains("spec-json"))
+				throw std::runtime_error("Use the no-overlap preset or an exclusion specification.");
+			auto *lower = table->getColumn(identifierName(request.value("lower-column").toString()));
+			auto *upper = table->getColumn(identifierName(request.value("upper-column").toString()));
+			if(!lower || !upper)
+				throw MissingMdmObject("The lower and upper columns were not found on the table.");
+			const auto range = Mdm::constraintRangeConstructor(lower->getType());
+			if(lower == upper || range.isEmpty() || range != Mdm::constraintRangeConstructor(upper->getType()) ||
+			   !lower->getType().isEquivalentTo(upper->getType()))
+				throw std::runtime_error("Select two distinct, compatible range bounds.");
+			const auto keys = constraintColumns(table, request.value("partition-columns").toString());
+			if(std::find(keys.cbegin(), keys.cend(), lower) != keys.cend() ||
+			   std::find(keys.cbegin(), keys.cend(), upper) != keys.cend())
+				throw std::runtime_error("Range bounds cannot also be partition columns.");
+			auto draft = Mdm::noOverlapDraft(model, new_name, keys, lower, upper);
+			if(std::any_of(draft.elements.begin(), draft.elements.end(), [](auto &element) { return !element.getOperator(); }))
+				throw std::runtime_error("The model lacks an operator required for the selected range or partition columns.");
+			if(!constraint)
+			{
+				Mdm::addConstraint(model, operations, table, type, draft);
+				return;
+			}
+			elements = std::move(draft.elements);
+			method = IndexingType::Gist;
+			expression.clear();
+			if(draft.needs_btree_gist)
+				gist = Mdm::newNoOverlapExtension(model, table);
+		}
+		else
+		{
+			if(request.contains("lower-column") || request.contains("upper-column") || request.contains("partition-columns"))
+				throw std::runtime_error("Supply range and partition columns with the no-overlap preset.");
+			const auto spec = request.value("spec-json").toObject();
+			if(spec.contains("method"))
+			{
+				const auto selected = spec.value("method");
+				method = selected.isNull() ? IndexingType(IndexingType::Null) : IndexingType(selected.toString().toLower());
+			}
+			if(spec.contains("where"))
+				expression = spec.value("where").toString();
+			if(spec.contains("elements"))
+			{
+				elements.clear();
+				for(const auto &value : spec.value("elements").toArray())
+				{
+					const auto definition = value.toObject();
+					const auto operator_name = definition.value("operator").toString();
+					auto *op = model->getOperator(operator_name);
+					ExcludeElement element;
+					if(definition.contains("column"))
+					{
+						auto *column = table->getColumn(identifierName(definition.value("column").toString()));
+						if(!column)
+							throw MissingMdmObject("An exclusion column was not found on the table.");
+						element.setColumn(column);
+						if(!op)
+							op = Mdm::systemOperator(model, operator_name, column->getType(), column->getType());
+					}
+					else
+						element.setExpression(definition.value("expression").toString());
+					if(!op)
+						throw MissingMdmObject("The exclusion operator was not found. Use its Modeler signature.");
+					element.setOperator(op);
+					elements.push_back(element);
+				}
+			}
+			if(elements.empty())
+				throw std::runtime_error("Specify the elements of the exclusion constraint.");
+		}
+	}
+
+	ConstraintWidget editor;
+	editor.setAttributes(model, operations, table, constraint);
+	editor.setDefinition(type, new_name, expression, columns, elements, method, nulls_not_distinct);
+	if(!gist)
+	{
+		editor.applyDefinition();
+		return;
+	}
+
+	model->addExtension(gist.get());
+	operations->startOperationChain(true);
+	const auto finish = qScopeGuard([&] { operations->finishOperationChain(); });
+	auto *extension = gist.release();
+	bool registered = false;
+	try
+	{
+		operations->registerObject(extension, Operation::ObjCreated);
+		registered = true;
+		// If the editor restores a failed edit, it must undo only the constraint.
+		operations->ignoreOperationChain(true);
+		const auto restore_chain = qScopeGuard([&] { operations->ignoreOperationChain(false); });
+		editor.applyDefinition();
+	}
+	catch(...)
+	{
+		model->removeExtension(extension);
+		if(registered)
+			operations->removeLastOperation();
+		else
+			delete extension;
+		throw;
+	}
+}
+
 QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
 {
 	const auto action = request.value("action").toString();
@@ -807,6 +1060,8 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 			applyDeclarationEdit(request, target, operations);
 		else if(isIndexEdit(action))
 			applyIndexEdit(request, target, operations, table);
+		else if(isConstraintEdit(action))
+			applyConstraintEdit(request, target, operations, table);
 		else if(action == "module.move")
 		{
 			auto *parent = request.contains("parent") ? target->getTable(request.value("parent").toString()) : nullptr;
@@ -1079,7 +1334,7 @@ class LiveCliServer : public QObject
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
 		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
 		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action) &&
-		   !isDeclarationEdit(action) && !isIndexEdit(action))
+		   !isDeclarationEdit(action) && !isIndexEdit(action) && !isConstraintEdit(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -1091,7 +1346,8 @@ class LiveCliServer : public QObject
 			return projectOpenDiagram(request, window, *diagram);
 		if(isRegisterEdit(action))
 			return editRegister(request, *diagram);
-		if(isModuleEdit(action) || isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action))
+		if(isModuleEdit(action) || isRelationshipEdit(action) || isDeclarationEdit(action) ||
+		   isIndexEdit(action) || isConstraintEdit(action))
 			return editStructure(request, *diagram, table_name);
 
 		if(action == "diagram.repair")
@@ -1551,7 +1807,8 @@ QJsonObject forward(QJsonObject request)
 	QJsonObject reply;
 	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
 		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
-		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
+		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) ||
+		(action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
 	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
 	if(exchange(endpoint, request, reply, timeout) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
@@ -1612,6 +1869,17 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			else
 				allowed << "type" << "mandatory" << "default" << "clear-default" << "spec-json";
 		}
+	}
+	else if(isConstraintEdit(action))
+	{
+		allowed = {"diagram", "table", "constraint", "preview", "if-session", "if-revision"};
+		if(action != "constraint.remove")
+			allowed << "columns" << "expression" << "preset" << "minimum" << "maximum" << "nulls-not-distinct" <<
+					   "lower-column" << "upper-column" << "partition-columns" << "spec-json";
+		if(action == "constraint.create")
+			allowed << "kind";
+		if(action == "constraint.update")
+			allowed << "new-name";
 	}
 	else if(isIndexEdit(action))
 	{
@@ -1784,6 +2052,29 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			return response(base, 2, "invalid_request", "Specify at least one index property to update.");
 	}
 
+	if(isConstraintEdit(action))
+	{
+		if(parser.value("table").trimmed().isEmpty() || parser.value("constraint").trimmed().isEmpty())
+			return response(base, 2, "invalid_request", "Select a table and a constraint name.");
+		const auto kind = parser.value("kind").toLower();
+		if(action == "constraint.create")
+		{
+			if(kind != "check" && kind != "unique" && kind != "exclude")
+				return response(base, 2, "invalid_request", "Choose check, unique or exclude for the constraint type.");
+			request.insert("kind", kind);
+		}
+		if(action == "constraint.update" && !parser.isSet("new-name") && !parser.isSet("columns") &&
+		   !parser.isSet("expression") && !parser.isSet("preset") && !parser.isSet("spec-json") && !parser.isSet("nulls-not-distinct"))
+			return response(base, 2, "invalid_request", "Specify at least one constraint property to update.");
+		if(request.contains("nulls-not-distinct"))
+		{
+			const auto value = request.value("nulls-not-distinct").toString();
+			if(value != "true" && value != "false")
+				return response(base, 2, "invalid_request", "Nulls-not-distinct must be true or false.");
+			request.insert("nulls-not-distinct", value == "true");
+		}
+	}
+
 	if(parser.isSet("spec-json"))
 	{
 		const auto filepath = parser.value("spec-json");
@@ -1801,6 +2092,11 @@ QJsonObject parseAndRun(const QStringList &arguments)
 				return response(base, 2, "invalid_request", error);
 			if((action == "index.create" || definition.contains("keys")) && definition.value("keys").toArray().isEmpty())
 				return response(base, 2, "invalid_request", "Specify at least one index key.");
+		}
+		else if(isConstraintEdit(action))
+		{
+			if(const auto error = validateExclusionSpec(definition); !error.isEmpty())
+				return response(base, 2, "invalid_request", error);
 		}
 		else
 		{
@@ -1840,7 +2136,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 
 	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
 	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
-	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) || isDeclarationEdit(action) || isIndexEdit(action))
+	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) ||
+	   isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);
