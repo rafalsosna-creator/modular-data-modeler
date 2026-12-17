@@ -820,6 +820,17 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 
 }
 
+bool Mdm::applyModuleConnection(DatabaseModel *model, OperationList *operations, Kind kind, Table *start, Table *end,
+								 const QString &label, bool mandatory, bool outside_path, BaseRelationship *previous,
+								 std::optional<MembershipEnds> membership)
+{
+	require(start && end, tr("Choose supported modules with MDM primary keys."));
+	static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+	const auto role = label.trimmed();
+	require(role.isEmpty() || role_pattern.match(role).hasMatch(), tr("Use camelCase without underscores for the label."));
+	return applyConnection(model, operations, kind, start, end, role, mandatory, outside_path, previous, membership);
+}
+
 bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *operations, Kind kind,
 						 Table *start, Table *end, BaseRelationship *replaced,
 						 std::optional<MembershipEnds> original_membership, bool outside_path_selected)
@@ -828,7 +839,7 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	{
 		try
 		{
-			return applyConnection(model, operations, kind, start, end, {}, false, false, nullptr, original_membership);
+			return applyModuleConnection(model, operations, kind, start, end, {}, false, false, nullptr, original_membership);
 		}
 		catch(const std::runtime_error &failure)
 		{
@@ -882,11 +893,8 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
 		try
 		{
-			static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
-			const auto role_name = role.text().trimmed();
-			require(role_name.isEmpty() || role_pattern.match(role_name).hasMatch(), tr("Use camelCase without underscores for the label."));
-			changed = applyConnection(model, operations, kind, start, end, role_name, mandatory.isChecked(),
-									  outside_path.isChecked(), replaced, ownership ? original_membership : std::nullopt);
+			changed = applyModuleConnection(model, operations, kind, start, end, role.text(), mandatory.isChecked(),
+											outside_path.isChecked(), replaced, ownership ? original_membership : std::nullopt);
 			form.accept();
 		}
 		catch(const std::runtime_error &failure)
@@ -901,32 +909,38 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	return form.exec() == QDialog::Accepted && changed;
 }
 
-bool Mdm::convertModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
-									BaseRelationship *relationship, Kind target_kind)
+bool Mdm::changeModuleRelationshipKind(DatabaseModel *model, OperationList *operations,
+										BaseRelationship *relationship, Kind target_kind)
 {
 	const auto link = describeLink(relationship);
 	if(!link || (link->kind != Kind::Ownership && link->kind != Kind::Reference) || link->kind == target_kind)
 		return false;
 	if(target_kind == Kind::Membership)
-		return disconnectModuleRelationship(parent, model, operations, relationship, true);
+		return removeModuleRelationship(model, operations, relationship, true);
 	if(target_kind != Kind::Ownership && target_kind != Kind::Reference)
 		return false;
 
 	auto *fk = relationship->getReferenceForeignKey();
 	auto *source = static_cast<Table *>(fk->getParentTable());
 	auto *target = link->graphical_target;
+	if(target_kind == Kind::Reference)
+		return applyConnection(model, operations, target_kind, source, target, link->role, link->mandatory,
+							   false, relationship, {});
+
+	auto *physical_target = static_cast<Table *>(fk->getReferencedTable());
+	auto *namespace_parent = findModule(model, source->getSchema(), describe(source)->path);
+	const bool structural = namespace_parent && !isExternal(namespace_parent) &&
+			(target == namespace_parent || (target == physical_target && physicalTarget(model, namespace_parent) == physical_target));
+	return applyConnection(model, operations, target_kind, structural ? namespace_parent : target, source,
+						   link->role, link->mandatory, !structural, relationship, {});
+}
+
+bool Mdm::convertModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+									BaseRelationship *relationship, Kind target_kind)
+{
 	try
 	{
-		if(target_kind == Kind::Reference)
-			return applyConnection(model, operations, target_kind, source, target, link->role, link->mandatory,
-								   false, relationship, {});
-
-		auto *physical_target = static_cast<Table *>(fk->getReferencedTable());
-		auto *namespace_parent = findModule(model, source->getSchema(), describe(source)->path);
-		const bool structural = namespace_parent && !isExternal(namespace_parent) &&
-				(target == namespace_parent || (target == physical_target && physicalTarget(model, namespace_parent) == physical_target));
-		return applyConnection(model, operations, target_kind, structural ? namespace_parent : target, source,
-							   link->role, link->mandatory, !structural, relationship, {});
+		return changeModuleRelationshipKind(model, operations, relationship, target_kind);
 	}
 	catch(const std::runtime_error &failure)
 	{
@@ -1903,35 +1917,52 @@ QString Mdm::removeFoldedCatalogLinks(DatabaseModel *model, OperationList *opera
 	}
 }
 
+bool Mdm::isModuleMembership(DatabaseModel *model, Table *parent, Table *child)
+{
+	const auto parent_module = describe(parent), child_module = describe(child);
+	return parent_module && child_module && parent->getDatabase() == model && child->getDatabase() == model &&
+		   parent->getSchema() == child->getSchema() && child_module->path == parent_module->fullMnemonic() &&
+		   !isLanguageExtension(parent) && !isLanguageExtension(child) && !isExternal(parent) && !isExternal(child) &&
+		   !hasStructuralLink(model, child, Kind::Ownership) && !hasStructuralLink(model, child, Kind::Descriptive);
+}
+
+bool Mdm::moveModule(DatabaseModel *model, OperationList *operations, Table *child, Table *parent)
+{
+	require(!model->isProtected() && describe(child) && child->getDatabase() == model &&
+			!isLanguageExtension(child) && !isDefaultRoot(child) &&
+			(!parent || (describe(parent) && parent->getDatabase() == model && !isLanguageExtension(parent))),
+			tr("Choose supported modules with MDM primary keys."));
+	ModuleMoves moves;
+	planModuleMove(model, child, parent, moves);
+	Renames names;
+	LinkIntents intents;
+	QHash<Constraint *, Table *> retargeted;
+	planNames(model, moves, nullptr, names, intents, retargeted);
+	validateNames(model, moves, names, intents, {}, {});
+	if(moves.isEmpty())
+		return false;
+	const int initial_operation = operations->getCurrentIndex();
+	operations->startOperationChain(true);
+	try
+	{
+		applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
+		operations->finishOperationChain();
+	}
+	catch(...)
+	{
+		rollBackRemoval(operations, initial_operation);
+		throw;
+	}
+	return true;
+}
+
 QString Mdm::disconnectModuleMembership(DatabaseModel *model, OperationList *operations, Table *parent, Table *child)
 {
 	try
 	{
-		const auto parent_module = describe(parent), child_module = describe(child);
-		require(!model->isProtected() && parent_module && child_module && parent->getDatabase() == model &&
-				child->getDatabase() == model && parent->getSchema() == child->getSchema() &&
-				child_module->path == parent_module->fullMnemonic(), tr("This membership is no longer available."));
-		ModuleMoves moves;
-		planModuleMove(model, child, nullptr, moves);
-		Renames names;
-		LinkIntents intents;
-		QHash<Constraint *, Table *> retargeted;
-		planNames(model, moves, nullptr, names, intents, retargeted);
-		validateNames(model, moves, names, intents, {}, {});
-		if(moves.isEmpty())
+		require(isModuleMembership(model, parent, child), tr("This membership is no longer available."));
+		if(!moveModule(model, operations, child, nullptr))
 			return tr("A default root membership is managed in the diagram properties.");
-		const int initial_operation = operations->getCurrentIndex();
-		operations->startOperationChain();
-		try
-		{
-			applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
-			operations->finishOperationChain();
-		}
-		catch(...)
-		{
-			rollBackRemoval(operations, initial_operation);
-			throw;
-		}
 		return {};
 	}
 	catch(const std::runtime_error &failure)
@@ -1944,8 +1975,7 @@ QString Mdm::disconnectModuleMembership(DatabaseModel *model, OperationList *ope
 	}
 }
 
-bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
-									   BaseRelationship *relationship, bool keep_path)
+bool Mdm::removeModuleRelationship(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, bool keep_path)
 {
 	const auto link = describeLink(relationship);
 	if(!link)
@@ -1976,12 +2006,27 @@ bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, Op
 		const auto removed = removal.removedObjects(fk);
 		validateNames(model, moves, names, intents, removed, {});
 
-		operations->startOperationChain();
+		operations->startOperationChain(true);
 		changing_model = true;
 		removeForeignKey(operations, owner, fk, removal);
 		applyPlannedNames(model, operations, names, intents, retargeted, removed, {owner});
 		operations->finishOperationChain();
 		return true;
+	}
+	catch(...)
+	{
+		if(changing_model)
+			rollBackRemoval(operations, initial_operation);
+		throw;
+	}
+}
+
+bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+									   BaseRelationship *relationship, bool keep_path)
+{
+	try
+	{
+		return removeModuleRelationship(model, operations, relationship, keep_path);
 	}
 	catch(const std::runtime_error &failure)
 	{
@@ -1989,16 +2034,6 @@ bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, Op
 	}
 	catch(Exception &failure)
 	{
-		if(changing_model)
-		{
-			operations->finishOperationChain();
-			if(operations->getCurrentIndex() > initial_operation)
-			{
-				operations->undoOperation();
-				operations->removeLastOperation();
-				operations->finishOperationChain();
-			}
-		}
 		QMessageBox::warning(parent, tr("Disconnect relationship"), failure.getErrorMessage());
 	}
 	return false;

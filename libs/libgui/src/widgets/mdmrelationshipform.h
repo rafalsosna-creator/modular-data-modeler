@@ -17,6 +17,16 @@ struct MembershipEnds
 	Table *child;
 };
 
+bool applyModuleConnection(DatabaseModel *model, OperationList *operations, Kind kind, Table *start, Table *end,
+						   const QString &label, bool mandatory, bool outside_path,
+						   BaseRelationship *previous = nullptr, std::optional<MembershipEnds> membership = {});
+bool changeModuleRelationshipKind(DatabaseModel *model, OperationList *operations,
+								  BaseRelationship *relationship, Kind target_kind);
+bool removeModuleRelationship(DatabaseModel *model, OperationList *operations,
+							   BaseRelationship *relationship, bool keep_path = false);
+bool isModuleMembership(DatabaseModel *model, Table *parent, Table *child);
+bool moveModule(DatabaseModel *model, OperationList *operations, Table *child, Table *parent);
+
 __libgui bool connectModules(QWidget *parent, DatabaseModel *model, OperationList *operations, Kind kind,
 					Table *start, Table *end, BaseRelationship *replaced = nullptr,
 					std::optional<MembershipEnds> original_membership = {}, bool outside_path_selected = false);

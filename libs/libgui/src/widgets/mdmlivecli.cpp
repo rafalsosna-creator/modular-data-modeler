@@ -108,7 +108,21 @@ bool isRegisterEdit(const QString &action)
 
 bool isModuleEdit(const QString &action)
 {
-	return action == "module.update" || action == "module.remove";
+	return action == "module.update" || action == "module.remove" || action == "module.move";
+}
+
+bool isRelationshipEdit(const QString &action)
+{
+	return action == "relationship.create" || action == "relationship.update" || action == "relationship.remove";
+}
+
+std::optional<Mdm::Kind> relationshipKind(const QString &kind)
+{
+	if(kind == "membership") return Mdm::Kind::Membership;
+	if(kind == "ownership") return Mdm::Kind::Ownership;
+	if(kind == "descriptive") return Mdm::Kind::Descriptive;
+	if(kind == "reference") return Mdm::Kind::Reference;
+	return {};
 }
 
 bool isReadAction(const QString &action)
@@ -403,10 +417,112 @@ QJsonObject editRegister(const QJsonObject &request, ModelWidget &diagram)
 	}
 }
 
-QJsonObject editModule(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
+struct MissingMdmObject : std::runtime_error
 {
+	using std::runtime_error::runtime_error;
+};
+
+bool applyRelationshipEdit(const QJsonObject &request, DatabaseModel *model, OperationList *operations)
+{
+	using Mdm::Kind;
+	const auto action = request.value("action").toString();
+	const auto requested_kind = relationshipKind(request.value("kind").toString());
+	const auto table = [&](const char *key) {
+		auto *result = model->getTable(request.value(key).toString());
+		if(!result)
+			throw MissingMdmObject("The selected relationship module was not found.");
+		return result;
+	};
+	std::optional<Mdm::MembershipEnds> membership;
+	std::optional<Mdm::Link> link;
+	BaseRelationship *relationship = nullptr;
+	Table *owner = nullptr;
+	Table *from = nullptr;
+	Table *to = nullptr;
+	if(action != "relationship.create")
+	{
+		if(request.contains("parent"))
+		{
+			auto *parent = table("parent");
+			auto *child = table("child");
+			if(!Mdm::isModuleMembership(model, parent, child))
+				throw MissingMdmObject("The selected module membership was not found.");
+			membership = Mdm::MembershipEnds{parent, child};
+		}
+		else
+		{
+			owner = table("fk-table");
+			auto *key = owner->getConstraint(request.value("fk-constraint").toString());
+			if(key && key->getConstraintType() == ConstraintType::ForeignKey)
+				relationship = model->getRelationship(owner, key->getReferencedTable(), key);
+			link = Mdm::describeLink(relationship);
+			if(!link)
+				throw MissingMdmObject("The selected MDM foreign key relationship was not found.");
+		}
+	}
+	if(action == "relationship.remove")
+	{
+		if(!membership)
+			return Mdm::removeModuleRelationship(model, operations, relationship);
+		const auto error = Mdm::disconnectModuleMembership(model, operations, membership->parent, membership->child);
+		if(!error.isEmpty())
+			throw std::runtime_error(error.toUtf8().constData());
+		return true;
+	}
+
+	const auto kind = requested_kind.value_or(link ? link->kind : Kind::Membership);
+	const bool converting = link && kind != link->kind;
+	const bool setting_fields = request.contains("from") || request.contains("to") || request.contains("role") ||
+								request.contains("mandatory") || request.contains("outside-path");
+	if(converting && !setting_fields)
+	{
+		if(!Mdm::changeModuleRelationshipKind(model, operations, relationship, kind))
+			throw std::runtime_error("This relationship type conversion is unavailable.");
+		return true;
+	}
+	if(converting && (kind == Kind::Membership || kind == Kind::Descriptive || link->kind == Kind::Descriptive))
+		throw std::runtime_error("This relationship type and field change cannot be applied together.");
+	if(membership)
+	{
+		if(kind == Kind::Descriptive)
+			throw std::runtime_error("A membership can be changed to Ownership or Reference.");
+		from = kind == Kind::Reference ? membership->child : membership->parent;
+		to = kind == Kind::Reference ? membership->parent : membership->child;
+	}
+	else if(link)
+	{
+		from = kind == Kind::Ownership ? link->graphical_target : owner;
+		to = kind == Kind::Ownership ? owner : link->graphical_target;
+	}
+	if(request.contains("from"))
+		from = table("from");
+	if(request.contains("to"))
+		to = table("to");
+	if(!from || !to)
+		throw MissingMdmObject("The relationship endpoints were not found.");
+
+	const auto role = request.value("role").toString(link ? link->role : QString());
+	const auto mandatory = request.value("mandatory").toBool(link ? link->mandatory :
+														kind == Kind::Ownership || kind == Kind::Descriptive);
+	bool outside_path = false;
+	if(kind == Kind::Ownership)
+	{
+		const auto child = Mdm::describe(to);
+		const auto parent = Mdm::describe(from);
+		const bool outside_default = converting ? (!child || !parent || child->path != parent->fullMnemonic()) :
+													 (link && !link->in_path);
+		outside_path = request.value("outside-path").toBool(outside_default);
+	}
+	return Mdm::applyModuleConnection(model, operations, kind, from, to, role, mandatory, outside_path,
+									  relationship, kind == Kind::Reference ? std::nullopt : membership);
+}
+
+QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
+{
+	const auto action = request.value("action").toString();
+	const bool relationship_edit = isRelationshipEdit(action);
 	const bool preview = request.value("preview").toBool();
-	const bool removing = request.value("action").toString() == "module.remove";
+	const bool removing = action == "module.remove";
 	if(!preview && diagram.getOperationList()->isOperationChainStarted())
 		return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", &diagram);
 
@@ -415,10 +531,10 @@ QJsonObject editModule(const QJsonObject &request, ModelWidget &diagram, const Q
 		auto *model = diagram.getDatabaseModel();
 		auto snapshot = preview ? model->verificationSnapshot(diagram.getFilename(), true) : nullptr;
 		auto *target = snapshot ? snapshot.get() : model;
-		auto *table = target->getTable(table_name);
-		if(!table)
+		auto *table = relationship_edit ? nullptr : target->getTable(table_name);
+		if(!relationship_edit && !table)
 			return response(request, 4, "object_not_found", "The selected module was not found.", &diagram);
-		if(Mdm::isExternal(table) || Mdm::isLanguageExtension(table))
+		if(table && (Mdm::isExternal(table) || Mdm::isLanguageExtension(table)))
 			return response(request, 7, "validation_rejected", "Select an MDM module.", &diagram);
 
 		auto &reg = target->getChangeRegister();
@@ -430,7 +546,16 @@ QJsonObject editModule(const QJsonObject &request, ModelWidget &diagram, const Q
 		auto *operations = scratch_history ? scratch_history.get() : diagram.getOperationList();
 
 		bool changed = true;
-		if(removing)
+		if(relationship_edit)
+			changed = applyRelationshipEdit(request, target, operations);
+		else if(action == "module.move")
+		{
+			auto *parent = request.contains("parent") ? target->getTable(request.value("parent").toString()) : nullptr;
+			if(request.contains("parent") && !parent)
+				return response(request, 4, "object_not_found", "The selected parent module was not found.", &diagram);
+			changed = Mdm::moveModule(target, operations, table, parent);
+		}
+		else if(removing)
 		{
 			if(const auto error = Mdm::removeModule(target, operations, table); !error.isEmpty())
 				return response(request, 7, "validation_rejected", error, &diagram);
@@ -474,6 +599,10 @@ QJsonObject editModule(const QJsonObject &request, ModelWidget &diagram, const Q
 	catch(Exception &error)
 	{
 		return response(request, 7, "validation_rejected", error.getErrorMessage(), &diagram);
+	}
+	catch(const MissingMdmObject &error)
+	{
+		return response(request, 4, "object_not_found", QString::fromUtf8(error.what()), &diagram);
 	}
 	catch(const std::runtime_error &error)
 	{
@@ -608,7 +737,8 @@ class LiveCliServer : public QObject
 		if(action == "diagram.verify")
 			return verifyDiagram(request, *diagram, table_name);
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" &&
-		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) && !isModuleEdit(action))
+		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
+		   !isModuleEdit(action) && !isRelationshipEdit(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -618,8 +748,8 @@ class LiveCliServer : public QObject
 
 		if(isRegisterEdit(action))
 			return editRegister(request, *diagram);
-		if(isModuleEdit(action))
-			return editModule(request, *diagram, table_name);
+		if(isModuleEdit(action) || isRelationshipEdit(action))
+			return editStructure(request, *diagram, table_name);
 
 		if(action == "diagram.repair")
 		{
@@ -1077,7 +1207,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("path", path);
 	QJsonObject reply;
 	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair" ||
-		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+		action == "column.update" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) || isRelationshipEdit(action) || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -1112,6 +1242,16 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram", "table", "preview", "if-session", "if-revision"};
 		if(action == "module.update")
 			allowed << "name" << "mnemonic" << "kind" << "description";
+		else if(action == "module.move")
+			allowed << "parent" << "to-root";
+	}
+	else if(isRelationshipEdit(action))
+	{
+		allowed = {"diagram", "preview", "if-session", "if-revision"};
+		if(action != "relationship.create")
+			allowed << "parent" << "child" << "fk-table" << "fk-constraint";
+		if(action != "relationship.remove")
+			allowed << "from" << "to" << "kind" << "role" << "mandatory" << "outside-path";
 	}
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
@@ -1135,7 +1275,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	for(const auto &flag : allowed)
 	{
 		QCommandLineOption option(flag);
-		if(flag != "preview" && flag != "include-inactive" && flag != "clear-default")
+		if(flag != "preview" && flag != "include-inactive" && flag != "clear-default" && flag != "to-root")
 			option.setValueName("value");
 		parser.addOption(option);
 	}
@@ -1147,7 +1287,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	{
 		if(parser.optionNames().count(flag) > 1)
 			return response(base, 2, "invalid_request", "Parameters must not be repeated.");
-		if(flag == "preview" || flag == "include-inactive" || flag == "clear-default")
+		if(flag == "preview" || flag == "include-inactive" || flag == "clear-default" || flag == "to-root")
 			request.insert(flag, true);
 		else
 			request.insert(flag, parser.value(flag));
@@ -1228,13 +1368,45 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		if(action == "module.update" && !parser.isSet("name") && !parser.isSet("mnemonic") &&
 		   !parser.isSet("description") && !parser.isSet("kind"))
 			return response(base, 2, "invalid_request", "Specify at least one module property to update.");
+		if(action == "module.move" && (parser.isSet("parent") == parser.isSet("to-root") ||
+									  (parser.isSet("parent") && parser.value("parent").isEmpty())))
+			return response(base, 2, "invalid_request", "Select one parent or request a move to the root.");
 		const auto kind = parser.value("kind");
 		if(parser.isSet("kind") && kind != "business" && kind != "register")
 			return response(base, 2, "invalid_request", "An existing module can be converted only between Business and Register.");
 	}
 
+	if(isRelationshipEdit(action))
+	{
+		const auto kind = relationshipKind(parser.value("kind"));
+		if(parser.isSet("kind") && !kind)
+			return response(base, 2, "invalid_request", "The relationship kind is invalid.");
+		if(action == "relationship.create")
+		{
+			if(!kind || parser.value("from").isEmpty() || parser.value("to").isEmpty())
+				return response(base, 2, "invalid_request", "A relationship kind and both endpoints are required.");
+		}
+		else
+		{
+			const bool logical = parser.isSet("parent") || parser.isSet("child");
+			const bool physical = parser.isSet("fk-table") || parser.isSet("fk-constraint");
+			if(logical == physical ||
+			   (logical && (parser.value("parent").isEmpty() || parser.value("child").isEmpty())) ||
+			   (physical && (parser.value("fk-table").isEmpty() || parser.value("fk-constraint").isEmpty())))
+				return response(base, 2, "invalid_request", "Select one relationship using its membership or foreign key.");
+		}
+		if(parser.isSet("outside-path"))
+		{
+			const auto value = parser.value("outside-path");
+			if(value != "true" && value != "false")
+				return response(base, 2, "invalid_request", "Outside path must be true or false.");
+			request.insert("outside-path", value == "true");
+		}
+	}
+
 	if(action == "column.add" || action == "column.update" || action == "diagram.save" ||
-	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action))
+	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
+	   isModuleEdit(action) || isRelationshipEdit(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

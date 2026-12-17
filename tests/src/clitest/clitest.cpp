@@ -26,6 +26,7 @@
 #include <QJsonObject>
 #include <QScopeGuard>
 #include <algorithm>
+#include "mdm.h"
 #include "mdmchangeregister.h"
 #include "modelwidget.h"
 #include "pgmodelerunittest.h"
@@ -150,6 +151,19 @@ void CliTest::editsOpenMdmDiagram() try
 	dictionary_pk->addColumn(dictionary_id, Constraint::SourceCols);
 	dictionary->addConstraint(dictionary_pk);
 	model->addTable(dictionary);
+	auto *partner = new Table;
+	partner->setName("partner");
+	partner->setSchema(table->getSchema());
+	auto *partner_id = new Column;
+	partner_id->setName("par_");
+	partner_id->setType(PgSqlType("bigint"));
+	partner->addColumn(partner_id);
+	auto *partner_pk = new Constraint;
+	partner_pk->setName("par_");
+	partner_pk->setConstraintType(ConstraintType::PrimaryKey);
+	partner_pk->addColumn(partner_id, Constraint::SourceCols);
+	partner->addConstraint(partner_pk);
+	model->addTable(partner);
 	seed.saveModel(path);
 
 	QFile original(path);
@@ -728,6 +742,75 @@ void CliTest::editsOpenMdmDiagram() try
 	QVERIFY(original.open(QIODevice::ReadOnly));
 	QVERIFY(original.readAll().contains("colour_d"));
 	original.close();
+
+	const QStringList reference {"relationship.create", "--diagram", path, "--kind", "reference",
+								 "--from", "public.invoice", "--to", "public.partner", "--role", "approver"};
+	const auto reference_preview = invoke(reference + QStringList{"--preview"});
+	QVERIFY2(reference_preview.exit_code == 0, reference_preview.output.constData());
+	QVERIFY(!contains_field(translated_fields("public.invoice"), "par_approver"));
+	const auto reference_created = invoke(reference + preconditions(reference_preview.json));
+	QVERIFY2(reference_created.exit_code == 0, reference_created.output.constData());
+	QCOMPARE(reference_created.json.value("changes"), reference_preview.json.value("changes"));
+	QVERIFY(contains_field(translated_fields("public.invoice"), "par_approver"));
+	const auto reference_fk = Mdm::foreignKeyConstraintName("inv", "par_approver");
+
+	const QStringList update_relation {"relationship.update", "--diagram", path, "--fk-table", "public.invoice",
+									   "--fk-constraint", reference_fk, "--mandatory", "true"};
+	const auto relation_preview = invoke(update_relation + QStringList{"--preview"});
+	QVERIFY2(relation_preview.exit_code == 0, relation_preview.output.constData());
+	const auto relation_updated = invoke(update_relation + preconditions(relation_preview.json));
+	QVERIFY2(relation_updated.exit_code == 0, relation_updated.output.constData());
+	QCOMPARE(relation_updated.json.value("changes"), relation_preview.json.value("changes"));
+
+	const QStringList ownership {"relationship.update", "--diagram", path, "--fk-table", "public.invoice",
+								  "--fk-constraint", reference_fk, "--kind", "ownership"};
+	const auto ownership_preview = invoke(ownership + QStringList{"--preview"});
+	QVERIFY2(ownership_preview.exit_code == 0, ownership_preview.output.constData());
+	const auto ownership_created = invoke(ownership + preconditions(ownership_preview.json));
+	QVERIFY2(ownership_created.exit_code == 0, ownership_created.output.constData());
+	QCOMPARE(ownership_created.json.value("changes"), ownership_preview.json.value("changes"));
+	QVERIFY(contains_field(translated_fields("public.invoice"), "par__approver"));
+
+	const QStringList remove_relation {"relationship.remove", "--diagram", path, "--fk-table", "public.invoice",
+									   "--fk-constraint", Mdm::foreignKeyConstraintName("inv", "par__approver")};
+	const auto disconnect_preview = invoke(remove_relation + QStringList{"--preview"});
+	QVERIFY2(disconnect_preview.exit_code == 0, disconnect_preview.output.constData());
+	const auto disconnected = invoke(remove_relation + preconditions(disconnect_preview.json));
+	QVERIFY2(disconnected.exit_code == 0, disconnected.output.constData());
+	QCOMPARE(disconnected.json.value("changes"), disconnect_preview.json.value("changes"));
+	QVERIFY(!contains_field(translated_fields("public.invoice"), "par__approver"));
+
+	const QStringList membership {"relationship.create", "--diagram", path, "--kind", "membership",
+								  "--from", "public.partner", "--to", "public.invoice"};
+	const auto membership_preview = invoke(membership + QStringList{"--preview"});
+	QVERIFY2(membership_preview.exit_code == 0, membership_preview.output.constData());
+	const auto membership_created = invoke(membership + preconditions(membership_preview.json));
+	QVERIFY2(membership_created.exit_code == 0, membership_created.output.constData());
+	QCOMPARE(membership_created.json.value("changes"), membership_preview.json.value("changes"));
+	QVERIFY(contains_field(translated_fields("public.par_invoice"), "parinv_"));
+	QVERIFY(contains_field(translated_fields("public.par_invoice_l"), "itemCode"));
+
+	const QStringList remove_membership {"relationship.remove", "--diagram", path, "--parent", "public.partner",
+										 "--child", "public.par_invoice"};
+	const auto detach_preview = invoke(remove_membership + QStringList{"--preview"});
+	QVERIFY2(detach_preview.exit_code == 0, detach_preview.output.constData());
+	const auto detached = invoke(remove_membership + preconditions(detach_preview.json));
+	QVERIFY2(detached.exit_code == 0, detached.output.constData());
+	QCOMPARE(detached.json.value("changes"), detach_preview.json.value("changes"));
+
+	const QStringList move {"module.move", "--diagram", path, "--table", "public.invoice", "--parent", "public.partner"};
+	const auto module_move_preview = invoke(move + QStringList{"--preview"});
+	QVERIFY2(module_move_preview.exit_code == 0, module_move_preview.output.constData());
+	const auto moved = invoke(move + preconditions(module_move_preview.json));
+	QVERIFY2(moved.exit_code == 0, moved.output.constData());
+	QCOMPARE(moved.json.value("changes"), module_move_preview.json.value("changes"));
+	const QStringList restore_root {"module.move", "--diagram", path, "--table", "public.par_invoice", "--to-root"};
+	const auto root_preview = invoke(restore_root + QStringList{"--preview"});
+	QVERIFY2(root_preview.exit_code == 0, root_preview.output.constData());
+	const auto moved_to_root = invoke(restore_root + preconditions(root_preview.json));
+	QVERIFY2(moved_to_root.exit_code == 0, moved_to_root.output.constData());
+	QCOMPARE(moved_to_root.json.value("changes"), root_preview.json.value("changes"));
+	QVERIFY(contains_field(translated_fields("public.invoice_l"), "itemCode"));
 }
 catch(Exception &error)
 {
