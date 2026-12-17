@@ -351,8 +351,8 @@ class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 		//! \brief Saves the currently focused model. If the parameter 'model' is set, saves the passed model
 		virtual void saveModel(ModelWidget *model = nullptr);
 
-		//! \brief Save all loaded models
-		void saveAllModels();
+		//! \brief Save loaded models on request or through the automatic save timer
+		void saveAllModels(bool automatic = false);
 
 		//! \brief Prints the currently focused model
 		void printModel();

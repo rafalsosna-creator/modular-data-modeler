@@ -53,6 +53,7 @@
 #include <QToolBar>
 #include <QToolButton>
 #include "mainwindow.h"
+#include "mdmcolumnform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmexternalform.h"
 #include "mdmrelationshipform.h"
@@ -161,6 +162,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void cancelingRelationshipCreationClearsLogicalSelectionToo();
 		void createsRootAndNestedModulesFromToolbar();
 		void createsMdmColumnsWithTypeParameters();
+		void keepsMdmCliColumnsInMemoryUntilExplicitSave();
 		void createsAndPersistsDefaultRoot();
 		void togglesAndPersistsPhysicalRootVisibility();
 		void showsAndEditsMdmConstraints();
@@ -5824,6 +5826,104 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 	restored.loadModel(file);
 	QVERIFY(restored.mdmEditSessionId() != previous_session);
 	check_types(restored.getDatabaseModel()->getTable("public.invoice"));
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
+}
+
+void ModelWidgetTest::keepsMdmCliColumnsInMemoryUntilExplicitSave() try
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("changes.dbm");
+
+	struct TestWindow : MainWindow
+	{
+		using MainWindow::saveAllModels;
+		using MainWindow::saveTemporaryModels;
+	} window;
+	window.initMainWindow();
+	window.show();
+	window.activateWindow();
+	QTRY_VERIFY(window.isActiveWindow());
+
+	auto diagram = std::make_unique<ModelWidget>();
+	auto *model = diagram->getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto make_table = [&](const QString &name, const QString &key_name) {
+		auto table = std::make_unique<Table>();
+		table->setName(name);
+		table->setSchema(model->getSchema("public"));
+		auto *key = new Column;
+		key->setName(key_name);
+		key->setType(PgSqlType("bigint"));
+		key->setNotNull(true);
+		table->addColumn(key);
+		auto *pk = new Constraint;
+		pk->setName(key_name);
+		pk->setConstraintType(ConstraintType::PrimaryKey);
+		pk->addColumn(key, Constraint::SourceCols);
+		table->addConstraint(pk);
+		model->addTable(table.get());
+		return table.release();
+	};
+
+	auto *gui_table = make_table("invoice", "inv_");
+	auto *cli_table = make_table("receipt", "rec_");
+	auto *widget = diagram.release();
+	window.addModel(widget);
+	widget->saveModel(filename, false);
+	const auto saved_before = UtilsNs::loadFile(filename);
+
+	QTimer::singleShot(0, widget, [] {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		const auto reject = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
+		QCOMPARE(form->objectName(), QString("mdm_column_form"));
+		form->findChild<QLineEdit *>("mdm_column_name")->setText("itemCode");
+		form->findChild<QLineEdit *>("mdm_column_length")->setText("42");
+		form->findChild<QCheckBox *>("mdm_column_optional")->setChecked(false);
+		form->findChild<QPlainTextEdit *>("mdm_column_description")->setPlainText("Item code");
+		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+	});
+	widget->showObjectForm(ObjectType::Column, nullptr, gui_table);
+	auto *gui_column = gui_table->getColumn("itemCode");
+	QVERIFY(gui_column);
+
+	const auto error = widget->addMdmColumn(cli_table,
+		{"itemCode", PgSqlType::parseString("varchar(42)"), true, "Item code", {}});
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	auto *cli_column = cli_table->getColumn("itemCode");
+	QVERIFY(cli_column);
+	QVERIFY(cli_column->getType().isExactTo(gui_column->getType()));
+	QCOMPARE(cli_column->isNotNull(), gui_column->isNotNull());
+	QCOMPARE(cli_column->getDiagramDescription(), gui_column->getDiagramDescription());
+
+	QVERIFY(widget->requiresExplicitSave());
+	model->setInvalidated(false);
+	window.activateWindow();
+	QTRY_VERIFY(window.isActiveWindow());
+	window.saveAllModels(true);
+	window.saveTemporaryModels();
+	QCOMPARE(UtilsNs::loadFile(filename), saved_before);
+	QVERIFY(!QFile::exists(widget->getTempFilename()));
+	QVERIFY(widget->isModified());
+	QVERIFY(widget->requiresExplicitSave());
+
+	window.saveAllModels();
+	QVERIFY(UtilsNs::loadFile(filename).contains("itemCode"));
+	QVERIFY(!widget->isModified());
+	QVERIFY(!widget->requiresExplicitSave());
+
+	gui_column->setDiagramDescription("Regular GUI edit");
+	widget->setModified(true);
+	model->setInvalidated(false);
+	window.activateWindow();
+	QTRY_VERIFY(window.isActiveWindow());
+	window.saveAllModels(true);
+	QVERIFY(!widget->isModified());
 }
 catch(Exception &error)
 {

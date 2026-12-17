@@ -938,6 +938,7 @@ QString ModelWidget::addMdmColumn(Table *table, const Mdm::NewColumn &definition
 	const auto error = Mdm::addColumn(db_model, op_list, table, definition);
 	if(error.isEmpty())
 	{
+		mdm_save_on_request = true;
 		setModified(true);
 		emit s_objectCreated();
 	}
@@ -4080,6 +4081,7 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 		setProtected(db_model->isProtected());
 		mdm_edit_session_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
 		mdm_edit_revision = 0;
+		mdm_save_on_request = false;
 		setModified(false);
 		verifyMdm();
 		if(!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty())
@@ -4486,7 +4488,6 @@ void ModelWidget::saveModel(const QString &filename, bool show_progress)
 
 		task_prog_wgt.close();
 		disconnect(db_model, nullptr, &task_prog_wgt, nullptr);
-		setModified(false);
 
 		/* Doing a final check to the file regarding its size.
 		 * If we have a empty file something went wrong during the saving process (disk failure, thread errors, etc)
@@ -4500,6 +4501,8 @@ void ModelWidget::saveModel(const QString &filename, bool show_progress)
 		// Removing the backup file if the model was successfully saved
 		if(has_bkp_file)
 			QFile::remove(bkpfile);
+		mdm_save_on_request = false;
+		setModified(false);
 	}
 	catch(Exception &e)
 	{

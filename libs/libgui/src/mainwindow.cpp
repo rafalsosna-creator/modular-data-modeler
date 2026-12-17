@@ -576,7 +576,7 @@ void MainWindow::connectSignalsToSlots()
 		__trycatch( saveModel(); )
 	});
 
-	connect(action_save_all, &QAction::triggered, this, &MainWindow::saveAllModels);
+	connect(action_save_all, &QAction::triggered, this, [this]() { saveAllModels(); });
 	connect(oper_list_wgt, &OperationListWidget::s_operationExecuted, this, &MainWindow::updateDockWidgets);
 	connect(oper_list_wgt, &OperationListWidget::s_operationListUpdated, this, &MainWindow::__updateToolsState);
 
@@ -609,7 +609,7 @@ void MainWindow::connectSignalsToSlots()
 		updateConnections(true);
 	});
 
-	connect(&model_save_timer, &QTimer::timeout, this, &MainWindow::saveAllModels);
+	connect(&model_save_timer, &QTimer::timeout, this, [this]() { saveAllModels(true); });
 
 	/* Configuring the view switching actions slots.
 	 * ATTENTION: The order of the actions in the list below
@@ -1101,7 +1101,7 @@ void MainWindow::saveTemporaryModels()
 				model=dynamic_cast<ModelWidget *>(models_tbw->widget(i));
 				bg_saving_pb->setValue(((i+1)/static_cast<double>(count)) * 100);
 
-				if(model->isModified())
+				if(model->isModified() && !model->requiresExplicitSave())
 					model->saveModelCopy(model->getTempFilename());
 			}
 
@@ -1911,17 +1911,18 @@ void MainWindow::applyConfigurations()
 	qApp->restoreOverrideCursor();
 }
 
-void MainWindow::saveAllModels()
+void MainWindow::saveAllModels(bool automatic)
 {
 	try
 	{
-		if(models_tbw->count() > 0 &&
-				((sender()==action_save_all) ||
-				 (sender()==&model_save_timer &&	this->isActiveWindow())))
+		if(automatic && !isActiveWindow())
+			return;
 
+		for(int i = 0; i < models_tbw->count(); ++i)
 		{
-			for(auto i = 0; i < models_tbw->count(); i++)
-				this->saveModel(dynamic_cast<ModelWidget *>(models_tbw->widget(i)));
+			auto *model = static_cast<ModelWidget *>(models_tbw->widget(i));
+			if(!automatic || !model->requiresExplicitSave())
+				saveModel(model);
 		}
 	}
 	catch(Exception &e)
