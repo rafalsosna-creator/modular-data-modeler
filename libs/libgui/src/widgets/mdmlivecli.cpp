@@ -341,7 +341,7 @@ class LiveCliServer : public QObject
 
 		if(action == "diagram.verify")
 			return verifyDiagram(request, *diagram, table_name);
-		if(action != "diagram.save" && action != "column.add" && action != "diagram.repair")
+		if(action != "diagram.save" && action != "column.add" && action != "column.update" && action != "diagram.repair")
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -371,6 +371,52 @@ class LiveCliServer : public QObject
 			{
 				const bool conflict = diagram->hasNewMdmTarget() && hasFileAt(diagram->getFilename());
 				return response(request, 8, conflict ? "save_conflict" : "io_error", error.getErrorMessage(), diagram);
+			}
+		}
+
+		if(action == "column.update")
+		{
+			auto *column = table ? table->getColumn(request.value("column").toString()) : nullptr;
+			if(!column)
+				return response(request, 4, "object_not_found", "The selected column was not found.", diagram);
+			try
+			{
+				Mdm::ColumnUpdate update;
+				if(request.contains("new-name"))
+					update.name = request.value("new-name").toString();
+				if(request.contains("mandatory"))
+					update.mandatory = request.value("mandatory").toBool();
+				if(request.contains("description"))
+					update.description = request.value("description").toString();
+				if(request.contains("default") || request.value("clear-default").toBool())
+					update.default_value = request.value("default").toString();
+				if(request.contains("type"))
+					update.type = PgSqlType::parseString(request.value("type").toString());
+
+				std::unique_ptr<DatabaseModel> snapshot;
+				if(preview)
+					snapshot = model->verificationSnapshot(diagram->getFilename());
+				auto *target = snapshot ? snapshot.get() : model;
+				const auto before = verificationDefinitions(*target);
+				QString error;
+				if(snapshot)
+				{
+					OperationList operations(target);
+					bool changed = false;
+					auto *field = target->getTable(table_name)->getColumn(column->getName());
+					error = Mdm::updateColumn(target, &operations, field, update, changed);
+				}
+				else
+					error = diagram->updateMdmColumn(column, update);
+				if(!error.isEmpty())
+					return response(request, 7, "validation_rejected", error, diagram);
+				auto result = response(request, 0, "ok", {}, diagram);
+				result.insert("changes", verificationChanges(before, verificationDefinitions(*target)));
+				return result;
+			}
+			catch(Exception &error)
+			{
+				return response(request, 7, "validation_rejected", error.getErrorMessage(), diagram);
 			}
 		}
 
@@ -688,7 +734,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("path", path);
 	QJsonObject reply;
 	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair" ||
-		(action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+		action == "column.update" || (action == "column.add" && request.value("column").toString().trimmed() == "ordinal")) ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -712,6 +758,9 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram", "table", "preview", "if-session", "if-revision"};
 	else if(action == "column.add")
 		allowed = {"diagram", "table", "column", "type", "mandatory", "description", "default", "preview", "if-session", "if-revision"};
+	else if(action == "column.update")
+		allowed = {"diagram", "table", "column", "type", "new-name", "mandatory", "description", "default", "clear-default",
+				   "preview", "if-session", "if-revision"};
 	else if(action != "diagram.list")
 		return response(base, 2, "invalid_request", "This MDM action is not available.");
 
@@ -719,7 +768,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	for(const auto &flag : allowed)
 	{
 		QCommandLineOption option(flag);
-		if(flag != "preview" && flag != "include-inactive")
+		if(flag != "preview" && flag != "include-inactive" && flag != "clear-default")
 			option.setValueName("value");
 		parser.addOption(option);
 	}
@@ -731,7 +780,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	{
 		if(parser.optionNames().count(flag) > 1)
 			return response(base, 2, "invalid_request", "Parameters must not be repeated.");
-		if(flag == "preview" || flag == "include-inactive")
+		if(flag == "preview" || flag == "include-inactive" || flag == "clear-default")
 			request.insert(flag, true);
 		else
 			request.insert(flag, parser.value(flag));
@@ -748,7 +797,18 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	if(action == "column.add" && (parser.value("table").isEmpty() || parser.value("column").isEmpty() || parser.value("type").isEmpty()))
 		return response(base, 2, "invalid_request", "A table, column and type are required.");
 
-	if(action == "column.add" || action == "diagram.save" || action == "diagram.repair")
+	if(action == "column.update")
+	{
+		if(parser.value("table").isEmpty() || parser.value("column").isEmpty())
+			return response(base, 2, "invalid_request", "A table and column are required.");
+		if(request.contains("default") && request.contains("clear-default"))
+			return response(base, 2, "invalid_request", "A default and a request to clear it are mutually exclusive.");
+		if(!request.contains("type") && !request.contains("new-name") && !request.contains("mandatory") &&
+		   !request.contains("description") && !request.contains("default") && !request.contains("clear-default"))
+			return response(base, 2, "invalid_request", "At least one new column property is required.");
+	}
+
+	if(action == "column.add" || action == "column.update" || action == "diagram.save" || action == "diagram.repair")
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

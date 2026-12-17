@@ -98,6 +98,40 @@ void CliTest::editsOpenMdmDiagram() try
 	pk->addColumn(id, Constraint::SourceCols);
 	table->addConstraint(pk);
 	model->addTable(table);
+
+	auto *label = new Column;
+	label->setName("label");
+	label->setType(PgSqlType::parseString("varchar(42)"));
+	table->addColumn(label);
+	auto *language = new Table;
+	language->setName("invoice_l");
+	language->setSchema(table->getSchema());
+	const auto add_column = [language](const QString &name, const QString &type) {
+		auto *field = new Column;
+		field->setName(name);
+		field->setType(PgSqlType::parseString(type));
+		language->addColumn(field);
+		return field;
+	};
+	auto *language_id = add_column("inv_l_", "bigint");
+	auto *owner_id = add_column("inv__", "bigint");
+	add_column("languageCode", "varchar(35)");
+	add_column("label", "varchar(42)");
+	auto *language_key = new Constraint;
+	language_key->setName("inv_l_");
+	language_key->setConstraintType(ConstraintType::PrimaryKey);
+	language_key->addColumn(language_id, Constraint::SourceCols);
+	language->addConstraint(language_key);
+	auto *owner_key = new Constraint;
+	owner_key->setName("inv_l_inv__");
+	owner_key->setConstraintType(ConstraintType::ForeignKey);
+	owner_key->setReferencedTable(table);
+	owner_key->addColumn(owner_id, Constraint::SourceCols);
+	owner_key->addColumn(id, Constraint::ReferencedCols);
+	language->addConstraint(owner_key);
+	model->addTable(language);
+	model->updateTableFKRelationships(language);
+
 	auto *dictionary = new Table;
 	dictionary->setName("colour_d");
 	dictionary->setSchema(model->getSchema("public"));
@@ -423,6 +457,38 @@ void CliTest::editsOpenMdmDiagram() try
 		QString::number(ordinal_state.value("revision").toInteger())});
 	QVERIFY2(ordinal_add.exit_code == 0, ordinal_add.output.constData());
 	QCOMPARE(ordinal_add.json.value("changes"), ordinal_preview.json.value("changes"));
+
+	const QStringList update_column {"column.update", "--diagram", path, "--table", "public.invoice", "--column", "label"};
+	const auto invalid_update = invoke(update_column + QStringList{"--type", "integer", "--preview"});
+	QCOMPARE(invalid_update.exit_code, 7);
+	const auto conflict_update = invoke(update_column + QStringList{"--default", "'label'", "--clear-default", "--preview"});
+	QCOMPARE(conflict_update.exit_code, 2);
+	const auto rename = update_column + QStringList{"--new-name", "displayLabel", "--type", "varchar(90)",
+													"--mandatory", "true", "--default", "'label'", "--description", "Display label"};
+	const auto rename_preview = invoke(rename + QStringList{"--preview"});
+	QVERIFY2(rename_preview.exit_code == 0, rename_preview.output.constData());
+	QCOMPARE(rename_preview.json.value("diagram"), ordinal_add.json.value("diagram"));
+	const auto rename_changes = rename_preview.json.value("changes").toArray();
+	for(const auto &table_name : {QStringLiteral("public.invoice"), QStringLiteral("public.invoice_l")})
+	{
+		const auto created = std::find_if(rename_changes.cbegin(), rename_changes.cend(), [&](const QJsonValue &item) {
+			const auto object = item.toObject();
+			return object.value("table") == table_name && object.value("name") == "displayLabel";
+		});
+		QVERIFY2(created != rename_changes.cend(), rename_preview.output.constData());
+		const auto fields = created->toObject().value("after").toObject().value("column").toObject();
+		const bool owner = table_name == "public.invoice";
+		QCOMPARE(fields.value("mandatory").toBool(), owner);
+		QCOMPARE(fields.value("default").toString(), owner ? QString("'label'") : QString());
+		QVERIFY(fields.value("type").toString().contains("90"));
+	}
+	const auto update_state = rename_preview.json.value("diagram").toObject();
+	const auto renamed = invoke(rename + QStringList{"--if-session",
+		update_state.value("sessionId").toString(), "--if-revision",
+		QString::number(update_state.value("revision").toInteger())});
+	QVERIFY2(renamed.exit_code == 0, renamed.output.constData());
+	QCOMPARE(renamed.json.value("changes"), rename_preview.json.value("changes"));
+
 }
 catch(Exception &error)
 {

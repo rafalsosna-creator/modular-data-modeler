@@ -3,6 +3,7 @@
 #define MDMCOLUMNFORM_H
 
 #include "pgsqltypes/pgsqltype.h"
+#include <optional>
 
 class DatabaseModel;
 class Column;
@@ -25,6 +26,18 @@ struct NewColumn
 
 QString prepareNewColumn(DatabaseModel *model, Table *table, NewColumn &definition);
 QString addColumn(DatabaseModel *model, OperationList *operations, Table *table, NewColumn definition);
+
+struct ColumnUpdate
+{
+	std::optional<QString> name;
+	std::optional<PgSqlType> type;
+	std::optional<bool> mandatory;
+	std::optional<QString> description;
+	std::optional<QString> default_value;
+};
+
+QString updateColumn(DatabaseModel *model, OperationList *operations, Column *column,
+					 const ColumnUpdate &update, bool &changed);
 
 enum class ColumnDialogResult { Cancelled, Created, Advanced };
 enum class ColumnField { Optionality, Name, Type };

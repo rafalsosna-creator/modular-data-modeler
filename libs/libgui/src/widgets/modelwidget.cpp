@@ -947,6 +947,19 @@ QString ModelWidget::addMdmColumn(Table *table, const Mdm::NewColumn &definition
 	return error;
 }
 
+QString ModelWidget::updateMdmColumn(Column *column, const Mdm::ColumnUpdate &update)
+{
+	bool changed = false;
+	const auto error = Mdm::updateColumn(db_model, op_list, column, update, changed);
+	if(changed)
+	{
+		mdm_save_on_request = true;
+		setModified(true);
+		emit s_objectManipulated();
+	}
+	return error;
+}
+
 void ModelWidget::setModified(bool value)
 {
 	this->modified = value;

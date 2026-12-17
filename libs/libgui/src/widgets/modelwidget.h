@@ -40,7 +40,7 @@
 #include "newobjectoverlaywidget.h"
 #include "layerswidget.h"
 
-namespace Mdm { enum class ColumnField; struct NewColumn; }
+namespace Mdm { enum class ColumnField; struct NewColumn; struct ColumnUpdate; }
 
 class PgModelerGuiPlugin;
 class CodePreviewWidget;
@@ -761,6 +761,7 @@ class __libgui ModelWidget: public QWidget {
 		OperationList *getOperationList();
 
 		QString addMdmColumn(Table *table, const Mdm::NewColumn &definition);
+		QString updateMdmColumn(Column *column, const Mdm::ColumnUpdate &update);
 		const QString &mdmEditSessionId() const { return mdm_edit_session_id; }
 		qint64 mdmEditRevision() const { return mdm_edit_revision; }
 		bool requiresExplicitSave() const { return mdm_save_on_request; }
