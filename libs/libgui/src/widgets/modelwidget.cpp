@@ -90,6 +90,7 @@
 #include <QRandomGenerator>
 #include <QUuid>
 #include <QTemporaryFile>
+#include <QScopeGuard>
 #include <cmath>
 
 namespace
@@ -8111,6 +8112,43 @@ void ModelWidget::verifyMdm()
 	mdm_verification = Mdm::verify(db_model);
 	if(!mdm_verification.repairs.isEmpty())
 		setModified(true);
+}
+
+Mdm::Verification ModelWidget::repairMdm(Table *table)
+{
+	const int initial_operation = op_list->getCurrentIndex();
+	const auto was_invalidated = db_model->isInvalidated();
+	const auto changelog_size = db_model->changelog.size();
+	op_list->startOperationChain(true);
+	try
+	{
+		mdm_verification = Mdm::verify(db_model, table, op_list);
+		op_list->finishOperationChain();
+	}
+	catch(...)
+	{
+		op_list->ignoreOperationChain(true);
+		const auto finish = qScopeGuard([&]() {
+			op_list->ignoreOperationChain(false);
+			op_list->finishOperationChain();
+		});
+		while(op_list->getCurrentIndex() > initial_operation)
+		{
+			op_list->undoOperation();
+			op_list->removeLastOperation();
+		}
+		db_model->changelog.resize(changelog_size);
+		db_model->setInvalidated(was_invalidated);
+		throw;
+	}
+
+	if(!mdm_verification.repairs.isEmpty())
+	{
+		mdm_save_on_request = true;
+		setModified(true);
+		emit s_objectManipulated();
+	}
+	return mdm_verification;
 }
 
 void ModelWidget::showMdmVerification()

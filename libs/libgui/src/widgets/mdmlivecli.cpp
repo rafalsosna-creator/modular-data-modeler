@@ -166,27 +166,41 @@ QJsonObject verifyDiagram(const QJsonObject &request, ModelWidget &diagram, cons
 {
 	try
 	{
-		auto snapshot = diagram.getDatabaseModel()->verificationSnapshot(diagram.getFilename());
-		auto *table = table_name.isEmpty() ? nullptr : snapshot->getTable(table_name);
+		const bool repair = request.value("action").toString() == "diagram.repair";
+		const bool apply = repair && !request.value("preview").toBool();
+		auto *model = diagram.getDatabaseModel();
+		std::unique_ptr<DatabaseModel> snapshot;
+		if(!apply)
+			snapshot = model->verificationSnapshot(diagram.getFilename());
+		if(snapshot)
+			model = snapshot.get();
+		auto *table = table_name.isEmpty() ? nullptr : model->getTable(table_name);
 		if(!table_name.isEmpty() && !table)
 			return response(request, 4, "object_not_found", "The selected table was not found.", &diagram);
 
-		const auto before = verificationDefinitions(*snapshot);
-		const auto verification = Mdm::verify(snapshot.get(), table);
+		const auto before = verificationDefinitions(*model);
+		const auto verification = apply ? diagram.repairMdm(table) : Mdm::verify(model, table);
 		const bool clean = verification.problems.isEmpty() && verification.repairs.isEmpty();
-		auto result = response(request, clean ? 0 : 7, clean ? "ok" : "verification_issues", {}, &diagram);
-		result.insert("changes", verificationChanges(before, verificationDefinitions(*snapshot)));
+		const bool ok = repair || clean;
+		auto result = response(request, ok ? 0 : 7, ok ? "ok" : "verification_issues", {}, &diagram);
+		result.insert("changes", verificationChanges(before, verificationDefinitions(*model)));
 		QJsonArray diagnostics;
 		for(const auto &message : verification.problems)
 			diagnostics.append(QJsonObject{{"severity", "error"}, {"code", "mdm_problem"}, {"message", message}});
 		for(const auto &message : verification.repairs)
-			diagnostics.append(QJsonObject{{"severity", "warning"}, {"code", "mdm_repair_available"}, {"message", message}});
+			diagnostics.append(QJsonObject{{"severity", apply ? "info" : "warning"},
+										   {"code", apply ? "mdm_repair_applied" : "mdm_repair_available"}, {"message", message}});
 		result.insert("diagnostics", diagnostics);
 		return result;
 	}
 	catch(Exception &error)
 	{
-		return response(request, 7, "verification_issues", error.getErrorMessage(), &diagram);
+		const auto code = request.value("action").toString() == "diagram.repair" ? "validation_rejected" : "verification_issues";
+		return response(request, 7, code, error.getErrorMessage(), &diagram);
+	}
+	catch(const std::exception &error)
+	{
+		return response(request, 7, "validation_rejected", QString::fromUtf8(error.what()), &diagram);
 	}
 }
 
@@ -306,13 +320,20 @@ class LiveCliServer : public QObject
 
 		if(action == "diagram.verify")
 			return verifyDiagram(request, *diagram, table_name);
-		if(action != "diagram.save" && action != "column.add")
+		if(action != "diagram.save" && action != "column.add" && action != "diagram.repair")
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
 		if(!preview && (request.value("if-session").toString() != diagram->mdmEditSessionId() ||
 					   request.value("if-revision").toInteger(-1) != diagram->mdmEditRevision()))
 			return response(request, 6, "stale_preview", "The diagram revision no longer matches.", diagram);
+
+		if(action == "diagram.repair")
+		{
+			if(!preview && diagram->getOperationList()->isOperationChainStarted())
+				return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", diagram);
+			return verifyDiagram(request, *diagram, table_name);
+		}
 
 		if(action == "diagram.save")
 		{
@@ -626,7 +647,7 @@ QJsonObject forward(QJsonObject request)
 	request.insert("targetSession", target.value("sessionId"));
 	request.insert("path", path);
 	QJsonObject reply;
-	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify") ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
+	if(exchange(endpoint, request, reply, (establishing || action == "diagram.verify" || action == "diagram.repair") ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -644,6 +665,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		allowed = {"diagram", "table"};
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
+	else if(action == "diagram.repair")
+		allowed = {"diagram", "table", "preview", "if-session", "if-revision"};
 	else if(action == "column.add")
 		allowed = {"diagram", "table", "column", "type", "mandatory", "description", "default", "preview", "if-session", "if-revision"};
 	else if(action != "diagram.list")
@@ -682,7 +705,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	if(action == "column.add" && (parser.value("table").isEmpty() || parser.value("column").isEmpty() || parser.value("type").isEmpty()))
 		return response(base, 2, "invalid_request", "A table, column and type are required.");
 
-	if(action == "column.add" || action == "diagram.save")
+	if(action == "column.add" || action == "diagram.save" || action == "diagram.repair")
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

@@ -707,6 +707,7 @@ class __libgui ModelWidget: public QWidget {
 	public:
 		DatabaseModel *getDatabaseModel();
 		void verifyMdm();
+		Mdm::Verification repairMdm(Table *table);
 		void showMdmVerification();
 
 		//! \brief Returns the currently active object scene used by the model

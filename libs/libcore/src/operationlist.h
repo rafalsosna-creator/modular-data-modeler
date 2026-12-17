@@ -40,6 +40,7 @@ class __libcore OperationList: public QObject {
 	private:
 		//! \brief Inidcates that operation chaining is ignored temporarily
 		bool ignore_chain;
+		bool preserve_chain_history = false;
 
 		XmlParser *xmlparser;
 
@@ -104,8 +105,9 @@ class __libcore OperationList: public QObject {
 		/*! \brief Starts chaining operations.
 		 This means that all operations added after calling this
 		 method will be considered to be performed all at once
-		 with a single call to the redoOperation / undoOperation methods */
-		void startOperationChain();
+		 with a single call to the redoOperation / undoOperation methods.
+		 Pass preserve_history to defer history cleanup until after the chain. */
+		void startOperationChain(bool preserve_history = false);
 
 		/*! \brief Finalizes the chaining marking the last operation on the list
 		 as the end of operation chain */

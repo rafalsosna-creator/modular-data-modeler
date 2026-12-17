@@ -9892,6 +9892,23 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		auto *original_invoice = original.getTable("public.invoice");
 		QVERIFY(!original_invoice->getPrimaryKey());
 		QVERIFY(original_invoice->getIndex("inv_customer_i"));
+
+		auto *category = verified->getTable("public.category_d");
+		auto *name = category->getColumn("name");
+		QVERIFY(name->isNotNull());
+		auto *history = widget.getOperationList();
+		const auto maximum_history = history->getMaximumSize();
+		const auto restore_limit = qScopeGuard([&]() { OperationList::setMaximumSize(maximum_history); });
+		OperationList::setMaximumSize(2);
+		history->registerObject(name, Operation::ObjModified, -1, category);
+		name->setNotNull(false);
+		QVERIFY(!widget.repairMdm(category).repairs.isEmpty());
+		QVERIFY(name->isNotNull());
+		QCOMPARE(history->getCurrentIndex(), 2);
+		history->undoOperation();
+		QVERIFY(!name->isNotNull());
+		history->undoOperation();
+		QVERIFY(name->isNotNull());
 	}
 	catch(Exception &error)
 	{

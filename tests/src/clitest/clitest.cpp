@@ -169,7 +169,8 @@ void CliTest::editsOpenMdmDiagram() try
 		cli.setProcessEnvironment(env);
 		cli.start(CLI_BIN, QStringList{"--mdm"} + arguments);
 		const auto command = arguments.value(0);
-		const bool long_operation = command == "diagram.open" || command == "diagram.new" || command == "diagram.verify";
+		const bool long_operation = command == "diagram.open" || command == "diagram.new" ||
+									command == "diagram.verify" || command == "diagram.repair";
 		const int timeout = long_operation ? 65000 : 10000;
 		if(!cli.waitForFinished(timeout))
 		{
@@ -365,6 +366,24 @@ void CliTest::editsOpenMdmDiagram() try
 	const auto confirmed = invoke(verify);
 	QCOMPARE(confirmed.exit_code, 7);
 	QCOMPARE(confirmed.json.value("changes"), verified.json.value("changes"));
+
+	const QStringList repair {"diagram.repair", "--diagram", path, "--table", "public.colour_d"};
+	const auto repair_preview = invoke(repair + QStringList{"--preview"});
+	QVERIFY2(repair_preview.exit_code == 0, repair_preview.output.constData());
+	QCOMPARE(repair_preview.json.value("changes"), verified.json.value("changes"));
+	const auto repair_state = repair_preview.json.value("diagram").toObject();
+	const QStringList repair_condition {"--if-session", repair_state.value("sessionId").toString(),
+		"--if-revision", QString::number(repair_state.value("revision").toInteger())};
+	const auto repaired = invoke(repair + repair_condition);
+	QVERIFY2(repaired.exit_code == 0, repaired.output.constData());
+	QCOMPARE(repaired.json.value("changes"), repair_preview.json.value("changes"));
+	QCOMPARE(repaired.json.value("diagram").toObject().value("revision").toInteger(),
+			 repair_state.value("revision").toInteger() + 1);
+	QCOMPARE(invoke(repair + repair_condition).exit_code, 6);
+	const auto repaired_verify = invoke(verify);
+	QCOMPARE(repaired_verify.exit_code, 7);
+	QVERIFY(repaired_verify.json.value("changes").toArray().isEmpty());
+	QCOMPARE(repaired_verify.json.value("diagram"), repaired.json.value("diagram"));
 }
 catch(Exception &error)
 {

@@ -59,7 +59,7 @@ int OperationList::getCurrentIndex()
 	return current_index;
 }
 
-void OperationList::startOperationChain()
+void OperationList::startOperationChain(bool preserve_history)
 {
 	/* If the chaining is started and the user try it initializes
 		again, the earlier chaining is finished */
@@ -69,6 +69,7 @@ void OperationList::startOperationChain()
 	/* The next operation inserted on the list will be the start
 		of the chaining */
 	next_op_chain=Operation::ChainStart;
+	preserve_chain_history = preserve_history;
 }
 
 void OperationList::finishOperationChain()
@@ -76,7 +77,10 @@ void OperationList::finishOperationChain()
 	/* If the chain is not ignored indicates that the next
 		element of the list no longer will be part of chaining */
 	if(!ignore_chain)
+	{
 		next_op_chain=Operation::NoChain;
+		preserve_chain_history = false;
+	}
 	else if(ignore_chain)
 		/* If the chain is canceled indicates that the next element
 		 of the list still part of the chaining */
@@ -381,7 +385,7 @@ int OperationList::registerObject(BaseObject *object, Operation::OperType op_typ
 		}		
 
 		//If the operations list is full makes the automatic cleaning before inserting a new operation
-		if(current_index == static_cast<int>(max_size-1))
+		if(!preserve_chain_history && current_index >= static_cast<int>(max_size-1))
 			removeOperations();
 
 		/* If adding an operation and the current index is not pointing
