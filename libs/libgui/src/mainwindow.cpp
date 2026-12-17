@@ -1231,7 +1231,7 @@ void MainWindow::loadModelFromAction()
 	}
 }
 
-void MainWindow::addModel(const QString &filename, int model_idx)
+void MainWindow::addModel(const QString &filename, int model_idx, bool interactive_load)
 {
 	try
 	{
@@ -1274,7 +1274,7 @@ void MainWindow::addModel(const QString &filename, int model_idx)
 			try
 			{
 				// Segmentation-mode suggestion (see ModelWidget::checkAlternateSegmentation()) applies only here
-				model_wgt->loadModel(filename, true);
+				model_wgt->loadModel(filename, interactive_load, interactive_load);
 				models_tbw->setTabToolTip(models_tbw->currentIndex(), filename);
 
 				//Get the "public" schema and set as system object
@@ -1286,7 +1286,8 @@ void MainWindow::addModel(const QString &filename, int model_idx)
 				model_wgt->restoreLastCanvasPosition();
 
 				//Making a copy of the loaded database model file as the first version of the temp. model
-				QFile::copy(filename, model_wgt->getTempFilename());
+				if(interactive_load)
+					QFile::copy(filename, model_wgt->getTempFilename());
 			}
 			catch(Exception &e)
 			{
@@ -2175,6 +2176,21 @@ void MainWindow::loadModel()
 void MainWindow::loadModel(const QString &filename)
 {
 	loadModels({ filename });
+}
+
+ModelWidget *MainWindow::openMdmDiagram(const QString &filename, int existing_index)
+{
+	if(existing_index >= 0)
+	{
+		auto *model = getModel(existing_index);
+		if(model)
+			model_nav_wgt->setCurrentIndex(existing_index);
+		return model;
+	}
+
+	addModel(filename, -1, false);
+	registerRecentModels({filename});
+	return getCurrentModel();
 }
 
 void MainWindow::openExternalSource(const QString &filename, const QString &table_signature)

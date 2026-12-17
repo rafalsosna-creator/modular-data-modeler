@@ -9,6 +9,7 @@
 #include <QCommandLineParser>
 #include <QDateTime>
 #include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -17,6 +18,9 @@
 #include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QLockFile>
+#include <QProcess>
+#include <QThread>
 #include <QScopedValueRollback>
 #include <QPointer>
 #include <QStandardPaths>
@@ -27,6 +31,7 @@
 namespace
 {
 constexpr int TimeoutMs = 3000;
+constexpr int OpenTimeoutMs = 30000;
 constexpr qsizetype RequestLimit = 1024 * 1024;
 
 QString sessionDirectory()
@@ -122,27 +127,50 @@ class LiveCliServer : public QObject
 				diagrams.append(info);
 			}
 			auto result = response(request, 0, "ok");
-			result.insert("data", QJsonObject{{"diagrams", diagrams}});
+			result.insert("data", QJsonObject{{"diagrams", diagrams}, {"focused", window.isActiveWindow()},
+											  {"lastActive", last_active}});
 			return result;
 		}
 
-		if(processing || QApplication::activeModalWidget())
-			return response(request, 3, "modeler_unavailable", "Modeler is busy or a dialog is open.");
+		if(processing)
+			return response(request, 3, "modeler_unavailable", "Modeler is processing another request.");
+		if(auto *dialog = QApplication::activeModalWidget(); action != "diagram.inspect" && dialog && dialog->isVisible())
+			return response(request, 3, "modeler_unavailable",
+							QStringLiteral("A Modeler dialog is open (%1).").arg(dialog->objectName()));
 		const QScopedValueRollback<bool> operation(processing, true);
 		ModelWidget *diagram = nullptr;
 		const auto session = request.value("targetSession").toString();
 		const auto path = request.value("path").toString();
-		int copies = 0;
+		int copies = 0, path_index = -1;
 		for(int i = 0; i < window.getModelCount(); ++i)
 		{
 			auto *candidate = window.getModel(i);
 			if(candidate->mdmEditSessionId() == session)
 				diagram = candidate;
 			if(!path.isEmpty() && samePath(canonicalPath(candidate->getFilename()), path))
+			{
+				path_index = i;
 				++copies;
+			}
 		}
 		if(copies > 1)
 			return response(request, 5, "duplicate_diagram", "Leave exactly one copy of the diagram open.");
+		if(action == "diagram.open")
+		{
+			if(path_index < 0 && !QFileInfo(path).isFile())
+				return response(request, 4, "diagram_not_found", "The requested diagram file does not exist.");
+			try
+			{
+				auto *opened = window.openMdmDiagram(path, path_index);
+				return opened ? response(request, 0, "ok", {}, opened) :
+								response(request, 4, "diagram_not_found", "The diagram could not be opened.");
+			}
+			catch(Exception &error)
+			{
+				return response(request, 8, "io_error", error.getErrorMessage());
+			}
+		}
+
 		if(!diagram || !samePath(canonicalPath(diagram->getFilename()), path))
 			return response(request, 6, "stale_preview", "The diagram session has changed.");
 
@@ -238,7 +266,7 @@ class LiveCliServer : public QObject
 		while(auto *socket = server.nextPendingConnection())
 		{
 			connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
-			QTimer::singleShot(TimeoutMs * 3, socket, &QLocalSocket::abort);
+			QTimer::singleShot(OpenTimeoutMs * 2, socket, &QLocalSocket::abort);
 			socket->setReadBufferSize(RequestLimit + 1);
 			auto readRequest = [this, socket]() {
 				if(socket->bytesAvailable() > RequestLimit)
@@ -308,12 +336,12 @@ public:
 
 enum class ExchangeStatus { Ok, Absent, Failed };
 
-ExchangeStatus exchange(const QString &endpoint, const QJsonObject &request, QJsonObject &reply)
+ExchangeStatus exchange(const QString &endpoint, const QJsonObject &request, QJsonObject &reply, int timeout = TimeoutMs)
 {
 	QLocalSocket socket;
-	QDeadlineTimer deadline(TimeoutMs);
+	QDeadlineTimer deadline(timeout);
 	socket.connectToServer(endpoint);
-	if(!socket.waitForConnected(TimeoutMs))
+	if(!socket.waitForConnected(timeout))
 	{
 		if(socket.error() == QLocalSocket::ServerNotFoundError || socket.error() == QLocalSocket::ConnectionRefusedError)
 			return ExchangeStatus::Absent;
@@ -340,10 +368,16 @@ ExchangeStatus exchange(const QString &endpoint, const QJsonObject &request, QJs
 	return reply.value("exitCode").isDouble() ? ExchangeStatus::Ok : ExchangeStatus::Failed;
 }
 
-QJsonObject forward(QJsonObject request)
+struct Inventory
 {
 	QJsonArray diagrams;
-	QStringList endpoints;
+	QString preferred_endpoint;
+	bool focused = false;
+	qint64 last_active = 0;
+};
+
+bool discover(Inventory &inventory)
+{
 	const auto directory = QDir(sessionDirectory());
 	for(const auto &entry : directory.entryInfoList({"pgmodeler-mdm-*.session"}, QDir::Files | QDir::NoSymLinks))
 	{
@@ -356,65 +390,129 @@ QJsonObject forward(QJsonObject request)
 			continue;
 		}
 		if(status == ExchangeStatus::Failed || !reply.value("ok").toBool())
-			return response(request, 3, "transport_timeout", "Could not check the open Modeler instances.");
-		for(const auto &diagram : reply.value("data").toObject().value("diagrams").toArray())
+			return false;
+
+		const auto data = reply.value("data").toObject();
+		const bool focused = data.value("focused").toBool();
+		const auto last_active = data.value("lastActive").toInteger();
+		if(inventory.preferred_endpoint.isEmpty() || (focused && !inventory.focused) ||
+		   (focused == inventory.focused && last_active > inventory.last_active))
+		{
+			inventory.preferred_endpoint = endpoint;
+			inventory.focused = focused;
+			inventory.last_active = last_active;
+		}
+		for(const auto &diagram : data.value("diagrams").toArray())
 		{
 			auto described = diagram.toObject();
 			described.insert("instanceId", endpoint);
-			diagrams.append(described);
-			endpoints.append(endpoint);
+			inventory.diagrams.append(described);
 		}
 	}
+	return true;
+}
 
-	if(request.value("action").toString() == "diagram.list")
+bool startEditor()
+{
+	const QDir directory(QCoreApplication::applicationDirPath());
+#ifdef Q_OS_WIN
+	const auto executable = directory.filePath("pgmodeler.exe");
+#elif defined(Q_OS_MACOS)
+	const auto installed = directory.filePath("pgmodeler");
+	const auto executable = QFileInfo(installed).isExecutable() ? installed :
+							   directory.filePath("../../../pgmodeler.app/Contents/MacOS/pgmodeler");
+#else
+	const auto executable = directory.filePath("pgmodeler");
+#endif
+	QProcess process;
+	process.setProgram(executable);
+	process.setStandardOutputFile(QProcess::nullDevice());
+	process.setStandardErrorFile(QProcess::nullDevice());
+	return process.startDetached();
+}
+
+QJsonObject duplicateResponse(const QJsonObject &request, const QJsonArray &copies)
+{
+	auto result = response(request, 5, "duplicate_diagram", "Leave exactly one copy of the diagram open.");
+	result.insert("data", QJsonObject{{"copies", copies}});
+	return result;
+}
+
+QJsonObject forward(QJsonObject request)
+{
+	const auto action = request.value("action").toString();
+	const bool opening = action == "diagram.open";
+	const auto requested = canonicalPath(request.value("diagram").toString());
+	QLockFile open_lock(QDir(sessionDirectory()).filePath("open.lock"));
+	if(opening && (!QDir().mkpath(sessionDirectory()) || !open_lock.tryLock(OpenTimeoutMs)))
+		return response(request, 3, "modeler_unavailable", "Another diagram open operation is in progress.");
+
+	Inventory inventory;
+	if(!discover(inventory))
+		return response(request, 3, "transport_timeout", "Could not check the open Modeler instances.");
+	if(action == "diagram.list")
 	{
 		auto result = response(request, 0, "ok");
-		result.insert("data", QJsonObject{{"diagrams", diagrams}});
+		result.insert("data", QJsonObject{{"diagrams", inventory.diagrams}});
 		return result;
 	}
 
-	const auto requested = canonicalPath(request.value("diagram").toString());
-	qsizetype selected = -1;
-	for(qsizetype i = 0; i < diagrams.size(); ++i)
+	QJsonObject target;
+	for(const auto &value : inventory.diagrams)
 	{
-		const auto candidate = diagrams.at(i).toObject();
+		const auto candidate = value.toObject();
 		if(!requested.isEmpty())
 		{
 			if(samePath(candidate.value("path").toString(), requested))
-				selected = i;
+				target = candidate;
 		}
-		else if(candidate.value("active").toBool())
-		{
-			const auto current = diagrams.at(selected < 0 ? i : selected).toObject();
-			if(selected < 0 || (candidate.value("focused").toBool() && !current.value("focused").toBool()) ||
-			   (candidate.value("focused") == current.value("focused") &&
-				candidate.value("lastActive").toInteger() > current.value("lastActive").toInteger()))
-				selected = i;
-		}
+		else if(candidate.value("active").toBool() &&
+				(target.isEmpty() || (candidate.value("focused").toBool() && !target.value("focused").toBool()) ||
+				 (candidate.value("focused") == target.value("focused") &&
+				  candidate.value("lastActive").toInteger() > target.value("lastActive").toInteger())))
+			target = candidate;
 	}
-	if(selected < 0)
-		return response(request, 4, "diagram_not_found", "Open the target diagram in Modeler.");
 
-	const auto target = diagrams.at(selected).toObject();
-	const auto path = target.value("path").toString();
+	const auto path = target.isEmpty() ? requested : target.value("path").toString();
 	QJsonArray copies;
 	if(!path.isEmpty())
-	{
-		for(const auto &diagram : diagrams)
-			if(samePath(diagram.toObject().value("path").toString(), path))
-				copies.append(diagram);
-	}
+		for(const auto &value : inventory.diagrams)
+			if(samePath(value.toObject().value("path").toString(), path))
+				copies.append(value);
 	if(copies.size() > 1)
+		return duplicateResponse(request, copies);
+
+	if(!opening && target.isEmpty())
+		return response(request, 4, "diagram_not_found", "Open the target diagram in Modeler.");
+
+	auto endpoint = target.value("instanceId").toString();
+	if(opening && endpoint.isEmpty())
 	{
-		auto result = response(request, 5, "duplicate_diagram", "Leave exactly one copy of the diagram open.");
-		result.insert("data", QJsonObject{{"copies", copies}});
-		return result;
+		if(!QFileInfo(path).isFile())
+			return response(request, 4, "diagram_not_found", "The requested diagram file does not exist.");
+		endpoint = inventory.preferred_endpoint;
+		if(endpoint.isEmpty())
+		{
+			if(!startEditor())
+				return response(request, 3, "modeler_unavailable", "Could not start Modeler.");
+			QElapsedTimer startup;
+			startup.start();
+			do
+			{
+				QThread::msleep(100);
+				inventory = {};
+				if(discover(inventory))
+					endpoint = inventory.preferred_endpoint;
+			} while(endpoint.isEmpty() && startup.elapsed() < OpenTimeoutMs);
+			if(endpoint.isEmpty())
+				return response(request, 3, "transport_timeout", "Modeler did not start its diagram session in time.");
+		}
 	}
 
 	request.insert("targetSession", target.value("sessionId"));
 	request.insert("path", path);
 	QJsonObject reply;
-	if(exchange(endpoints.at(selected), request, reply) != ExchangeStatus::Ok)
+	if(exchange(endpoint, request, reply, opening ? OpenTimeoutMs : TimeoutMs) != ExchangeStatus::Ok)
 		return response(request, 3, "transport_timeout", "The selected Modeler instance did not respond.");
 	return reply;
 }
@@ -424,7 +522,9 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	const auto action = arguments.value(0);
 	const QJsonObject base {{"action", action}};
 	QStringList allowed;
-	if(action == "diagram.inspect")
+	if(action == "diagram.open")
+		allowed = {"diagram"};
+	else if(action == "diagram.inspect")
 		allowed = {"diagram", "table"};
 	else if(action == "diagram.save")
 		allowed = {"diagram", "if-session", "if-revision"};
@@ -461,6 +561,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			return response(base, 2, "invalid_request", "Mandatory must be true or false.");
 		request.insert("mandatory", value == "true");
 	}
+	if(action == "diagram.open" && parser.value("diagram").isEmpty())
+		return response(base, 2, "invalid_request", "A diagram path is required.");
 	if(action == "column.add" && (parser.value("table").isEmpty() || parser.value("column").isEmpty() || parser.value("type").isEmpty()))
 		return response(base, 2, "invalid_request", "A table, column and type are required.");
 

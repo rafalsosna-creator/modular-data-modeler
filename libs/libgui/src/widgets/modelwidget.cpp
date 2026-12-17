@@ -3985,7 +3985,7 @@ bool ModelWidget::needsThresholdRebucketing(const QString &filename)
 	}
 }
 
-void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
+void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode, bool show_progress)
 {
 	TaskProgressWidget task_prog_wgt(this);
 	bool curr_blink_objs = blink_new_objs;
@@ -4000,11 +4000,14 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 			quint64 start = QDateTime::currentMSecsSinceEpoch();
 		#endif
 
-		connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
-		task_prog_wgt.addIcon(enum_t(ObjectType::BaseObject), GuiUtilsNs::getIcon("design"));
-		task_prog_wgt.setWindowTitle(tr("Loading database model"));
-		task_prog_wgt.setCancelable(true);
-		task_prog_wgt.show();
+		if(show_progress)
+		{
+			connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
+			task_prog_wgt.addIcon(enum_t(ObjectType::BaseObject), GuiUtilsNs::getIcon("design"));
+			task_prog_wgt.setWindowTitle(tr("Loading database model"));
+			task_prog_wgt.setCancelable(true);
+			task_prog_wgt.show();
+		}
 
 		// Disable objects blinking during model loading
 		blink_new_objs = false;
@@ -4084,7 +4087,9 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 		mdm_save_on_request = false;
 		setModified(false);
 		verifyMdm();
-		if(!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty())
+		if(!show_progress && isModified())
+			mdm_save_on_request = true;
+		if(show_progress && (!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty()))
 			QTimer::singleShot(0, this, [this] {
 				if(isVisible() && (!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty()))
 					showMdmVerification();

@@ -154,10 +154,12 @@ void CliTest::editsOpenMdmDiagram() try
 		QProcess cli;
 		cli.setProcessEnvironment(env);
 		cli.start(CLI_BIN, QStringList{"--mdm"} + arguments);
-		if(!cli.waitForFinished(10000))
+		const int timeout = arguments.value(0) == "diagram.open" ? 35000 : 10000;
+		if(!cli.waitForFinished(timeout))
 		{
+			const auto error = cli.errorString().toUtf8();
 			stop(cli);
-			return {-1, {}, cli.errorString().toUtf8()};
+			return {-1, {}, error};
 		}
 		const auto out = cli.readAllStandardOutput();
 		return {cli.exitCode(), QJsonDocument::fromJson(out).object(), out + cli.readAllStandardError()};
@@ -203,6 +205,11 @@ void CliTest::editsOpenMdmDiagram() try
 	QCOMPARE(after.value("revision").toInteger(), before.value("revision").toInteger() + 1);
 	QVERIFY(after.value("dirty").toBool());
 
+	const auto selected = invoke({"diagram.open", "--diagram", path});
+	QVERIFY2(selected.exit_code == 0, selected.output.constData());
+	QCOMPARE(selected.json.value("diagram").toObject().value("sessionId"), after.value("sessionId"));
+	QVERIFY(selected.json.value("diagram").toObject().value("dirty").toBool());
+
 	const auto stale = invoke(edit + condition);
 	QVERIFY2(stale.exit_code == 6, (stale.output + editor.readAllStandardError()).constData());
 	QCOMPARE(stale.json.value("code").toString(), QString("stale_preview"));
@@ -217,7 +224,11 @@ void CliTest::editsOpenMdmDiagram() try
 	QCOMPARE(original.readAll(), saved_before);
 	original.close();
 
-	duplicate.setProcessEnvironment(env);
+	const auto duplicate_work = tmp_dir.filePath("live-cli-duplicate-tmp");
+	QVERIFY(QDir().mkpath(duplicate_work));
+	auto duplicate_env = env;
+	duplicate_env.insert(GlobalAttributes::EnvTmpPath, duplicate_work);
+	duplicate.setProcessEnvironment(duplicate_env);
 	duplicate.start(CLI_GUI_BIN, {path});
 	QVERIFY2(duplicate.waitForStarted(5000), qPrintable(duplicate.errorString()));
 	QVERIFY2(waitForDiagrams(2), duplicate.readAllStandardError().constData());
@@ -226,6 +237,8 @@ void CliTest::editsOpenMdmDiagram() try
 	const auto blocked = invoke(save);
 	QCOMPARE(blocked.exit_code, 5);
 	QCOMPARE(blocked.json.value("data").toObject().value("copies").toArray().size(), 2);
+	const auto blocked_open = invoke({"diagram.open", "--diagram", path});
+	QCOMPARE(blocked_open.exit_code, 5);
 	stop(duplicate);
 
 	const auto saved = invoke(save);
@@ -242,6 +255,25 @@ void CliTest::editsOpenMdmDiagram() try
 	QVERIFY(std::any_of(entries.cbegin(), entries.cend(), [](const auto &entry) {
 		return entry.object == "itemCode";
 	}));
+
+	const auto missing = invoke({"diagram.open", "--diagram", tmp_dir.filePath("missing.dbm")});
+	QCOMPARE(missing.exit_code, 4);
+	const auto other_path = tmp_dir.filePath("closed copy.dbm");
+	QVERIFY(QFile::copy(path, other_path));
+	const auto opened = invoke({"diagram.open", "--diagram", other_path});
+	QVERIFY2(opened.exit_code == 0, (opened.output + editor.readAllStandardError()).constData());
+	const auto opened_diagram = opened.json.value("diagram").toObject();
+	QVERIFY(opened_diagram.value("sessionId") != after.value("sessionId"));
+	const auto active = invoke({"diagram.inspect", "--table", "public.invoice"});
+	QVERIFY2(active.exit_code == 0, active.output.constData());
+	QCOMPARE(active.json.value("diagram").toObject().value("sessionId"), opened_diagram.value("sessionId"));
+
+	const auto reselected = invoke({"diagram.open", "--diagram", path});
+	QVERIFY2(reselected.exit_code == 0, reselected.output.constData());
+	QCOMPARE(reselected.json.value("diagram").toObject().value("sessionId"), after.value("sessionId"));
+	const auto reselected_active = invoke({"diagram.inspect", "--table", "public.invoice"});
+	QVERIFY2(reselected_active.exit_code == 0, reselected_active.output.constData());
+	QCOMPARE(reselected_active.json.value("diagram").toObject().value("sessionId"), after.value("sessionId"));
 }
 catch(Exception &error)
 {

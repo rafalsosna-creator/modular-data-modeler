@@ -256,6 +256,7 @@ class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 
 		//! \brief Loads a model from a specified filename
 		void loadModel(const QString &filename);
+		ModelWidget *openMdmDiagram(const QString &filename, int existing_index = -1);
 
 		//! \brief Indicates if model must be validated before save, diff or export
 		static void setConfirmValidation(bool value);
@@ -274,7 +275,7 @@ class __libgui MainWindow: public QMainWindow, public Ui::MainWindow {
 	public slots:
 		/*! \brief Creates a new empty model inside the main window. If the parameter 'filename' is specified,
 		creates the model loading it from a file */
-		void addModel(const QString &filename = "", int model_idx = -1);
+		void addModel(const QString &filename = "", int model_idx = -1, bool interactive_load = true);
 
 		/*! \brief Creates a new model inside the main window using the specified model widget. The method will raise
 		an error is the widget isn't allocated or already has a parent */

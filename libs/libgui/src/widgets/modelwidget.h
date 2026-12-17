@@ -1039,7 +1039,7 @@ class __libgui ModelWidget: public QWidget {
 		 * against it first and, if it suggests one, the user is prompted to apply it -- taking effect
 		 * on this very load (via DatabaseModel::loadModel()'s override params) instead of only after
 		 * an extra save+reload round-trip. Defaults to no use of suggestion. */
-		void loadModel(const QString &filename, bool check_alt_seg_mode = false);
+		void loadModel(const QString &filename, bool check_alt_seg_mode = false, bool show_progress = true);
 		void saveModel(const QString &filename);
 		void saveModel(const QString &filename, bool show_progress);
 		void saveModel();
