@@ -6,6 +6,7 @@
 #include "objectsscene.h"
 #include "mdmcolumnform.h"
 #include "mdmconstraintform.h"
+#include "mdmexternalform.h"
 #include "mdmsystemoperators.h"
 #include "mdmmoduleform.h"
 #include "mdmprojection.h"
@@ -158,6 +159,12 @@ bool isConstraintEdit(const QString &action)
 	return action == "constraint.create" || action == "constraint.update" || action == "constraint.remove";
 }
 
+bool isExternalEdit(const QString &action)
+{
+	return action == "external.create" || action == "external.import" ||
+		   action == "external.update" || action == "external.remove";
+}
+
 bool isReadAction(const QString &action)
 {
 	return action == "diagram.list" || action == "diagram.inspect" || action == "diagram.verify" || action == "register.list";
@@ -201,6 +208,11 @@ VerificationDefinitions verificationDefinitions(DatabaseModel &model, const QStr
 								 {"definition", object.getSourceCode(SchemaParser::XmlCode)}};
 		if(position >= 0)
 			entry.insert("position", position);
+		if(full_model && !object.getDiagramDescription().isEmpty())
+			entry.insert("description", object.getDiagramDescription());
+		if(auto *graphic = dynamic_cast<BaseGraphicObject *>(&object); full_model && graphic)
+			if(const auto &external = graphic->getDiagramLayout().external_table)
+				entry.insert("external", QJsonObject{{"sourceDbm", external->source_file}, {"sourceTable", external->source_table}});
 		if(auto *column = dynamic_cast<Column *>(&object))
 			entry.insert("column", describeColumn(*column));
 		result.insert(kind + QChar(0x1f) + table + QChar(0x1f) + name, entry);
@@ -1083,6 +1095,73 @@ bool applyStandardFields(const QJsonObject &request, DatabaseModel *model, Opera
 	return true;
 }
 
+bool applyExternalAction(const QJsonObject &request, DatabaseModel *model, OperationList *operations,
+						 Table *table, int scene_index)
+{
+	const auto action = request.value("action").toString();
+	const auto schema_name = identifierName(request.value("schema").toString());
+	auto *schema = model->getSchema(BaseObject::formatName(schema_name));
+	if(action == "external.create" && !schema)
+		throw MissingMdmObject("The selected schema was not found.");
+	if((action == "external.update" || action == "external.remove") && !Mdm::isExternal(table))
+		throw std::runtime_error("Select an External table.");
+	if(action == "external.remove")
+	{
+		if(const auto error = Mdm::removeModule(model, operations, table); !error.isEmpty())
+			throw std::runtime_error(error.toUtf8().constData());
+		return true;
+	}
+
+	std::optional<QString> source_file, source_signature;
+	if(request.contains("source-dbm"))
+	{
+		QString absolute;
+		auto source = Mdm::loadExternalSource(request.value("source-dbm").toString(), absolute);
+		if(!source)
+			throw MissingMdmObject("The source .dbm file was not found.");
+		auto *original = source->getTable(request.value("source-table").toString());
+		if(!original)
+			throw MissingMdmObject("The selected source table was not found.");
+		if(action == "external.import")
+		{
+			if(!schema && original->getSchema()->getName() != schema_name)
+				throw MissingMdmObject("The destination schema was not found.");
+			const auto error = Mdm::importExternalTable(model, operations, schema, original, absolute, {}, scene_index);
+			if(!error.isEmpty())
+				throw std::runtime_error(error.toUtf8().constData());
+			return true;
+		}
+		source_file = absolute;
+		source_signature = original->getSignature();
+	}
+
+	Mdm::ExternalIdentity identity;
+	if(table)
+	{
+		const auto saved = Mdm::editableExternalIdentity(table);
+		if(!saved)
+			throw std::runtime_error("The External table's identity cannot be edited.");
+		identity = *saved;
+	}
+	identity.path = request.value("path-prefix").toString(identity.path);
+	identity.name = request.value("name").toString(identity.name);
+	identity.mnemonic = request.value("mnemonic").toString(identity.mnemonic);
+	if(request.contains("kind"))
+	{
+		const auto kind = request.value("kind").toString();
+		identity.kind = kind == "dictionary" ? Mdm::TableKind::Dictionary : kind == "enum" ? Mdm::TableKind::Enum :
+						kind == "register" ? Mdm::TableKind::Register : Mdm::TableKind::Business;
+	}
+	const auto description = request.value("description").toString(table ? table->getDiagramDescription() : QString());
+	const auto before = operations->getCurrentIndex();
+	const auto error = table ? Mdm::applyExternalEdit(model, operations, table, identity, description,
+													  table->getColumn(0)->getDiagramDescription(), source_file, source_signature) :
+							   Mdm::createExternalTable(model, operations, schema, identity, description, {}, {}, scene_index);
+	if(!error.isEmpty())
+		throw std::runtime_error(error.toUtf8().constData());
+	return !table || operations->getCurrentIndex() != before;
+}
+
 QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, const QString &table_name)
 {
 	const auto action = request.value("action").toString();
@@ -1098,10 +1177,13 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 		auto *model = diagram.getDatabaseModel();
 		auto snapshot = preview ? model->verificationSnapshot(diagram.getFilename(), true) : nullptr;
 		auto *target = snapshot ? snapshot.get() : model;
-		auto *table = relationship_edit || declaration_edit ? nullptr : target->getTable(table_name);
-		if(!relationship_edit && !declaration_edit && !table)
+		const bool external_edit = isExternalEdit(action);
+		const bool needs_table = !relationship_edit && !declaration_edit &&
+								 action != "external.create" && action != "external.import";
+		auto *table = needs_table ? target->getTable(table_name) : nullptr;
+		if(needs_table && !table)
 			return response(request, 4, "object_not_found", "The selected module was not found.", &diagram);
-		if(table && (Mdm::isExternal(table) || Mdm::isLanguageExtension(table)))
+		if(table && !external_edit && (Mdm::isExternal(table) || Mdm::isLanguageExtension(table)))
 			return response(request, 7, "validation_rejected", "Select an MDM module.", &diagram);
 
 		auto &reg = target->getChangeRegister();
@@ -1117,6 +1199,8 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 			changed = applyRelationshipEdit(request, target, operations);
 		else if(declaration_edit)
 			applyDeclarationEdit(request, target, operations);
+		else if(external_edit)
+			changed = applyExternalAction(request, target, operations, table, diagram.getActiveSceneIndex());
 		else if(isIndexEdit(action))
 			applyIndexEdit(request, target, operations, table);
 		else if(isConstraintEdit(action))
@@ -1402,7 +1486,7 @@ class LiveCliServer : public QObject
 		if(action != "diagram.save" && action != "column.add" && action != "column.update" && action != "column.remove" &&
 		   action != "diagram.repair" && !isTranslationAction(action) && !isRegisterEdit(action) &&
 		   !isModuleEdit(action) && !isRelationshipEdit(action) && !isProjectionEdit(action) &&
-		   !isDeclarationEdit(action) && !isIndexEdit(action) && !isConstraintEdit(action))
+		   !isDeclarationEdit(action) && !isIndexEdit(action) && !isConstraintEdit(action) && !isExternalEdit(action))
 			return response(request, 2, "invalid_request", "This MDM action is not available.", diagram);
 
 		const bool preview = request.value("preview").toBool();
@@ -1415,7 +1499,7 @@ class LiveCliServer : public QObject
 		if(isRegisterEdit(action))
 			return editRegister(request, *diagram);
 		if(isModuleEdit(action) || isRelationshipEdit(action) || isDeclarationEdit(action) ||
-		   isIndexEdit(action) || isConstraintEdit(action) || action == "column.remove")
+		   isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action) || action == "column.remove")
 			return editStructure(request, *diagram, table_name);
 
 		if(action == "diagram.repair")
@@ -1875,7 +1959,7 @@ QJsonObject forward(QJsonObject request)
 	QJsonObject reply;
 	const bool needs_snapshot = establishing || action == "diagram.verify" || action == "diagram.repair" ||
 		action == "column.update" || action == "column.remove" || isTranslationAction(action) || isRegisterEdit(action) || isModuleEdit(action) ||
-		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) ||
+		isRelationshipEdit(action) || isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action) ||
 		(action == "column.add" && request.value("column").toString().trimmed() == "ordinal");
 	const int timeout = isProjectionEdit(action) ? ProjectionTimeoutMs : (needs_snapshot ? OpenTimeoutMs : TimeoutMs);
 	if(exchange(endpoint, request, reply, timeout) != ExchangeStatus::Ok)
@@ -1940,6 +2024,18 @@ QJsonObject parseAndRun(const QStringList &arguments)
 				allowed << "type" << "mandatory" << "default" << "clear-default" << "spec-json";
 		}
 	}
+	else if(isExternalEdit(action))
+	{
+		allowed = {"diagram", "preview", "if-session", "if-revision"};
+		if(action == "external.create" || action == "external.import")
+			allowed << "schema";
+		else
+			allowed << "table";
+		if(action == "external.create" || action == "external.update")
+			allowed << "name" << "mnemonic" << "kind" << "path" << "description";
+		if(action == "external.import" || action == "external.update")
+			allowed << "source-dbm" << "source-table";
+	}
 	else if(isConstraintEdit(action))
 	{
 		allowed = {"diagram", "table", "constraint", "preview", "if-session", "if-revision"};
@@ -2000,7 +2096,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		if(flag == "preview" || flag == "include-inactive" || flag == "clear-default" || flag == "to-root")
 			request.insert(flag, true);
 		else
-			request.insert(flag, parser.value(flag));
+			request.insert(flag == "path" ? "path-prefix" : flag, parser.value(flag));
 	}
 	if(request.contains("mandatory"))
 	{
@@ -2127,6 +2223,37 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			return response(base, 2, "invalid_request", "Specify at least one index property to update.");
 	}
 
+	if(isExternalEdit(action))
+	{
+		if(action == "external.create" || action == "external.import")
+		{
+			if(parser.value("schema").trimmed().isEmpty())
+				return response(base, 2, "invalid_request", "Select the destination schema.");
+		}
+		else if(parser.value("table").trimmed().isEmpty())
+			return response(base, 2, "invalid_request", "Select an External table.");
+		if(action == "external.create" && (parser.value("name").isEmpty() || parser.value("mnemonic").isEmpty() ||
+										   parser.value("kind").isEmpty()))
+			return response(base, 2, "invalid_request", "Specify the External table name, mnemonic and kind.");
+		if(request.contains("kind"))
+		{
+			const auto kind = request.value("kind").toString().toLower();
+			if(kind != "business" && kind != "dictionary" && kind != "enum" && kind != "register")
+				return response(base, 2, "invalid_request", "Select Business, Dictionary, Enum or Register.");
+			request.insert("kind", kind);
+		}
+		const bool source_selected = request.contains("source-dbm") || request.contains("source-table") || action == "external.import";
+		if(source_selected)
+		{
+			if(parser.value("source-dbm").isEmpty() || !qualifiedDomain(parser.value("source-table")).hasMatch())
+				return response(base, 2, "invalid_request", "Specify a source .dbm and its qualified table name.");
+			request.insert("source-dbm", QFileInfo(parser.value("source-dbm")).absoluteFilePath());
+		}
+		if(action == "external.update" && !source_selected && !parser.isSet("name") && !parser.isSet("mnemonic") &&
+		   !parser.isSet("kind") && !parser.isSet("path") && !parser.isSet("description"))
+			return response(base, 2, "invalid_request", "Specify at least one External table property to update.");
+	}
+
 	if(isConstraintEdit(action))
 	{
 		if(parser.value("table").trimmed().isEmpty() || parser.value("constraint").trimmed().isEmpty())
@@ -2150,7 +2277,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		}
 	}
 
-	if(parser.isSet("spec-json"))
+	if(request.contains("spec-json"))
 	{
 		const auto filepath = parser.value("spec-json");
 		QFile input(filepath == "-" ? QString() : filepath);
@@ -2217,7 +2344,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	if(action == "column.add" || action == "column.update" || action == "column.remove" || action == "diagram.save" ||
 	   action == "diagram.repair" || isTranslationAction(action) || isRegisterEdit(action) ||
 	   isModuleEdit(action) || isRelationshipEdit(action) || isProjectionEdit(action) ||
-	   isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action))
+	   isDeclarationEdit(action) || isIndexEdit(action) || isConstraintEdit(action) || isExternalEdit(action))
 	{
 		bool valid = false;
 		const auto revision = parser.value("if-revision").toLongLong(&valid);

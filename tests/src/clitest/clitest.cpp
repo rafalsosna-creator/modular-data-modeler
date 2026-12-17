@@ -995,6 +995,31 @@ void CliTest::editsOpenMdmDiagram() try
 	QCOMPARE(blocked_removal.exit_code, 7);
 	compareEdit(remove_field("startDay"), {"startDay"});
 	compareEdit(remove_field("endDay"), {"endDay"});
+
+	const QStringList edit_diagram {"--diagram", path};
+	compareEdit(QStringList{"external.create"} + edit_diagram +
+				QStringList{"--schema", "public", "--name", "externalCode", "--mnemonic", "exc", "--kind", "enum",
+							"--path", "ext", "--description", "External lookup"},
+				{"ext_externalCode_e", "extexc_", "External lookup"});
+	compareEdit(QStringList{"external.update"} + edit_diagram +
+				QStringList{"--table", "public.\"ext_externalCode_e\"", "--description", "External code revised"},
+				{"External code revised"});
+	compareEdit(QStringList{"external.remove"} + edit_diagram +
+				QStringList{"--table", "public.\"ext_externalCode_e\""}, {"ext_externalCode_e"});
+
+	const auto source_path = tmp_dir.filePath("external-source.dbm");
+	const auto new_source_path = tmp_dir.filePath("new-external-source.dbm");
+	QVERIFY(QFile::copy(path, source_path));
+	QVERIFY(QFile::copy(path, new_source_path));
+	compareEdit(QStringList{"schema.create"} + edit_diagram + QStringList{"--schema", "cli_external"}, {"cli_external"});
+	compareEdit(QStringList{"external.import"} + edit_diagram +
+				QStringList{"--schema", "cli_external", "--source-dbm", source_path, "--source-table", "public.partner"},
+				{"cli_external.partner"});
+	const QStringList partner_table {"--table", "cli_external.partner"};
+	compareEdit(QStringList{"external.update"} + edit_diagram + partner_table +
+				QStringList{"--source-dbm", new_source_path, "--source-table", "public.partner", "--description", "Relinked"},
+				{"Relinked", "new-external-source.dbm", "public.partner"});
+	compareEdit(QStringList{"external.remove"} + edit_diagram + partner_table, {"cli_external.partner"});
 }
 catch(Exception &error)
 {

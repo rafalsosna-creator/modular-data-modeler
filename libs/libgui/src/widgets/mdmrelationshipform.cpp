@@ -1482,7 +1482,7 @@ void Mdm::applyProjectedModuleIdentity(DatabaseModel *model, Table *table, const
 
 QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, Table *table,
 								const ExternalIdentity &identity, const QString &description, const QString &key_description,
-								const std::optional<QString> &source_file)
+								const std::optional<QString> &source_file, const std::optional<QString> &source_table)
 {
 	const int initial_operation = operations->getCurrentIndex();
 	try
@@ -1500,7 +1500,7 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 		const auto &current_source = *table->getDiagramLayout().external_table;
 		auto source = current_source;
 		if(source_file && !source_file->isEmpty())
-			source = {*source_file, table->getSchema()->getName(true) + '.' + BaseObject::formatName(identity.tableName())};
+			source = {*source_file, source_table.value_or(table->getSchema()->getName(true) + '.' + BaseObject::formatName(identity.tableName()))};
 		else if(change_definition || source_file)
 			source = {};
 		const bool change_source = source.source_file != current_source.source_file || source.source_table != current_source.source_table;
@@ -1556,7 +1556,7 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 			}
 		}
 
-		operations->startOperationChain();
+		operations->startOperationChain(true);
 		try
 		{
 			QSet<BaseObject *> modified;
