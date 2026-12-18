@@ -34,9 +34,9 @@
        <key>CFBundleSignature</key>
        <string>????</string>
        <key>CFBundleVersion</key>
-       <string>@MDM_MODELER_VERSION@</string>
+       <string>@MDM_MODELER_TARGET_VERSION@</string>
        <key>CFBundleShortVersionString</key>
-       <string>@MDM_MODELER_VERSION@</string>
+       <string>@MDM_MODELER_TARGET_VERSION@</string>
        <key>CSResourcesFileMapped</key>
        <true/>
        <key>NSPrincipalClass</key>
