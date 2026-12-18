@@ -72,7 +72,7 @@ QJsonArray diagramRouteToJson(const std::vector<QPointF> &points)
 	return route;
 }
 
-QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+QJsonArray buildDiagramLayoutMetadata(DatabaseModel *model, const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
 {
 	QJsonArray entries;
 	if(const auto root = Mdm::lastRootMnemonic(model); !root.isNull())
@@ -139,6 +139,12 @@ QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, cons
 			entries.append(entry);
 		}
 	}
+	return entries;
+}
+
+QByteArray saveDiagramLayout(DatabaseModel *model, const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+{
+	const auto entries = model->diagramLayoutMetadata(filename, rendered_routes);
 	if(entries.isEmpty())
 		return {};
 	// An XML comment keeps the layout in the DBM without changing its DTD.
@@ -3909,6 +3915,35 @@ int DatabaseModel::getObjectIndex(BaseObject *object)
 	return -1;
 }
 
+QJsonArray DatabaseModel::diagramLayoutMetadata(const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+{
+	return buildDiagramLayoutMetadata(this, filename, rendered_routes);
+}
+
+std::unique_ptr<DatabaseModel> DatabaseModel::verificationSnapshot(const QString &filename, bool include_change_register)
+{
+	auto snapshot = std::make_unique<DatabaseModel>();
+	loadVerificationSnapshot(*snapshot, filename, include_change_register);
+	return snapshot;
+}
+
+void DatabaseModel::loadVerificationSnapshot(DatabaseModel &snapshot, const QString &filename, bool include_change_register)
+{
+	const QString path = filename.isEmpty() ? QStringLiteral("verification.dbm") : filename;
+	auto xml = getSourceCode(SchemaParser::XmlCode);
+	const auto root = xml.indexOf(QStringLiteral("<dbmodel"));
+	if(root >= 0)
+	{
+		auto metadata = saveDiagramLayout(this, path, {});
+		if(include_change_register)
+			metadata += change_register->previewState();
+		xml.insert(root, QString::fromUtf8(metadata));
+	}
+
+	snapshot.createSystemObjects(false);
+	snapshot.loadModel(path, false, NoSegmentation, 0, false, {}, false, xml);
+}
+
 void DatabaseModel::configureDatabase(attribs_map &attribs)
 {
 	encoding=attribs[Attributes::Encoding];
@@ -3929,7 +3964,7 @@ void DatabaseModel::configureDatabase(attribs_map &attribs)
 void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 															 SegmentationMode ovr_seg_mode, unsigned ovr_seg_threshold,
 															 bool discard_scene_idx, std::function<bool()> is_canceled,
-															 bool force_hide_rels)
+															 bool force_hide_rels, const QString &xml_source)
 {
 	if(filename.isEmpty())
 		return;
@@ -3965,8 +4000,11 @@ void DatabaseModel::loadModel(const QString &filename, bool override_seg_mode,
 												 GlobalAttributes::ObjectDTDExt,
 												 GlobalAttributes::RootDTD);
 
-		//Loads the file validating it against the root DTD
-		xmlparser.loadXMLFile(filename);
+		// Validate the file or in-memory model against the root DTD.
+		if(xml_source.isEmpty())
+			xmlparser.loadXMLFile(filename);
+		else
+			xmlparser.loadXMLBuffer(xml_source);
 		const auto diagram_layout = readDiagramLayout(xmlparser.getXMLBuffer());
 		change_register_source = xmlparser.getXMLBuffer();
 		static const QRegularExpression projection_marker(QStringLiteral("<!-- pgmodeler-mdm-migration-projection ([A-Za-z0-9+/=]+) -->"));
@@ -9057,13 +9095,14 @@ Mdm::ChangeRegister &DatabaseModel::getChangeRegister()
 }
 
 void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file,
-							 const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes)
+							 const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes,
+							 bool preserve_change_register)
 {
 	try
 	{
 		if(!cancel_saving)
 		{
-			if(def_type == SchemaParser::XmlCode)
+			if(def_type == SchemaParser::XmlCode && !preserve_change_register)
 			{
 				change_register->enable(filename);
 				change_register->refresh(true);
@@ -9078,7 +9117,8 @@ void DatabaseModel::saveModel(const QString &filename, SchemaParser::CodeType de
 					auto metadata = migration_projection.isEmpty() ? QByteArray{} :
 						"<!-- pgmodeler-mdm-migration-projection " +
 						QJsonDocument(migration_projection).toJson(QJsonDocument::Compact).toBase64() + " -->\n";
-					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes) + change_register->save() + metadata);
+					const auto register_xml = preserve_change_register ? change_register->previewState() : change_register->save();
+					contents.insert(root, saveDiagramLayout(this, filename, rendered_routes) + register_xml + metadata);
 				}
 			}
 			UtilsNs::saveFile(filename, contents);

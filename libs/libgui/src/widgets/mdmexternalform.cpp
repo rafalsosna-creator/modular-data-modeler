@@ -101,15 +101,16 @@ QString absoluteSource(const QString &filename)
 	return canonical.isEmpty() ? QDir::cleanPath(file.absoluteFilePath()) : canonical;
 }
 
-QString importStatus(DatabaseModel *model, const SourceTable &row, const QString &source)
+QString importStatus(DatabaseModel *model, const SourceTable &row, const QString &source, Schema *destination = nullptr)
 {
-	const auto signature = row.table->getSignature();
+	const auto source_signature = row.table->getSignature();
+	const auto signature = destination ? destination->getName(true) + '.' + row.table->getName(true) : source_signature;
 	if(auto *existing = model->getObject(signature, {ObjectType::Table, ObjectType::View, ObjectType::ForeignTable, ObjectType::Sequence}))
 	{
 		if(Mdm::isExternal(existing))
 		{
 			const auto &link = *static_cast<Table *>(existing)->getDiagramLayout().external_table;
-			if(link.source_table == signature && absoluteSource(link.source_file) == source)
+			if(link.source_table == source_signature && absoluteSource(link.source_file) == source)
 				return tr("Imported");
 		}
 		return tr("Conflict. This qualified name is already in use.");
@@ -287,6 +288,45 @@ QString Mdm::ExternalIdentity::error() const
 	return {};
 }
 
+std::optional<Mdm::ExternalIdentity> Mdm::editableExternalIdentity(Table *table)
+{
+	if(!isExternal(table))
+		return {};
+	const auto row = describeSource(table);
+	return row.error.isEmpty() ? std::optional<ExternalIdentity>{row.identity} : std::nullopt;
+}
+
+std::unique_ptr<DatabaseModel> Mdm::loadExternalSource(const QString &file, QString &absolute_file)
+{
+	if(file.isEmpty() || !file.endsWith(".dbm", Qt::CaseInsensitive) || !QFileInfo(file).isFile())
+		return nullptr;
+	auto source = std::make_unique<DatabaseModel>();
+	absolute_file = absoluteSource(file);
+	source->createSystemObjects(false);
+	source->loadModel(absolute_file);
+	return source;
+}
+
+QString Mdm::createExternalTable(DatabaseModel *model, OperationList *operations, Schema *schema,
+								 const ExternalIdentity &identity, const QString &description, const QString &key_description,
+								 const QPointF &position, int scene_index)
+{
+	if(model->isProtected())
+		return tr("The model is protected.");
+	return createExternal(model, operations, schema, identity, description, key_description, position, scene_index, nullptr, {});
+}
+
+QString Mdm::importExternalTable(DatabaseModel *model, OperationList *operations, Schema *schema, Table *source,
+								 const QString &source_file, const QPointF &position, int scene_index)
+{
+	if(model->isProtected())
+		return tr("The model is protected.");
+	const auto row = describeSource(source);
+	if(const auto error = importStatus(model, row, source_file, schema); !error.isEmpty())
+		return error;
+	return createExternal(model, operations, schema, row.identity, {}, {}, position, scene_index, &row, source_file);
+}
+
 bool Mdm::externalTableForm(ModelWidget *parent, DatabaseModel *model, OperationList *operations,
 							BaseObject *initial_schema, const QPointF &position, int scene_index, Table *table)
 {
@@ -320,15 +360,15 @@ bool Mdm::externalTableForm(ModelWidget *parent, DatabaseModel *model, Operation
 		schemas.setCurrentText(initial_schema->getName());
 	if(table)
 	{
-		const auto row = describeSource(table);
-		if(!row.key || !row.error.isEmpty())
+		const auto existing = editableExternalIdentity(table);
+		if(!existing)
 			return false;
-		path.setText(row.identity.path);
-		name.setText(row.identity.name);
-		mnemonic.setText(row.identity.mnemonic);
-		type.setCurrentIndex(static_cast<int>(row.identity.kind));
+		path.setText(existing->path);
+		name.setText(existing->name);
+		mnemonic.setText(existing->mnemonic);
+		type.setCurrentIndex(static_cast<int>(existing->kind));
 		description.setPlainText(table->getDiagramDescription());
-		key_description.setPlainText(row.key->getDiagramDescription());
+		key_description.setPlainText(table->getColumn(0)->getDiagramDescription());
 	}
 	else
 		fields.addRow(tr("Schema"), &schemas);
@@ -442,16 +482,13 @@ bool Mdm::externalTableForm(ModelWidget *parent, DatabaseModel *model, Operation
 		source_model.reset();
 		try
 		{
-			if(file.isEmpty() || !file.endsWith(".dbm", Qt::CaseInsensitive) || !QFileInfo(file).isFile())
+			QString filename;
+			source_model = loadExternalSource(file, filename);
+			if(!source_model)
 			{
 				error.setText(tr("Choose an existing .dbm file."));
 				return;
 			}
-			const auto filename = absoluteSource(file);
-			auto source = std::make_unique<DatabaseModel>();
-			source->createSystemObjects(false);
-			source->loadModel(filename);
-			source_model = std::move(source);
 			source_filename = filename;
 			auto recent = settings.value(HistoryKey).toStringList();
 			recent.removeAll(filename);
@@ -503,11 +540,8 @@ bool Mdm::externalTableForm(ModelWidget *parent, DatabaseModel *model, Operation
 					error.setText(tr("Select a table available for import."));
 					return;
 				}
-				const auto row = describeSource(picked);
-				failure = importStatus(model, row, source_filename);
-				if(failure.isEmpty())
-					failure = createExternal(model, operations, model->getSchema(picked->getSchema()->getName()),
-											 row.identity, {}, {}, position, scene_index, &row, source_filename);
+				failure = importExternalTable(model, operations, model->getSchema(picked->getSchema()->getName()),
+											  picked, source_filename, position, scene_index);
 			}
 			else if(table)
 			{
@@ -539,8 +573,8 @@ bool Mdm::externalTableForm(ModelWidget *parent, DatabaseModel *model, Operation
 				changed = previous != operations->getCurrentIndex();
 			}
 			else
-				failure = createExternal(model, operations, model->getSchema(schemas.currentText()), identity(),
-										 description.toPlainText(), key_description.toPlainText(), position, scene_index, nullptr, {});
+				failure = createExternalTable(model, operations, model->getSchema(schemas.currentText()), identity(),
+											  description.toPlainText(), key_description.toPlainText(), position, scene_index);
 			if(failure.isEmpty())
 			{
 				changed = changed || !table;

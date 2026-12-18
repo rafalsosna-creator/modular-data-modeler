@@ -547,7 +547,12 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 		void loadModel(const QString &filename, bool override_seg_mode = false,
 										SegmentationMode ovr_seg_mode = NoSegmentation, unsigned ovr_seg_threshold = 0,
 										bool discard_scene_idx = false, std::function<bool()> is_canceled = nullptr,
-										bool force_hide_rels = false);
+										bool force_hide_rels = false, const QString &xml_source = {});
+
+		//! \brief Copies the model's current XML and diagram metadata into an independent model for verification.
+		std::unique_ptr<DatabaseModel> verificationSnapshot(const QString &filename, bool include_change_register = false);
+		void loadVerificationSnapshot(DatabaseModel &snapshot, const QString &filename, bool include_change_register = false);
+		QJsonArray diagramLayoutMetadata(const QString &filename, const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes = {});
 
 		//! \brief Sets the database encoding
 		void setEncoding(EncodingType encod);
@@ -629,7 +634,8 @@ class __libcore DatabaseModel:  public QObject, public BaseObject {
 
 		//! \brief Saves the specified code definition for the model on the specified filename
 		void saveModel(const QString &filename, SchemaParser::CodeType def_type, bool gen_drop_file = false,
-					   const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes = {});
+					   const QHash<const BaseGraphicObject *, DiagramRouteSnapshot> &rendered_routes = {},
+					   bool preserve_change_register = false);
 
 		/*! \brief Saves the model's SQL code definition by creating separated files for each object
 		 * The provided path must be a directory. If it does not exists then the method will create

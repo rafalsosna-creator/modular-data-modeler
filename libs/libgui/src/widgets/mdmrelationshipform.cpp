@@ -716,7 +716,9 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			routes.insert(fk, relationship);
 	}
 
-	operations->startOperationChain();
+	const bool start_chain = !operations->isOperationChainStarted();
+	if(start_chain)
+		operations->startOperationChain();
 	try
 	{
 		if(removal)
@@ -802,10 +804,13 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 			auto *fk = it.key();
 			copyRoute(it.value(), model->getRelationship(fk->getParentTable(), fk->getReferencedTable(), fk));
 		}
-		operations->finishOperationChain();
+		if(start_chain)
+			operations->finishOperationChain();
 	}
 	catch(...)
 	{
+		if(!start_chain)
+			throw;
 		operations->finishOperationChain();
 		if(operations->getCurrentIndex() > initial_operation)
 		{
@@ -820,6 +825,17 @@ bool applyConnection(DatabaseModel *model, OperationList *operations, Mdm::Kind 
 
 }
 
+bool Mdm::applyModuleConnection(DatabaseModel *model, OperationList *operations, Kind kind, Table *start, Table *end,
+								 const QString &label, bool mandatory, bool outside_path, BaseRelationship *previous,
+								 std::optional<MembershipEnds> membership)
+{
+	require(start && end, tr("Choose supported modules with MDM primary keys."));
+	static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+	const auto role = label.trimmed();
+	require(role.isEmpty() || role_pattern.match(role).hasMatch(), tr("Use camelCase without underscores for the label."));
+	return applyConnection(model, operations, kind, start, end, role, mandatory, outside_path, previous, membership);
+}
+
 bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *operations, Kind kind,
 						 Table *start, Table *end, BaseRelationship *replaced,
 						 std::optional<MembershipEnds> original_membership, bool outside_path_selected)
@@ -828,7 +844,7 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	{
 		try
 		{
-			return applyConnection(model, operations, kind, start, end, {}, false, false, nullptr, original_membership);
+			return applyModuleConnection(model, operations, kind, start, end, {}, false, false, nullptr, original_membership);
 		}
 		catch(const std::runtime_error &failure)
 		{
@@ -882,11 +898,8 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
 		try
 		{
-			static const QRegularExpression role_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
-			const auto role_name = role.text().trimmed();
-			require(role_name.isEmpty() || role_pattern.match(role_name).hasMatch(), tr("Use camelCase without underscores for the label."));
-			changed = applyConnection(model, operations, kind, start, end, role_name, mandatory.isChecked(),
-									  outside_path.isChecked(), replaced, ownership ? original_membership : std::nullopt);
+			changed = applyModuleConnection(model, operations, kind, start, end, role.text(), mandatory.isChecked(),
+											outside_path.isChecked(), replaced, ownership ? original_membership : std::nullopt);
 			form.accept();
 		}
 		catch(const std::runtime_error &failure)
@@ -901,32 +914,38 @@ bool Mdm::connectModules(QWidget *parent, DatabaseModel *model, OperationList *o
 	return form.exec() == QDialog::Accepted && changed;
 }
 
-bool Mdm::convertModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
-									BaseRelationship *relationship, Kind target_kind)
+bool Mdm::changeModuleRelationshipKind(DatabaseModel *model, OperationList *operations,
+										BaseRelationship *relationship, Kind target_kind)
 {
 	const auto link = describeLink(relationship);
 	if(!link || (link->kind != Kind::Ownership && link->kind != Kind::Reference) || link->kind == target_kind)
 		return false;
 	if(target_kind == Kind::Membership)
-		return disconnectModuleRelationship(parent, model, operations, relationship, true);
+		return removeModuleRelationship(model, operations, relationship, true);
 	if(target_kind != Kind::Ownership && target_kind != Kind::Reference)
 		return false;
 
 	auto *fk = relationship->getReferenceForeignKey();
 	auto *source = static_cast<Table *>(fk->getParentTable());
 	auto *target = link->graphical_target;
+	if(target_kind == Kind::Reference)
+		return applyConnection(model, operations, target_kind, source, target, link->role, link->mandatory,
+							   false, relationship, {});
+
+	auto *physical_target = static_cast<Table *>(fk->getReferencedTable());
+	auto *namespace_parent = findModule(model, source->getSchema(), describe(source)->path);
+	const bool structural = namespace_parent && !isExternal(namespace_parent) &&
+			(target == namespace_parent || (target == physical_target && physicalTarget(model, namespace_parent) == physical_target));
+	return applyConnection(model, operations, target_kind, structural ? namespace_parent : target, source,
+						   link->role, link->mandatory, !structural, relationship, {});
+}
+
+bool Mdm::convertModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+									BaseRelationship *relationship, Kind target_kind)
+{
 	try
 	{
-		if(target_kind == Kind::Reference)
-			return applyConnection(model, operations, target_kind, source, target, link->role, link->mandatory,
-								   false, relationship, {});
-
-		auto *physical_target = static_cast<Table *>(fk->getReferencedTable());
-		auto *namespace_parent = findModule(model, source->getSchema(), describe(source)->path);
-		const bool structural = namespace_parent && !isExternal(namespace_parent) &&
-				(target == namespace_parent || (target == physical_target && physicalTarget(model, namespace_parent) == physical_target));
-		return applyConnection(model, operations, target_kind, structural ? namespace_parent : target, source,
-							   link->role, link->mandatory, !structural, relationship, {});
+		return changeModuleRelationshipKind(model, operations, relationship, target_kind);
 	}
 	catch(const std::runtime_error &failure)
 	{
@@ -1272,6 +1291,93 @@ void rollBackRemoval(OperationList *operations, int initial_operation)
 
 }
 
+bool Mdm::updateModuleIdentity(DatabaseModel *model, OperationList *operations, Table *table,
+							   const ModuleIdentityUpdate &update)
+{
+	const auto module = describe(table);
+	require(module && !model->isProtected() && !table->isProtected() && !table->getSchema()->isProtected() &&
+			!isExternal(table) && !isDefaultRoot(table) && !isLanguageExtension(table),
+			tr("The module is unavailable or protected."));
+	const auto local = module->path.isEmpty() ? table->getName() : table->getName().mid(module->path.size() + 1);
+	static const QRegularExpression purpose_suffix(QStringLiteral("_[derm]$"));
+	const auto suffix = purpose_suffix.match(local).captured();
+	const auto original_name = local.chopped(suffix.size());
+	const auto new_name = update.name.value_or(original_name).trimmed();
+	const auto input_mnemonic = update.mnemonic.value_or(module->mnemonic).trimmed();
+	const auto new_mnemonic = input_mnemonic == module->mnemonic ? input_mnemonic : input_mnemonic.toLower();
+	const auto path = update.path.value_or(module->path);
+	const auto description = update.description.value_or(table->getDiagramDescription());
+	const auto kind = standardColumnKind(table);
+	if(update.kind && update.kind != kind)
+		require((kind == TableKind::Business && update.kind == TableKind::Register) ||
+				(kind == TableKind::Register && update.kind == TableKind::Business),
+				tr("Only Business and Register modules can change between these two types."));
+	const auto new_suffix = update.kind ? tableSuffix(*update.kind) : suffix;
+	if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path && new_suffix == suffix)
+	{
+		if(description == table->getDiagramDescription())
+			return false;
+		operations->registerObject(table, Operation::ObjModified);
+		table->setDiagramDescription(description);
+		return true;
+	}
+	static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
+	static const QRegularExpression mnemonic_pattern(QStringLiteral("^[a-z][a-z0-9]{2}$"));
+	require(new_name == original_name || name_pattern.match(new_name).hasMatch(),
+			tr("Use camelCase without underscores for the module name."));
+	require(new_mnemonic == module->mnemonic || mnemonic_pattern.match(new_mnemonic).hasMatch(),
+			tr("Enter a three-character mnemonic beginning with a letter."));
+	const auto new_local = new_name + new_suffix;
+	ModuleMoves moves;
+	Renames names;
+	LinkIntents intents;
+	QHash<Constraint *, Table *> retargeted;
+	std::unique_ptr<Table> new_root;
+	if(path != module->path && !path.isEmpty())
+	{
+		auto *root = defaultRoot(model, nullptr, path);
+		require(root, tr("The selected root module is unavailable."));
+		new_root = makeRootMirror(model, table->getSchema(), root);
+	}
+	if(new_mnemonic != module->mnemonic || path != module->path)
+	{
+		planModulePath(model, table, path, moves, new_mnemonic, new_local);
+		planNames(model, moves, nullptr, names, intents, retargeted);
+	}
+	else
+	{
+		moves.insert(table, {table, *module, path, new_mnemonic, new_local});
+		const auto physical_name = module->path.isEmpty() ? new_local : module->path + '_' + new_local;
+		names.insert(table, physical_name);
+		if(auto *extension = languageExtensionOf(table))
+			names.insert(extension, translationTableName(physical_name));
+	}
+	validateNames(model, moves, names, intents, {}, {});
+	const int initial_operation = operations->getCurrentIndex();
+	operations->startOperationChain(true);
+	try
+	{
+		if(new_root)
+		{
+			model->addTable(new_root.get());
+			operations->registerObject(new_root.release(), Operation::ObjCreated);
+		}
+		if(description != table->getDiagramDescription())
+		{
+			operations->registerObject(table, Operation::ObjModified);
+			table->setDiagramDescription(description);
+		}
+		applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
+		operations->finishOperationChain();
+	}
+	catch(...)
+	{
+		rollBackRemoval(operations, initial_operation);
+		throw;
+	}
+	return true;
+}
+
 bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
 {
 	const auto module = describe(table);
@@ -1336,79 +1442,17 @@ bool Mdm::editModuleIdentity(QWidget *parent, DatabaseModel *model, OperationLis
 	bool changed = false;
 	QObject::connect(&buttons, &QDialogButtonBox::rejected, &form, &QDialog::reject);
 	QObject::connect(&buttons, &QDialogButtonBox::accepted, &form, [&]() {
-		const auto new_name = name.text().trimmed();
-		const auto input_mnemonic = mnemonic.text().trimmed();
-		const auto new_mnemonic = input_mnemonic == module->mnemonic ? input_mnemonic : input_mnemonic.toLower();
-		const auto path = can_change_root ? root_choice.currentData().toString() : module->path;
-		const auto new_suffix = can_change_kind ? tableSuffix(static_cast<TableKind>(kind_choice.currentData().toInt())) : suffix;
+		ModuleIdentityUpdate update;
+		update.name = name.text();
+		update.mnemonic = mnemonic.text();
+		update.description = description.toPlainText();
+		if(can_change_root)
+			update.path = root_choice.currentData().toString();
+		if(can_change_kind)
+			update.kind = static_cast<TableKind>(kind_choice.currentData().toInt());
 		try
 		{
-			if(new_name == original_name && new_mnemonic == module->mnemonic && path == module->path && new_suffix == suffix)
-			{
-				if(description.toPlainText() != table->getDiagramDescription())
-				{
-					operations->registerObject(table, Operation::ObjModified);
-					table->setDiagramDescription(description.toPlainText());
-					changed = true;
-				}
-				form.accept();
-				return;
-			}
-			static const QRegularExpression name_pattern(QStringLiteral("^[a-z][A-Za-z0-9]*$"));
-			static const QRegularExpression mnemonic_pattern(QStringLiteral("^[a-z][a-z0-9]{2}$"));
-			require(new_name == original_name || name_pattern.match(new_name).hasMatch(),
-					tr("Use camelCase without underscores for the module name."));
-			require(new_mnemonic == module->mnemonic || mnemonic_pattern.match(new_mnemonic).hasMatch(),
-					tr("Enter a three-character mnemonic beginning with a letter."));
-			const auto new_local = new_name + new_suffix;
-			ModuleMoves moves;
-			Renames names;
-			LinkIntents intents;
-			QHash<Constraint *, Table *> retargeted;
-			std::unique_ptr<Table> new_root;
-			if(path != module->path && !path.isEmpty())
-			{
-				auto *root = defaultRoot(model, nullptr, path);
-				require(root, tr("The selected root module is unavailable."));
-				new_root = makeRootMirror(model, table->getSchema(), root);
-			}
-			if(new_mnemonic != module->mnemonic || path != module->path)
-			{
-				planModulePath(model, table, path, moves, new_mnemonic, new_local);
-				planNames(model, moves, nullptr, names, intents, retargeted);
-			}
-			else
-			{
-				moves.insert(table, {table, *module, path, new_mnemonic, new_local});
-				const auto physical_name = module->path.isEmpty() ? new_local : module->path + '_' + new_local;
-				names.insert(table, physical_name);
-				if(auto *extension = languageExtensionOf(table))
-					names.insert(extension, translationTableName(physical_name));
-			}
-			validateNames(model, moves, names, intents, {}, {});
-			const int initial_operation = operations->getCurrentIndex();
-			operations->startOperationChain();
-			try
-			{
-				if(new_root)
-				{
-					model->addTable(new_root.get());
-					operations->registerObject(new_root.release(), Operation::ObjCreated);
-				}
-				if(description.toPlainText() != table->getDiagramDescription())
-				{
-					operations->registerObject(table, Operation::ObjModified);
-					table->setDiagramDescription(description.toPlainText());
-				}
-				applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
-				operations->finishOperationChain();
-			}
-			catch(...)
-			{
-				rollBackRemoval(operations, initial_operation);
-				throw;
-			}
-			changed = true;
+			changed = updateModuleIdentity(model, operations, table, update);
 			form.accept();
 		}
 		catch(const std::runtime_error &failure)
@@ -1443,7 +1487,7 @@ void Mdm::applyProjectedModuleIdentity(DatabaseModel *model, Table *table, const
 
 QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, Table *table,
 								const ExternalIdentity &identity, const QString &description, const QString &key_description,
-								const std::optional<QString> &source_file)
+								const std::optional<QString> &source_file, const std::optional<QString> &source_table)
 {
 	const int initial_operation = operations->getCurrentIndex();
 	try
@@ -1461,7 +1505,7 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 		const auto &current_source = *table->getDiagramLayout().external_table;
 		auto source = current_source;
 		if(source_file && !source_file->isEmpty())
-			source = {*source_file, table->getSchema()->getName(true) + '.' + BaseObject::formatName(identity.tableName())};
+			source = {*source_file, source_table.value_or(table->getSchema()->getName(true) + '.' + BaseObject::formatName(identity.tableName()))};
 		else if(change_definition || source_file)
 			source = {};
 		const bool change_source = source.source_file != current_source.source_file || source.source_table != current_source.source_table;
@@ -1517,7 +1561,7 @@ QString Mdm::applyExternalEdit(DatabaseModel *model, OperationList *operations, 
 			}
 		}
 
-		operations->startOperationChain();
+		operations->startOperationChain(true);
 		try
 		{
 			QSet<BaseObject *> modified;
@@ -1718,6 +1762,39 @@ QString Mdm::removeModule(DatabaseModel *model, OperationList *operations, Table
 	}
 }
 
+QString Mdm::removeLanguageExtension(DatabaseModel *model, OperationList *operations, Table *table)
+{
+	const auto initial_operation = operations->getCurrentIndex();
+	try
+	{
+		auto *owner = translationOwner(table);
+		require(!model->isProtected() && owner && table->getDatabase() == model &&
+				!owner->isProtected() && !table->isProtected() && !table->isSystemObject() &&
+				!table->getSchema()->isProtected(), tr("The language extension is unavailable or protected."));
+		require(!operations->isOperationChainStarted(), tr("The model is already being edited."));
+		operations->startOperationChain(true);
+		try
+		{
+			removeModuleArtifact(model, operations, table);
+			operations->finishOperationChain();
+		}
+		catch(...)
+		{
+			rollBackRemoval(operations, initial_operation);
+			throw;
+		}
+		return {};
+	}
+	catch(const std::runtime_error &failure)
+	{
+		return QString::fromUtf8(failure.what());
+	}
+	catch(Exception &failure)
+	{
+		return failure.getErrorMessage();
+	}
+}
+
 QString Mdm::removeFoldedCatalogLinks(DatabaseModel *model, OperationList *operations,
 									 const std::vector<BaseRelationship *> &relationships, const std::vector<Column *> &columns)
 {
@@ -1845,35 +1922,52 @@ QString Mdm::removeFoldedCatalogLinks(DatabaseModel *model, OperationList *opera
 	}
 }
 
+bool Mdm::isModuleMembership(DatabaseModel *model, Table *parent, Table *child)
+{
+	const auto parent_module = describe(parent), child_module = describe(child);
+	return parent_module && child_module && parent->getDatabase() == model && child->getDatabase() == model &&
+		   parent->getSchema() == child->getSchema() && child_module->path == parent_module->fullMnemonic() &&
+		   !isLanguageExtension(parent) && !isLanguageExtension(child) && !isExternal(parent) && !isExternal(child) &&
+		   !hasStructuralLink(model, child, Kind::Ownership) && !hasStructuralLink(model, child, Kind::Descriptive);
+}
+
+bool Mdm::moveModule(DatabaseModel *model, OperationList *operations, Table *child, Table *parent)
+{
+	require(!model->isProtected() && describe(child) && child->getDatabase() == model &&
+			!isLanguageExtension(child) && !isDefaultRoot(child) &&
+			(!parent || (describe(parent) && parent->getDatabase() == model && !isLanguageExtension(parent))),
+			tr("Choose supported modules with MDM primary keys."));
+	ModuleMoves moves;
+	planModuleMove(model, child, parent, moves);
+	Renames names;
+	LinkIntents intents;
+	QHash<Constraint *, Table *> retargeted;
+	planNames(model, moves, nullptr, names, intents, retargeted);
+	validateNames(model, moves, names, intents, {}, {});
+	if(moves.isEmpty())
+		return false;
+	const int initial_operation = operations->getCurrentIndex();
+	operations->startOperationChain(true);
+	try
+	{
+		applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
+		operations->finishOperationChain();
+	}
+	catch(...)
+	{
+		rollBackRemoval(operations, initial_operation);
+		throw;
+	}
+	return true;
+}
+
 QString Mdm::disconnectModuleMembership(DatabaseModel *model, OperationList *operations, Table *parent, Table *child)
 {
 	try
 	{
-		const auto parent_module = describe(parent), child_module = describe(child);
-		require(!model->isProtected() && parent_module && child_module && parent->getDatabase() == model &&
-				child->getDatabase() == model && parent->getSchema() == child->getSchema() &&
-				child_module->path == parent_module->fullMnemonic(), tr("This membership is no longer available."));
-		ModuleMoves moves;
-		planModuleMove(model, child, nullptr, moves);
-		Renames names;
-		LinkIntents intents;
-		QHash<Constraint *, Table *> retargeted;
-		planNames(model, moves, nullptr, names, intents, retargeted);
-		validateNames(model, moves, names, intents, {}, {});
-		if(moves.isEmpty())
+		require(isModuleMembership(model, parent, child), tr("This membership is no longer available."));
+		if(!moveModule(model, operations, child, nullptr))
 			return tr("A default root membership is managed in the diagram properties.");
-		const int initial_operation = operations->getCurrentIndex();
-		operations->startOperationChain();
-		try
-		{
-			applyPlannedNames(model, operations, names, intents, retargeted, {}, {});
-			operations->finishOperationChain();
-		}
-		catch(...)
-		{
-			rollBackRemoval(operations, initial_operation);
-			throw;
-		}
 		return {};
 	}
 	catch(const std::runtime_error &failure)
@@ -1886,8 +1980,7 @@ QString Mdm::disconnectModuleMembership(DatabaseModel *model, OperationList *ope
 	}
 }
 
-bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
-									   BaseRelationship *relationship, bool keep_path)
+bool Mdm::removeModuleRelationship(DatabaseModel *model, OperationList *operations, BaseRelationship *relationship, bool keep_path)
 {
 	const auto link = describeLink(relationship);
 	if(!link)
@@ -1918,12 +2011,27 @@ bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, Op
 		const auto removed = removal.removedObjects(fk);
 		validateNames(model, moves, names, intents, removed, {});
 
-		operations->startOperationChain();
+		operations->startOperationChain(true);
 		changing_model = true;
 		removeForeignKey(operations, owner, fk, removal);
 		applyPlannedNames(model, operations, names, intents, retargeted, removed, {owner});
 		operations->finishOperationChain();
 		return true;
+	}
+	catch(...)
+	{
+		if(changing_model)
+			rollBackRemoval(operations, initial_operation);
+		throw;
+	}
+}
+
+bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, OperationList *operations,
+									   BaseRelationship *relationship, bool keep_path)
+{
+	try
+	{
+		return removeModuleRelationship(model, operations, relationship, keep_path);
 	}
 	catch(const std::runtime_error &failure)
 	{
@@ -1931,16 +2039,6 @@ bool Mdm::disconnectModuleRelationship(QWidget *parent, DatabaseModel *model, Op
 	}
 	catch(Exception &failure)
 	{
-		if(changing_model)
-		{
-			operations->finishOperationChain();
-			if(operations->getCurrentIndex() > initial_operation)
-			{
-				operations->undoOperation();
-				operations->removeLastOperation();
-				operations->finishOperationChain();
-			}
-		}
 		QMessageBox::warning(parent, tr("Disconnect relationship"), failure.getErrorMessage());
 	}
 	return false;

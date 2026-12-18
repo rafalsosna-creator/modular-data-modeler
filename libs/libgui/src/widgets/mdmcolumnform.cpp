@@ -28,12 +28,25 @@
 namespace
 {
 
+constexpr int MaxVarcharLength = 10 * 1024 * 1024;
+constexpr int MaxNumericPrecision = 1000;
+
 const QStringList StandardColumnTypes {"smallint", "integer", "bigint", "numeric", "boolean", "text",
 									   "varchar", "date", "time", "timestamptz", "uuid", "inet", "bytea"};
 
 QString tr(const char *text)
 {
 	return QCoreApplication::translate("MdmColumnForm", text);
+}
+
+QString validateColumnType(PgSqlType type)
+{
+	const auto name = type.getTypeName(false);
+	if((name == "varchar" || name == "character varying") && type.getLength() > MaxVarcharLength)
+		return tr("%1 must be an integer from %2 to %3.").arg(tr("Length")).arg(1).arg(MaxVarcharLength);
+	if((name == "numeric" || name == "decimal") && type.getLength() > MaxNumericPrecision)
+		return tr("%1 must be an integer from %2 to %3.").arg(tr("Precision")).arg(1).arg(MaxNumericPrecision);
+	return {};
 }
 
 bool validColumnName(const QString &name)
@@ -219,6 +232,7 @@ struct ColumnDefinition
 	PgSqlType type;
 	bool mandatory;
 	std::optional<QString> description = {};
+	std::optional<QString> default_value = {};
 };
 
 QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, Column *column, ColumnDefinition definition)
@@ -233,7 +247,7 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 		return tr("The modeling standard defines the name and type of this column.");
 	if(rename)
 	{
-		if(!validColumnName(definition.name))
+		if(!validColumnName(definition.name) || definition.name.size() > BaseObject::ObjectNameMaxLength)
 			return tr("Use camelCase without underscores for the column name.");
 		if(fixedColumnDefinition(table, definition.name) || !Mdm::effectivityColumnType(kind, definition.name).isEmpty())
 			return tr("This name is reserved for a standard column.");
@@ -302,7 +316,7 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 	const bool own_chain = (affected.size() > 1 || !check_changes.isEmpty()) && !operations->isOperationChainStarted();
 	const int initial_operation = operations->getCurrentIndex();
 	if(own_chain)
-		operations->startOperationChain();
+		operations->startOperationChain(true);
 	try
 	{
 		for(auto it = check_changes.cbegin(); it != check_changes.cend(); ++it)
@@ -317,6 +331,8 @@ QString applyColumnDefinition(DatabaseModel *model, OperationList *operations, C
 			operations->registerObject(field, Operation::ObjModified, -1, owner);
 			if(field == column && definition.description)
 				field->setDiagramDescription(*definition.description);
+			if(field == column && definition.default_value)
+				field->setDefaultValue(*definition.default_value);
 			if(rename)
 				field->setName(definition.name);
 			if(change_type)
@@ -375,6 +391,93 @@ bool Mdm::canEditColumn(Column *column)
 			!fixedColumnDefinition(owner, source->getName());
 }
 
+QString Mdm::prepareNewColumn(DatabaseModel *model, Table *table, NewColumn &definition)
+{
+	if(!canAddColumn(table) || model->isProtected())
+		return tr("The module is protected or unavailable.");
+
+	definition.name = definition.name.trimmed();
+	if(!validColumnName(definition.name) || definition.name.size() > BaseObject::ObjectNameMaxLength)
+		return tr("Use camelCase without underscores for the column name.");
+	if(table->getColumn(definition.name))
+		return tr("A column with this name already exists.");
+
+	const auto kind = standardColumnKind(table);
+	if(isRequiredDictionaryColumn(kind, definition.name))
+	{
+		definition.mandatory = true;
+		if(definition.name == "ordinal")
+		{
+			if(!definition.default_value.isEmpty())
+				return tr("The modeling standard defines this column.");
+			auto *key = table->getPrimaryKey();
+			if(!key || key->getColumnCount(Constraint::SourceCols) != 1)
+				return tr("The dictionary needs a single-column primary key.");
+			definition.type = key->getColumn(0, Constraint::SourceCols)->getType().getAliasType();
+		}
+		else
+			definition.type = PgSqlType("boolean");
+	}
+
+	const auto effectivity_type = effectivityColumnType(kind, definition.name);
+	if(!effectivity_type.isEmpty())
+	{
+		QStringList names {definition.name};
+		for(const auto &name : effectivityColumns())
+			if(table->getColumn(name))
+				names << name;
+		if(mixesEffectivityTypes(names))
+			return tr("Choose Date or Dati effectivity columns for this module.");
+		definition.type = PgSqlType(effectivity_type);
+	}
+
+	return validateColumnType(definition.type);
+}
+
+QString Mdm::addColumn(DatabaseModel *model, OperationList *operations, Table *table, NewColumn definition)
+{
+	if(const auto failure = prepareNewColumn(model, table, definition); !failure.isEmpty())
+		return failure;
+
+	auto column = std::make_unique<Column>();
+	try
+	{
+		const auto kind = standardColumnKind(table);
+		if(kind == TableKind::Dictionary && definition.name == "ordinal")
+		{
+			const std::vector<OptionalColumnChange> changes {{{{"ordinal"}, {}, &ColumnOptions::ordinal}, true}};
+			const bool own_chain = !operations->isOperationChainStarted();
+			if(own_chain)
+				operations->startOperationChain();
+			const auto finish = qScopeGuard([&]() { if(own_chain) operations->finishOperationChain(); });
+			const auto failure = updateOptionalColumns(model, operations, table, *kind, changes);
+			if(!failure.isEmpty())
+				return failure;
+			table->getColumn(definition.name)->setDiagramDescription(definition.description);
+		}
+		else
+		{
+			column->setName(definition.name);
+			column->setDiagramDescription(definition.description);
+			column->setType(definition.type);
+			column->setNotNull(definition.mandatory);
+			if(!definition.default_value.isEmpty())
+				column->setDefaultValue(definition.default_value);
+			table->addColumn(column.get());
+			operations->registerObject(column.get(), Operation::ObjCreated, -1, table);
+			column.release();
+		}
+		table->setModified(true);
+		return {};
+	}
+	catch(Exception &failure)
+	{
+		if(column && column->getParentTable() == table && table->getColumn(definition.name) == column.get())
+			table->removeObject(column.get());
+		return failure.getErrorMessage();
+	}
+}
+
 Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model, OperationList *operations, Table *table)
 {
 	QDialog form(parent);
@@ -405,11 +508,11 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	type.setCurrentText(QStringLiteral("varchar"));
 	QLineEdit length, precision, scale;
 	length.setObjectName(QStringLiteral("mdm_column_length"));
-	length.setValidator(new QIntValidator(1, 10 * 1024 * 1024, &length));
+	length.setValidator(new QIntValidator(1, MaxVarcharLength, &length));
 	precision.setObjectName(QStringLiteral("mdm_column_precision"));
-	precision.setValidator(new QIntValidator(1, 1000, &precision));
+	precision.setValidator(new QIntValidator(1, MaxNumericPrecision, &precision));
 	scale.setObjectName(QStringLiteral("mdm_column_scale"));
-	scale.setValidator(new QIntValidator(0, 1000, &scale));
+	scale.setValidator(new QIntValidator(0, MaxNumericPrecision, &scale));
 	const auto kind = standardColumnKind(table);
 	QObject::connect(&name, &QLineEdit::textChanged, &form, [&](const QString &text) {
 		const auto column_name = text.trimmed();
@@ -528,29 +631,13 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 				return;
 			}
 		}
-		auto column = std::make_unique<Column>();
+		const bool own_chain = !operations->isOperationChainStarted();
 		const int initial_operation = operations->getCurrentIndex();
+		if(own_chain)
+			operations->startOperationChain(true);
+		const auto finish = qScopeGuard([&] { if(own_chain) operations->finishOperationChain(); });
 		try
 		{
-			if(required && column_name == "ordinal")
-			{
-				const std::vector<OptionalColumnChange> changes {{{{"ordinal"}, {}, &ColumnOptions::ordinal}, true}};
-				operations->startOperationChain();
-				const auto finish = qScopeGuard([&]() { operations->finishOperationChain(); });
-				const auto failure = updateOptionalColumns(model, operations, table, *kind, changes);
-				if(!failure.isEmpty())
-				{
-					error.setText(failure);
-					return;
-				}
-				table->getColumn(column_name)->setDiagramDescription(description.toPlainText());
-				table->setModified(true);
-				result = ColumnDialogResult::Created;
-				form.accept();
-				return;
-			}
-			column->setName(column_name);
-			column->setDiagramDescription(description.toPlainText());
 			auto column_type = PgSqlType::parseString(type_name);
 			if(type_name == "varchar")
 				column_type.setLength(length.validator()->locale().toInt(length.text()));
@@ -559,25 +646,20 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 				column_type.setLength(precision_value);
 				column_type.setPrecision(scale_value);
 			}
-			column->setType(column_type);
-			column->setNotNull(required || !optional.isChecked());
-			const bool own_chain = !operations->isOperationChainStarted();
-			if(own_chain)
-				operations->startOperationChain();
-			const auto finish = qScopeGuard([&] { if(own_chain) operations->finishOperationChain(); });
-			table->addColumn(column.get());
-			operations->registerObject(column.get(), Operation::ObjCreated, -1, table);
-			column.release();
+			const auto failure = addColumn(model, operations, table,
+										   {column_name, column_type, !optional.isChecked(), description.toPlainText(), {}});
+			if(!failure.isEmpty())
+			{
+				error.setText(failure);
+				return;
+			}
 			checks.apply(table, operations, {}, column_name);
-			table->setModified(true);
 			result = ColumnDialogResult::Created;
 			form.accept();
 		}
 		catch(Exception &failure)
 		{
 			rollbackColumnEdit(operations, initial_operation);
-			if(column && column->getParentTable() == table && table->getColumn(column_name) == column.get())
-				table->removeObject(column.get());
 			error.setText(failure.getErrorMessage());
 		}
 	});
@@ -586,10 +668,108 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 	return result;
 }
 
+void Mdm::removeColumn(DatabaseModel *model, OperationList *operations, Column *column)
+{
+	auto *table = column->getParentTable();
+	if(model->isProtected() || table->isProtected() || table->getSchema()->isProtected() ||
+	   column->isSystemObject() || column->isProtected() || column->isAddedByRelationship() ||
+	   isAuditColumn(column->getName()))
+		throw Exception(Exception::getErrorMessage(ErrorCode::RemProtectedObject)
+							.arg(column->getName(true), column->getTypeName()),
+						ErrorCode::RemProtectedObject, PGM_FUNC, PGM_FILE, PGM_LINE);
+
+	const bool start_chain = !operations->isOperationChainStarted();
+	if(start_chain)
+		operations->startOperationChain(true);
+	const auto finish = qScopeGuard([&] { if(start_chain) operations->finishOperationChain(); });
+	const auto before = operations->getCurrentIndex();
+	try
+	{
+		removeStandardConstraintForColumn(operations, column);
+		operations->registerObject(column, Operation::ObjRemoved, table->getObjectIndex(column), table);
+		try
+		{
+			table->removeObject(column);
+		}
+		catch(...)
+		{
+			operations->ignoreOperationChain(true);
+			operations->removeLastOperation();
+			operations->ignoreOperationChain(false);
+			throw;
+		}
+		model->removePermissions(column);
+		table->setModified(true);
+		static_cast<Schema *>(table->getSchema())->setModified(true);
+		auto *module = dynamic_cast<Table *>(table);
+		if(module)
+			model->validateRelationships(column, module);
+		model->updateViewsReferencingTable(module);
+	}
+	catch(...)
+	{
+		// If validation rejects the column, restore any already-removed standard constraint.
+		operations->ignoreOperationChain(true);
+		const auto restore = qScopeGuard([&] { operations->ignoreOperationChain(false); });
+		while(operations->getCurrentIndex() > before)
+		{
+			operations->undoOperation();
+			operations->removeLastOperation();
+		}
+		throw;
+	}
+}
+
+QString Mdm::updateColumn(DatabaseModel *model, OperationList *operations, Column *column,
+						  const ColumnUpdate &update, bool &changed)
+{
+	changed = false;
+	if(!canEditColumn(column) || model->isProtected())
+		return tr("The column is protected or defined by the modeling standard.");
+	auto *source = mainColumn(column);
+	auto *owner = static_cast<Table *>(source->getParentTable());
+	if(owner->getSchema()->isProtected())
+		return tr("The column belongs to a protected schema.");
+
+	ColumnDefinition definition {update.name.value_or(source->getName()).trimmed(),
+		update.type.value_or(source->getType()), update.mandatory.value_or(source->isNotNull()),
+		update.description, update.default_value};
+	if(update.type)
+		if(const auto failure = validateColumnType(definition.type); !failure.isEmpty())
+			return failure;
+	const bool change_description = definition.description && *definition.description != source->getDiagramDescription();
+	const bool change_default = definition.default_value && definition.default_value->trimmed() != source->getDefaultValue();
+	if(definition.default_value && (source->isIdentity() || source->getSequence() || source->isGenerated()))
+		return tr("Edit the identity, sequence or generated definition to change this column's default.");
+	if(definition.name == source->getName() && definition.type.isExactTo(source->getType()) &&
+	   definition.mandatory == source->isNotNull())
+	{
+		if(!change_description && !change_default)
+			return {};
+		operations->registerObject(source, Operation::ObjModified, -1, owner);
+		if(change_description)
+			source->setDiagramDescription(*definition.description);
+		if(change_default)
+		{
+			source->setDefaultValue(*definition.default_value);
+			owner->resetHashCode();
+			owner->setModified(true);
+		}
+		changed = true;
+		return {};
+	}
+
+	const auto result = applyColumnDefinition(model, operations, source, definition);
+	changed = result.isEmpty();
+	return result;
+}
+
 QString Mdm::setColumnMandatory(DatabaseModel *model, OperationList *operations, Column *column, bool mandatory)
 {
-	auto *source = mainColumn(column);
-	return applyColumnDefinition(model, operations, source, {source->getName(), source->getType(), mandatory});
+	bool changed = false;
+	ColumnUpdate update;
+	update.mandatory = mandatory;
+	return updateColumn(model, operations, column, update, changed);
 }
 
 bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *operations, Column *column, ColumnField field)
@@ -698,26 +878,14 @@ bool Mdm::editColumn(QWidget *parent, DatabaseModel *model, OperationList *opera
 		const bool own_chain = !operations->isOperationChainStarted();
 		const int initial_operation = operations->getCurrentIndex();
 		if(own_chain)
-			operations->startOperationChain();
+			operations->startOperationChain(true);
 		const auto finish = qScopeGuard([&] { if(own_chain) operations->finishOperationChain(); });
-		if(new_name == source->getName() && new_type.isExactTo(source->getType()) && mandatory == source->isNotNull())
+		const ColumnUpdate update {new_name, new_type, mandatory, description.toPlainText(), {}};
+		const auto message = updateColumn(model, operations, source, update, changed);
+		if(!message.isEmpty())
 		{
-			if(description.toPlainText() != source->getDiagramDescription())
-			{
-				operations->registerObject(source, Operation::ObjModified, -1, source->getParentTable());
-				source->setDiagramDescription(description.toPlainText());
-				changed = true;
-			}
-		}
-		else
-		{
-			const auto message = applyColumnDefinition(model, operations, source, {new_name, new_type, mandatory, description.toPlainText()});
-			if(!message.isEmpty())
-			{
-				error.setText(message);
-				return;
-			}
-			changed = true;
+			error.setText(message);
+			return;
 		}
 		try
 		{

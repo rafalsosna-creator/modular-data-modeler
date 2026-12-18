@@ -2,12 +2,14 @@
 #include "mdmverification.h"
 #include "databasemodel.h"
 #include "mdmconstraints.h"
+#include "operationlist.h"
 #include "mdmstandardcolumns.h"
 #include <algorithm>
 #include <QCoreApplication>
 #include <QRegularExpression>
 #include <functional>
 #include <memory>
+#include <optional>
 
 namespace
 {
@@ -49,6 +51,7 @@ PgSqlType referenceType(Column *key)
 class Verifier
 {
 	DatabaseModel *model;
+	OperationList *operations;
 	Mdm::Verification result;
 	std::vector<Module> modules;
 	QHash<QString, QList<Target>> targets_by_id;
@@ -140,7 +143,8 @@ class Verifier
 		result.repairs.append(table->getSignature() + QStringLiteral(" — ") + message);
 	}
 
-	bool repair(Table *table, BaseObject *object, const QString &message, const std::function<void()> &apply)
+	bool repair(Table *table, BaseObject *object, const QString &message, const std::function<void()> &apply,
+				std::optional<Operation::OperType> operation = Operation::ObjModified)
 	{
 		if(!canEdit(model) || !canEdit(table) || !canEdit(object) ||
 		   (table->getSchema() && !canEdit(table->getSchema()) && !table->getSchema()->isSystemObject()))
@@ -151,14 +155,33 @@ class Verifier
 
 		try
 		{
+			if(operations && operation)
+				operations->registerObject(object, *operation, -1, table);
 			apply();
 			repaired(table, message);
 			return true;
 		}
 		catch(Exception &error)
 		{
+			if(operations)
+				throw;
 			problem(table, error.getErrorMessage());
 			return false;
+		}
+	}
+
+	void recordAddition(Table *table, TableObject *object)
+	{
+		if(!operations)
+			return;
+		try
+		{
+			operations->registerObject(object, Operation::ObjCreated, -1, table);
+		}
+		catch(...)
+		{
+			table->removeObject(object);
+			throw;
 		}
 	}
 
@@ -185,8 +208,9 @@ class Verifier
 					constraint->setActionType(ActionType::Cascade, Constraint::DeleteAction);
 			}
 			table->addConstraint(constraint.get());
+			recordAddition(table, constraint.get());
 			constraint.release();
-		});
+		}, std::nullopt);
 		if(added && type == ConstraintType::ForeignKey)
 			refresh_foreign_keys.insert(table);
 		if(added && type == ConstraintType::PrimaryKey)
@@ -608,7 +632,7 @@ class Verifier
 					duplicates.push_back(index);
 			for(auto *duplicate : duplicates)
 				if(repair(table, duplicate, tr("Removed redundant FK index %1.").arg(duplicate->getName()),
-						  [&] { table->removeObject(duplicate); }))
+						  [&] { table->removeObject(duplicate); }, Operation::ObjRemoved) && !operations)
 					delete duplicate;
 			return;
 		}
@@ -634,8 +658,9 @@ class Verifier
 			repair(table, key, tr("Added index %1 for foreign key %2.").arg(index_name, name), [&] {
 				auto created = Mdm::makeForeignKeyIndex(name, column);
 				table->addIndex(created.get());
+				recordAddition(table, created.get());
 				created.release();
-			});
+			}, std::nullopt);
 	}
 
 	void foreignKeys(const Module &source)
@@ -774,15 +799,19 @@ class Verifier
 		if(canEdit(model) && canEdit(table) && (!constraint || canEdit(constraint)))
 			try
 			{
-				if(Mdm::syncEffectivityConstraint(model, nullptr, table, true))
+				if(Mdm::syncEffectivityConstraint(model, operations, table, true))
 					repaired(table, tr("Reconciled effectivity constraint %1.").arg(name));
 			}
 			catch(Exception &error)
 			{
+				if(operations)
+					throw;
 				problem(table, error.getErrorMessage());
 			}
 			catch(const std::exception &error)
 			{
+				if(operations)
+					throw;
 				problem(table, QString::fromUtf8(error.what()));
 			}
 		const auto lower = bounds.contains("effectiveDate") ? QStringLiteral("effectiveDate") : QStringLiteral("effectiveDati");
@@ -902,7 +931,7 @@ class Verifier
 	}
 
 public:
-	explicit Verifier(DatabaseModel *model) : model(model) {}
+	Verifier(DatabaseModel *model, OperationList *operations) : model(model), operations(operations) {}
 
 	Mdm::Verification run(Table *only)
 	{
@@ -983,6 +1012,8 @@ public:
 			}
 			catch(Exception &error)
 			{
+				if(operations)
+					throw;
 				problem(table, error.getErrorMessage());
 			}
 		}
@@ -993,7 +1024,7 @@ public:
 };
 }
 
-Mdm::Verification Mdm::verify(DatabaseModel *model, Table *only)
+Mdm::Verification Mdm::verify(DatabaseModel *model, Table *only, OperationList *operations)
 {
-	return Verifier(model).run(only);
+	return Verifier(model, operations).run(only);
 }

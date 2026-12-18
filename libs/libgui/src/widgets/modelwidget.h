@@ -40,7 +40,7 @@
 #include "newobjectoverlaywidget.h"
 #include "layerswidget.h"
 
-namespace Mdm { enum class ColumnField; }
+namespace Mdm { enum class ColumnField; struct NewColumn; struct ColumnUpdate; }
 
 class PgModelerGuiPlugin;
 class CodePreviewWidget;
@@ -77,6 +77,11 @@ class __libgui ModelWidget: public QWidget {
 		NewObjectOverlayWidget *new_obj_overlay_wgt;
 
 		LayersWidget *layers_wgt;
+
+		QString mdm_edit_session_id;
+		qint64 mdm_edit_revision = 0;
+		bool mdm_save_on_request = false;
+		bool mdm_new_target = false;
 
 		//! \brief Current zoom aplied to the scene
 		double current_zoom;
@@ -675,6 +680,11 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Set the model as modified forcing it to be redrawn
 		void setModified(bool value);
+		void markMdmCliEdit();
+		bool setTableDiagramGeometry(TableView *view, std::optional<QPointF> position, std::optional<QSizeF> size);
+		bool setDiagramCatalogFolded(TableView *view, bool folded);
+		bool setDiagramRoute(BaseGraphicObject *object, BaseTableView *first, BaseTableView *second,
+							 std::vector<QPointF> points);
 
 		//! \brief Returns the loaded database model filename
 		QString getFilename();
@@ -703,6 +713,7 @@ class __libgui ModelWidget: public QWidget {
 	public:
 		DatabaseModel *getDatabaseModel();
 		void verifyMdm();
+		Mdm::Verification repairMdm(Table *table);
 		void showMdmVerification();
 
 		//! \brief Returns the currently active object scene used by the model
@@ -755,6 +766,15 @@ class __libgui ModelWidget: public QWidget {
 
 		//! \brief Returns the operation list used by database model
 		OperationList *getOperationList();
+
+		QString addMdmColumn(Table *table, const Mdm::NewColumn &definition);
+		QString updateMdmColumn(Column *column, const Mdm::ColumnUpdate &update);
+		QString removeMdmLanguageExtension(Table *extension);
+		void setMdmLanguageColumns(Table *owner, const QStringList &columns, bool creating);
+		const QString &mdmEditSessionId() const { return mdm_edit_session_id; }
+		qint64 mdmEditRevision() const { return mdm_edit_revision; }
+		bool requiresExplicitSave() const { return mdm_save_on_request; }
+		bool hasNewMdmTarget() const { return mdm_new_target; }
 
 		//! \brief Returns the currently selected list of objects
 		std::vector<BaseObject *> getSelectedObjects();
@@ -1032,10 +1052,11 @@ class __libgui ModelWidget: public QWidget {
 		 * against it first and, if it suggests one, the user is prompted to apply it -- taking effect
 		 * on this very load (via DatabaseModel::loadModel()'s override params) instead of only after
 		 * an extra save+reload round-trip. Defaults to no use of suggestion. */
-		void loadModel(const QString &filename, bool check_alt_seg_mode = false);
+		void loadModel(const QString &filename, bool check_alt_seg_mode = false, bool show_progress = true);
 		void saveModel(const QString &filename);
+		void saveModel(const QString &filename, bool show_progress);
 		void saveModel();
-		void saveModelCopy(const QString &filename);
+		void saveModelCopy(const QString &filename, bool preserve_change_register = false);
 
 		/*! \brief Returns the total of pages (considering all scenes) that printModel() generates for the
 		 * specified page layout. The page numbers of the printer's page range refer to this count */

@@ -55,6 +55,11 @@ class __libgui ConstraintWidget: public BaseObjectWidget, public Ui::ConstraintW
 		void setDraft(ConstraintType type, const QString &name, const QString &expression,
 					  const std::vector<ExcludeElement> &elements);
 		
+		void setDefinition(ConstraintType type, const QString &name, const QString &expression,
+						   const std::vector<Column *> &columns, const std::vector<ExcludeElement> &elements,
+						   IndexingType method, bool nulls_not_distinct);
+		void applyDefinition();
+
 	private slots:
 		//! \brief Shows only the fields related to the selected constraint type
 		void selectConstraintType();

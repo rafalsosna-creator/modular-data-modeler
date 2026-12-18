@@ -267,8 +267,7 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 		for(int idx = 0; idx < ordered.count(); ++idx)
 			draft.columns.push_back(selection.columns.at(names.indexOf(ordered.item(idx)->text())));
 	else if(type == ConstraintType::Check)
-		draft.expression = chosen == Preset::NumericRange ? fieldCheckExpression(chosen, names.front(), minimum.text(), maximum.text()) :
-														   expressionFor(chosen, names, periods.empty() ? Period{} : periods.front());
+		draft.expression = checkPresetExpression(chosen, selection.columns, minimum.text(), maximum.text());
 	else
 	{
 		if(chosen == Preset::NoOverlap)
@@ -290,6 +289,18 @@ std::optional<Mdm::ConstraintDraft> Mdm::configureConstraint(QWidget *parent, Da
 		}
 	}
 	return draft;
+}
+
+QString Mdm::checkPresetExpression(ConstraintPreset preset, const std::vector<Column *> &columns,
+								   const QString &minimum, const QString &maximum)
+{
+	QStringList names;
+	for(auto *column : columns)
+		names << column->getName(true);
+	if(preset == Preset::NumericRange)
+		return fieldCheckExpression(preset, names.front(), minimum, maximum);
+	const auto period = preset == Preset::ValidPeriod ? periodInOrder(columns.at(0), columns.at(1)) : Period{};
+	return expressionFor(preset, names, period);
 }
 
 Mdm::ConstraintDraft Mdm::noOverlapDraft(DatabaseModel *model, const QString &name, const std::vector<Column *> &keys,
@@ -316,6 +327,17 @@ Mdm::ConstraintDraft Mdm::noOverlapDraft(DatabaseModel *model, const QString &na
 	return draft;
 }
 
+std::unique_ptr<Extension> Mdm::newNoOverlapExtension(DatabaseModel *model, Table *table)
+{
+	if(model->getExtension("btree_gist"))
+		return {};
+	auto gist = std::make_unique<Extension>();
+	gist->setName("btree_gist");
+	auto *schema = model->getSchema("public");
+	gist->setSchema(schema ? schema : table->getSchema());
+	return gist;
+}
+
 void Mdm::addConstraint(DatabaseModel *model, OperationList *operations, Table *table, ConstraintType type, ConstraintDraft &draft)
 {
 	auto constraint = std::make_unique<Constraint>();
@@ -327,14 +349,7 @@ void Mdm::addConstraint(DatabaseModel *model, OperationList *operations, Table *
 	if(draft.gist)
 		constraint->setIndexType(IndexingType(IndexingType::Gist));
 
-	std::unique_ptr<Extension> gist;
-	if(draft.needs_btree_gist && !model->getExtension("btree_gist"))
-	{
-		gist = std::make_unique<Extension>();
-		gist->setName("btree_gist");
-		auto *schema = model->getSchema("public");
-		gist->setSchema(schema ? schema : table->getSchema());
-	}
+	auto gist = draft.needs_btree_gist ? newNoOverlapExtension(model, table) : nullptr;
 	try
 	{
 		if(gist)

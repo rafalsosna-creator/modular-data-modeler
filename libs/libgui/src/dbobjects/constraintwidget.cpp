@@ -208,6 +208,21 @@ void ConstraintWidget::setDraft(ConstraintType type, const QString &name, const 
 	constr_attribs_tbw->setCurrentWidget(type == ConstraintType::Check ? expression_pg : excl_elems_pg);
 }
 
+void ConstraintWidget::setDefinition(ConstraintType type, const QString &name, const QString &expression,
+									 const std::vector<Column *> &columns, const std::vector<ExcludeElement> &elements,
+									 IndexingType method, bool nulls_not_distinct)
+{
+	name_edt->setText(name);
+	constr_type_cmb->setCurrentIndex(constr_type_cmb->findText(~type));
+	expression_txt->setPlainText(expression);
+	col_picker_wgt->setColumns(columns);
+	excl_elems_tab->setElements(elements);
+	indexing_chk->setChecked(method != IndexingType::Null);
+	if(indexing_chk->isChecked())
+		indexing_cmb->setCurrentIndex(indexing_cmb->findText(~method));
+	nulls_not_distinct_chk->setChecked(nulls_not_distinct);
+}
+
 void ConstraintWidget::deleteConstraint()
 {
 	auto *constraint = dynamic_cast<Constraint *>(object);
@@ -239,6 +254,18 @@ void ConstraintWidget::deleteConstraint()
 }
 
 void ConstraintWidget::applyConfiguration()
+{
+	try
+	{
+		applyDefinition();
+	}
+	catch(Exception &error)
+	{
+		Messagebox::error(error, PGM_FUNC, PGM_FILE, PGM_LINE);
+	}
+}
+
+void ConstraintWidget::applyDefinition()
 {
 	try
 	{
@@ -315,7 +342,7 @@ void ConstraintWidget::applyConfiguration()
 	catch(Exception &e)
 	{
 		cancelConfiguration();
-		Messagebox::error(e, PGM_FUNC, PGM_FILE, PGM_LINE);
+		throw;
 	}
 }
 

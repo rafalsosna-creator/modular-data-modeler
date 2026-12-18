@@ -500,10 +500,7 @@ void Mdm::ChangeRegisterPanel::removeInstruction(const QString &id)
 	});
 	if(entry == visible_entries.cend())
 		return;
-	if(entry->kind == "instruction")
-		reg.removeInstruction(id);
-	else
-		reg.setInstruction(id, {});
+	reg.clearInstruction(id);
 	model->setModified(true);
 	displayEntries();
 }
@@ -520,34 +517,39 @@ void Mdm::ChangeRegisterPanel::moveSelection(int direction)
 	displayEntries(id);
 }
 
+bool Mdm::revertRegisterChange(DatabaseModel *database, OperationList *operations, const QString &id)
+{
+	operations->startOperationChain(true);
+	const auto finish = qScopeGuard([&] { operations->finishOperationChain(); });
+	auto *table = database->getChangeRegister().revert(id, operations,
+		[database, operations](Table *module, const QString &name, const QString &key) {
+			applyProjectedModuleIdentity(database, module, name, key, operations);
+		});
+	if(!table)
+		return false;
+	if(id.endsWith(":delete-column"))
+	{
+		const auto previous = table->getObjects();
+		Mdm::verify(database, table);
+		for(auto type : {ObjectType::Constraint, ObjectType::Index})
+			for(auto *artifact : *table->getObjectList(type))
+				if(std::find(previous.cbegin(), previous.cend(), artifact) == previous.cend())
+					operations->registerObject(artifact, Operation::ObjCreated, -1, table);
+		database->getChangeRegister().refresh();
+	}
+	return true;
+}
+
 void Mdm::ChangeRegisterPanel::revertChange(const QString &id)
 {
 	if(!writable())
 		return;
 	try
 	{
-		auto *database = model->getDatabaseModel();
-		auto *operations = model->getOperationList();
-		operations->startOperationChain();
-		auto finish = qScopeGuard([&] { operations->finishOperationChain(); });
-		if(auto *table = database->getChangeRegister().revert(id, operations, [database, operations](Table *module, const QString &name, const QString &key) {
-			applyProjectedModuleIdentity(database, module, name, key, operations);
-		}))
+		if(revertRegisterChange(model->getDatabaseModel(), model->getOperationList(), id))
 		{
-			if(id.endsWith(":delete-column"))
-			{
-				const auto previous = table->getObjects();
-				Mdm::verify(database, table);
-				for(auto type : {ObjectType::Constraint, ObjectType::Index})
-					for(auto *artifact : *table->getObjectList(type))
-						if(std::find(previous.cbegin(), previous.cend(), artifact) == previous.cend())
-							operations->registerObject(artifact, Operation::ObjCreated, -1, table);
-				database->getChangeRegister().refresh();
-			}
 			for(auto *scene : model->getScenes())
 				scene->refreshModuleMemberships();
-			operations->finishOperationChain();
-			finish.dismiss();
 			model->setModified(true);
 			emit model->s_objectModified();
 			refreshEntries();

@@ -8,6 +8,8 @@
 #include <QWidget>
 
 class ModelWidget;
+class DatabaseModel;
+class OperationList;
 class QCheckBox;
 class QLabel;
 class QListWidget;
@@ -16,6 +18,8 @@ class QShowEvent;
 
 namespace Mdm
 {
+bool revertRegisterChange(DatabaseModel *database, OperationList *operations, const QString &id);
+
 class __libgui ChangeRegisterPanel : public QWidget
 {
 	public:

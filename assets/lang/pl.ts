@@ -9591,6 +9591,10 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
 </context>
 <context>
     <name>MdmModuleForm</name>
+    <message><source>The module already has a language extension.</source><translation>Moduł ma już tabelę językową.</translation></message>
+    <message><source>The language extension is unavailable or protected.</source><translation>Tabela językowa jest niedostępna lub chroniona.</translation></message>
+    <message><source>The selected column %1 is no longer available for translation.</source><translation>Wybrana kolumna %1 nie jest już dostępna do tłumaczenia.</translation></message>
+    <message><source>Remove language extension</source><translation>Usuń tabelę językową</translation></message>
     <message><source>This module name is already in use in this namespace.</source><translation>Ta nazwa modułu jest już używana w tej przestrzeni nazw.</translation></message>
     <message><source>Description</source><translation>Opis</translation></message>
     <message><source>External tables can only be targets of Reference and Ownership outside path.</source><translation>Tabele External mogą być celem wyłącznie odwołania lub własności poza ścieżką.</translation></message>
@@ -9638,7 +9642,7 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
     <message><source>Change relationship type</source><translation>Zmień typ relacji</translation></message>
     <message><source>Module membership (remove FK column)</source><translation>Przynależność do modułu (usuń kolumnę FK)</translation></message>
     <message><source>Audit columns and their foreign keys are managed automatically.</source><translation>Kolumny audytowe i ich klucze obce są zarządzane automatycznie.</translation></message>
-    <message><source>Delete the main table to remove its language extension.</source><translation>Aby usunąć tabelę językową, usuń jej tabelę główną.</translation></message>
+    <message><source>Use the language extension dialog to remove this table.</source><translation>Aby usunąć tę tabelę, użyj okna tabeli językowej.</translation></message>
     <message><source>MDM verification</source><translation>Weryfikacja MDM</translation></message>
     <message><source>Check again</source><translation>Sprawdź ponownie</translation></message>
     <message><source>Remaining problems (%1)</source><translation>Pozostałe problemy (%1)</translation></message>
@@ -15651,6 +15655,8 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
 </context>
 <context>
     <name>MdmRelationshipForm</name>
+    <message><source>The language extension is unavailable or protected.</source><translation>Tabela językowa jest niedostępna lub chroniona.</translation></message>
+    <message><source>The model is already being edited.</source><translation>Model jest już edytowany.</translation></message>
     <message><source>Change relationship type</source><translation>Zmień typ relacji</translation></message>
     <message><source>The foreign key column is protected or used by another object.</source><translation>Kolumna klucza obcego jest chroniona lub używana przez inny obiekt.</translation></message>
     <message><source>Edit module</source><translation>Edytuj moduł</translation></message>

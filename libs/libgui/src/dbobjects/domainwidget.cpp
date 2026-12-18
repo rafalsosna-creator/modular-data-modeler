@@ -21,6 +21,7 @@
 
 #include "domainwidget.h"
 #include "guiutilsns.h"
+#include <QSignalBlocker>
 
 DomainWidget::DomainWidget(QWidget *parent): BaseObjectWidget(parent, ObjectType::Domain)
 {
@@ -87,6 +88,22 @@ void DomainWidget::setAttributes(DatabaseModel *model, OperationList *op_list, S
 	}
 
 	data_type->setAttributes(type, model);
+}
+
+void DomainWidget::setDefinition(PgSqlType type, bool mandatory, const QString &default_value, const attribs_map &checks)
+{
+	data_type->setAttributes(type, model);
+	def_value_edt->setText(default_value);
+	not_null_chk->setChecked(mandatory);
+	const QSignalBlocker blocker(constr_tab);
+	constr_tab->removeRows();
+	for(const auto &[name, expression] : checks)
+	{
+		constr_tab->addRow();
+		const auto row = constr_tab->getRowCount() - 1;
+		constr_tab->setCellText(name, row, 0);
+		constr_tab->setCellText(expression, row, 1);
+	}
 }
 
 void DomainWidget::handleConstraint(int row)

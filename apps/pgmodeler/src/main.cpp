@@ -57,6 +57,8 @@ namespace {
 	}
 }
 
+#include "mdmlivecli.h"
+
 int main(int argc, char **argv)
 {
 	try
@@ -117,6 +119,7 @@ int main(int argc, char **argv)
 				fmain.loadModels(params);
 		#endif
 
+		Mdm::startLiveCli(fmain);
 		res = app.exec();
 		app.closeAllWindows();
 

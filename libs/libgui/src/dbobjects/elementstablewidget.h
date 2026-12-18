@@ -103,6 +103,7 @@ class __libgui ElementsTableWidget: public QWidget {
 		void setElements(std::vector<Class> elems)
 		{
 			elements_tab->blockSignals(true);
+			elements_tab->removeRows();
 			for(auto &elem : elems)
 			{
 				elements_tab->addRow();

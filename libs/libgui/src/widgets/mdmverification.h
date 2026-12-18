@@ -6,6 +6,7 @@
 #include <QStringList>
 
 class DatabaseModel;
+class OperationList;
 class Table;
 
 namespace Mdm
@@ -16,7 +17,7 @@ struct Verification
 	QStringList problems;
 };
 
-__libgui Verification verify(DatabaseModel *model, Table *only = nullptr);
+__libgui Verification verify(DatabaseModel *model, Table *only = nullptr, OperationList *operations = nullptr);
 }
 
 #endif

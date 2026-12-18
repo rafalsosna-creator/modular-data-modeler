@@ -48,6 +48,9 @@ class __libgui IndexWidget: public BaseObjectWidget, public Ui::IndexWidget {
 		IndexWidget(QWidget * parent = nullptr);
 		void setAttributes(DatabaseModel *model, OperationList *op_list, BaseTable *parent_obj, Index *index);
 
+		void setDefinition(IndexingType method, const std::vector<IndexElement> &keys,
+						   const std::vector<Column *> &include, const QString &predicate, bool unique);
+
 	private slots:
 		void selectIndexingType();
 

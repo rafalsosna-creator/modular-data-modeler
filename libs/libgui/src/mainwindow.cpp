@@ -22,6 +22,7 @@
 #include "mainwindow.h"
 #include "mdmprojection.h"
 #include "mdmchangeregisterpanel.h"
+#include "mdmchangeregister.h"
 #include <QTemporaryDir>
 #include "utilsns.h"
 #include "guiutilsns.h"
@@ -581,7 +582,7 @@ void MainWindow::connectSignalsToSlots()
 		__trycatch( saveModel(); )
 	});
 
-	connect(action_save_all, &QAction::triggered, this, &MainWindow::saveAllModels);
+	connect(action_save_all, &QAction::triggered, this, [this]() { saveAllModels(); });
 	connect(oper_list_wgt, &OperationListWidget::s_operationExecuted, this, &MainWindow::updateDockWidgets);
 	connect(oper_list_wgt, &OperationListWidget::s_operationListUpdated, this, &MainWindow::__updateToolsState);
 
@@ -614,7 +615,7 @@ void MainWindow::connectSignalsToSlots()
 		updateConnections(true);
 	});
 
-	connect(&model_save_timer, &QTimer::timeout, this, &MainWindow::saveAllModels);
+	connect(&model_save_timer, &QTimer::timeout, this, [this]() { saveAllModels(true); });
 
 	/* Configuring the view switching actions slots.
 	 * ATTENTION: The order of the actions in the list below
@@ -1104,7 +1105,7 @@ void MainWindow::saveTemporaryModels()
 				model=dynamic_cast<ModelWidget *>(models_tbw->widget(i));
 				bg_saving_pb->setValue(((i+1)/static_cast<double>(count)) * 100);
 
-				if(model->isModified())
+				if(model->isModified() && !model->requiresExplicitSave())
 					model->saveModelCopy(model->getTempFilename());
 			}
 
@@ -1234,7 +1235,7 @@ void MainWindow::loadModelFromAction()
 	}
 }
 
-void MainWindow::addModel(const QString &filename, int model_idx)
+void MainWindow::addModel(const QString &filename, int model_idx, bool interactive_load)
 {
 	try
 	{
@@ -1277,7 +1278,7 @@ void MainWindow::addModel(const QString &filename, int model_idx)
 			try
 			{
 				// Segmentation-mode suggestion (see ModelWidget::checkAlternateSegmentation()) applies only here
-				model_wgt->loadModel(filename, true);
+				model_wgt->loadModel(filename, interactive_load, interactive_load);
 				models_tbw->setTabToolTip(models_tbw->currentIndex(), filename);
 
 				//Get the "public" schema and set as system object
@@ -1289,7 +1290,8 @@ void MainWindow::addModel(const QString &filename, int model_idx)
 				model_wgt->restoreLastCanvasPosition();
 
 				//Making a copy of the loaded database model file as the first version of the temp. model
-				QFile::copy(filename, model_wgt->getTempFilename());
+				if(interactive_load)
+					QFile::copy(filename, model_wgt->getTempFilename());
 			}
 			catch(Exception &e)
 			{
@@ -1529,13 +1531,7 @@ void MainWindow::setCurrentModel(int idx)
 			const auto result = Mdm::showProjectionDialog(original, workspace.path());
 			if(result.isEmpty())
 				return;
-			__trycatch(
-				auto replacement = std::make_unique<ModelWidget>();
-				replacement->loadProjectionCopy(result, original->getFilename());
-				const auto index = models_tbw->indexOf(original);
-				closeModel(index, false);
-				addModel(replacement.release());
-			)
+			__trycatch( replaceProjectionCopy(original, result); )
 		});
 		edit_menu->addAction(tr("Change register"), this, [this] {
 			change_register_btn->setChecked(true);
@@ -1914,17 +1910,18 @@ void MainWindow::applyConfigurations()
 	qApp->restoreOverrideCursor();
 }
 
-void MainWindow::saveAllModels()
+void MainWindow::saveAllModels(bool automatic)
 {
 	try
 	{
-		if(models_tbw->count() > 0 &&
-				((sender()==action_save_all) ||
-				 (sender()==&model_save_timer &&	this->isActiveWindow())))
+		if(automatic && !isActiveWindow())
+			return;
 
+		for(int i = 0; i < models_tbw->count(); ++i)
 		{
-			for(auto i = 0; i < models_tbw->count(); i++)
-				this->saveModel(dynamic_cast<ModelWidget *>(models_tbw->widget(i)));
+			auto *model = static_cast<ModelWidget *>(models_tbw->widget(i));
+			if(!automatic || !model->requiresExplicitSave())
+				saveModel(model);
 		}
 	}
 	catch(Exception &e)
@@ -2177,6 +2174,64 @@ void MainWindow::loadModel()
 void MainWindow::loadModel(const QString &filename)
 {
 	loadModels({ filename });
+}
+
+ModelWidget *MainWindow::openMdmDiagram(const QString &filename, int existing_index)
+{
+	if(existing_index >= 0)
+	{
+		auto *model = getModel(existing_index);
+		if(model)
+			model_nav_wgt->setCurrentIndex(existing_index);
+		return model;
+	}
+
+	addModel(filename, -1, false);
+	registerRecentModels({filename});
+	return getCurrentModel();
+}
+
+ModelWidget *MainWindow::newMdmDiagram(const QString &filename, const QString &base_diagram)
+{
+	auto draft = std::make_unique<ModelWidget>();
+	draft->db_model->createSystemObjects(base_diagram.isEmpty());
+	if(!base_diagram.isEmpty())
+	{
+		draft->loadModel(base_diagram, false, false);
+		if(auto *schema = draft->db_model->getSchema("public"))
+			schema->setSystemObject(true);
+		draft->restoreLastCanvasPosition();
+	}
+	else
+		draft->updateSceneLayers();
+
+	draft->filename = filename;
+	draft->db_model->getChangeRegister().enable(filename);
+	draft->mdm_new_target = true;
+	draft->mdm_save_on_request = true;
+	draft->setModified(true);
+	auto *model = draft.get();
+	addModel(model);
+	draft.release();
+	return model;
+}
+
+ModelWidget *MainWindow::replaceProjectionCopy(ModelWidget *original, const QString &copy, bool save_on_request)
+{
+	const QPointer<ModelWidget> source(original);
+	const auto revision = original->mdmEditRevision();
+	auto replacement = std::make_unique<ModelWidget>();
+	replacement->loadProjectionCopy(copy, original->getFilename());
+	if(!source || source->mdmEditRevision() != revision)
+		return nullptr;
+	replacement->mdm_new_target = original->mdm_new_target;
+	replacement->mdm_save_on_request = save_on_request;
+	const auto index = models_tbw->indexOf(original);
+	if(index < 0 || !closeModel(index, false))
+		return nullptr;
+	auto *model = replacement.release();
+	addModel(model);
+	return model;
 }
 
 void MainWindow::openExternalSource(const QString &filename, const QString &table_signature)

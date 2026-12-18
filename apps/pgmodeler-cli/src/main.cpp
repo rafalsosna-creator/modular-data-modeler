@@ -19,7 +19,9 @@
 # Also, you can get the complete GNU General Public License at <http://www.gnu.org/licenses/>
 */
 
+#include <QCoreApplication>
 #include <QTranslator>
+#include "mdmlivecli.h"
 #include "pgmodelercliapp.h"
 #include "utilsns.h"
 #include <signal.h>
@@ -36,6 +38,12 @@ namespace {
 
 int main(int argc, char **argv)
 {
+	if(argc > 1 && qstrcmp(argv[1], "--mdm") == 0)
+	{
+		QCoreApplication app(argc, argv);
+		return Mdm::runLiveCli(app.arguments().mid(2));
+	}
+
 	//Install a signal handler to dump stacktrace when SIGSEGV or SIGABRT is emitted
 	signal(SIGSEGV, dumpStackTrace);
 	signal(SIGABRT, dumpStackTrace);

@@ -88,6 +88,9 @@
 #include "pgmodelerguiplugin.h"
 #include <QScrollBar>
 #include <QRandomGenerator>
+#include <QUuid>
+#include <QTemporaryFile>
+#include <QScopeGuard>
 #include <cmath>
 
 namespace
@@ -137,6 +140,15 @@ void clearDiagramRoute(BaseGraphicObject *object)
 		relationship->resetSegmentShifts();
 		relationship->setPoints({});
 	}
+}
+
+void anchorDiagramRoute(DiagramLayout &layout, const QRectF &first, const QRectF &second, std::vector<QPointF> &points)
+{
+	layout.anchors[0] = RelationshipView::anchorAt(first, points.front());
+	layout.anchors[1] = RelationshipView::anchorAt(second, points.back());
+	const auto center = (points.front() + points.back()) / 2;
+	for(auto &point : points)
+		point -= center;
 }
 
 Qt::CursorShape resizeCursor(Qt::Edges edges)
@@ -197,7 +209,8 @@ ModelWidget *ModelWidget::src_model {};
 std::vector<BaseObject *> ModelWidget::copied_objects;
 std::vector<BaseObject *> ModelWidget::cut_objects;
 
-ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent)
+ModelWidget::ModelWidget(QWidget *parent) : QWidget(parent),
+	mdm_edit_session_id(QUuid::createUuid().toString(QUuid::WithoutBraces))
 {
 	QFont font;
 	QLabel *label=nullptr;
@@ -931,9 +944,71 @@ ModelWidget::~ModelWidget()
 	break_rel_menu.clear();
 }
 
+QString ModelWidget::addMdmColumn(Table *table, const Mdm::NewColumn &definition)
+{
+	const auto error = Mdm::addColumn(db_model, op_list, table, definition);
+	if(error.isEmpty())
+	{
+		mdm_save_on_request = true;
+		setModified(true);
+		emit s_objectCreated();
+	}
+	return error;
+}
+
+QString ModelWidget::updateMdmColumn(Column *column, const Mdm::ColumnUpdate &update)
+{
+	bool changed = false;
+	const auto error = Mdm::updateColumn(db_model, op_list, column, update, changed);
+	if(changed)
+	{
+		mdm_save_on_request = true;
+		setModified(true);
+		emit s_objectManipulated();
+	}
+	return error;
+}
+
+void ModelWidget::setMdmLanguageColumns(Table *owner, const QStringList &columns, bool creating)
+{
+	if(creating)
+		Mdm::createLanguageExtension(db_model, op_list, owner, columns, owner->getPosition(), active_scene_idx);
+	else if(!Mdm::updateLanguageExtension(db_model, op_list, owner, columns))
+		return;
+
+	mdm_save_on_request = true;
+	scene->refreshModuleMemberships();
+	setModified(true);
+	if(creating)
+		emit s_objectCreated();
+	else
+		emit s_objectManipulated();
+}
+
+QString ModelWidget::removeMdmLanguageExtension(Table *extension)
+{
+	const auto error = Mdm::removeLanguageExtension(db_model, op_list, extension);
+	if(error.isEmpty())
+	{
+		mdm_save_on_request = true;
+		scene->refreshModuleMemberships();
+		setModified(true);
+		emit s_objectRemoved();
+	}
+	return error;
+}
+
+void ModelWidget::markMdmCliEdit()
+{
+	mdm_save_on_request = true;
+	setModified(true);
+}
+
 void ModelWidget::setModified(bool value)
 {
 	this->modified = value;
+	if(value)
+		++mdm_edit_revision;
 	if(value && db_model && db_model->getChangeRegister().isEnabled() && !change_register_update_pending)
 	{
 		change_register_update_pending = true;
@@ -1390,21 +1465,31 @@ void ModelWidget::toggleDiagramRelationshipOptionality(BaseRelationship *relatio
 
 void ModelWidget::toggleDiagramCatalog(TableView *view)
 {
+	if(setDiagramCatalogFolded(view, !view->catalogParent()))
+	{
+		setModified(true);
+		emit s_objectModified();
+	}
+}
+
+bool ModelWidget::setDiagramCatalogFolded(TableView *view, bool folded)
+{
 	auto *table = static_cast<Table *>(view->getUnderlyingObject());
 	auto *parent = view->catalogParent();
-	if(!view->isCatalogFoldable())
-		return;
+	auto *diagram = static_cast<ObjectsScene *>(view->scene());
+	if(!diagram || !view->isCatalogFoldable() || folded == (parent != nullptr))
+		return false;
 
 	op_list->startOperationChain();
 	op_list->registerObject(table, Operation::ObjMoved);
 	auto layout = table->getDiagramLayout();
-	layout.catalog_folded = !parent;
+	layout.catalog_folded = folded;
 	if(!parent)
 		layout.catalog_offset = view->scenePos() - view->catalogOwner()->scenePos();
 	table->setDiagramLayout(layout);
 	if(parent)
 	{
-		for(auto *edge : scene->getRelationshipViews())
+		for(auto *edge : diagram->getRelationshipViews())
 		{
 			auto *relation = edge->getUnderlyingObject();
 			if(relation->getTable(BaseRelationship::SrcTable) != parent->getUnderlyingObject() ||
@@ -1418,7 +1503,7 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 			}
 		}
 		// Configure the unfolded table before measuring its full width.
-		scene->refreshModuleMemberships();
+		diagram->refreshModuleMemberships();
 		const auto bounds = parent->sceneBoundingRect();
 		const double step = ObjectsScene::getGridSize();
 		const bool align = ObjectsScene::isAlignObjectsToGrid();
@@ -1430,7 +1515,7 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 		if(!layout.catalog_offset)
 		{
 			std::vector<QRectF> obstacles;
-			for(auto *other : scene->getTableViews())
+			for(auto *other : diagram->getTableViews())
 				if(other->isVisible() && other != view)
 					obstacles.push_back(other->sceneBoundingRect());
 			std::sort(obstacles.begin(), obstacles.end(), [](const QRectF &first, const QRectF &second) {
@@ -1447,9 +1532,8 @@ void ModelWidget::toggleDiagramCatalog(TableView *view)
 	}
 	op_list->finishOperationChain();
 	table->setModified(true);
-	scene->refreshModuleMemberships();
-	setModified(true);
-	emit s_objectModified();
+	diagram->refreshModuleMemberships();
+	return true;
 }
 
 void ModelWidget::editDiagramTranslation(Table *table)
@@ -1879,6 +1963,75 @@ bool ModelWidget::resetDiagramRoute(const QPointF &position, RelationshipView *k
 	return true;
 }
 
+bool ModelWidget::setDiagramRoute(BaseGraphicObject *object, BaseTableView *first, BaseTableView *second,
+								  std::vector<QPointF> points)
+{
+	auto *relationship = dynamic_cast<BaseRelationship *>(object);
+	auto *view = dynamic_cast<RelationshipView *>(object->getOverlyingObject());
+	if(points.empty())
+	{
+		if(!hasSavedDiagramRoute(object))
+		{
+			if(view)
+				view->invalidateRoute();
+			return false;
+		}
+		op_list->registerObject(object, Operation::ObjModified);
+		clearDiagramRoute(object);
+	}
+	else
+	{
+		auto layout = object->getDiagramLayout();
+		anchorDiagramRoute(layout, first->sceneBoundingRect(), second->sceneBoundingRect(), points);
+		if(layout.route == points && layout.anchors == object->getDiagramLayout().anchors &&
+		   !layout.route_snapshot && (!relationship || relationship->getSegmentShifts().empty()))
+			return false;
+		op_list->registerObject(object, Operation::ObjModified);
+		layout.route = std::move(points);
+		layout.route_snapshot.reset();
+		object->setDiagramLayout(layout);
+		if(relationship)
+			relationship->resetSegmentShifts();
+	}
+	if(view)
+		view->invalidateRoute();
+	else if(auto *child_view = dynamic_cast<TableView *>(object->getOverlyingObject()))
+		if(auto *diagram = static_cast<ObjectsScene *>(child_view->scene()))
+			diagram->refreshModuleMemberships();
+	return true;
+}
+
+bool ModelWidget::setTableDiagramGeometry(TableView *view, std::optional<QPointF> position, std::optional<QSizeF> size)
+{
+	auto *diagram = static_cast<ObjectsScene *>(view->scene());
+	auto *table = static_cast<Table *>(view->getUnderlyingObject());
+	if(position && ObjectsScene::isAlignObjectsToGrid())
+		position = ObjectsScene::alignPointToGrid(*position);
+	if(!diagram || (position && *position == view->scenePos()) ||
+	   (size && *size == table->getDiagramLayout().table_size))
+		return false;
+
+	op_list->startOperationChain();
+	op_list->registerObject(table, size ? Operation::ObjModified : Operation::ObjMoved);
+	prepareMdmTableRouting(diagram, {view});
+	if(size)
+	{
+		auto layout = table->getDiagramLayout();
+		layout.table_size = *size;
+		table->setDiagramLayout(layout);
+		table->resetHashCode();
+		table->setModified(true);
+	}
+	if(position)
+		view->setLayoutPosition(*position);
+	updateMdmTableRouting(diagram);
+	table_route_edits.clear();
+	op_list->finishOperationChain();
+	static_cast<Schema *>(table->getSchema())->setModified(true);
+	diagram->refreshModuleMemberships();
+	return true;
+}
+
 bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent *event)
 {
 	if(diagram_drag_object)
@@ -1963,11 +2116,8 @@ bool ModelWidget::handleDiagramDrag(QEvent::Type type, QGraphicsSceneMouseEvent 
 														translated_ends, diagram_drag_object.data());
 			if(routed.points.size() < 2)
 				return true;
-			layout.anchors[0] = RelationshipView::anchorAt(diagram_route_tables[0]->sceneBoundingRect(), routed.points.front());
-			layout.anchors[1] = RelationshipView::anchorAt(diagram_route_tables[1]->sceneBoundingRect(), routed.points.back());
-			const auto center = (routed.points.front() + routed.points.back()) / 2;
-			for(auto &point : routed.points)
-				point -= center;
+			anchorDiagramRoute(layout, diagram_route_tables[0]->sceneBoundingRect(),
+							   diagram_route_tables[1]->sceneBoundingRect(), routed.points);
 			if(layout.anchors == old_layout.anchors && routed.points == old_layout.route)
 				return true;
 			layout.route = std::move(routed.points);
@@ -4036,7 +4186,7 @@ bool ModelWidget::needsThresholdRebucketing(const QString &filename)
 	}
 }
 
-void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
+void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode, bool show_progress)
 {
 	TaskProgressWidget task_prog_wgt(this);
 	bool curr_blink_objs = blink_new_objs;
@@ -4051,11 +4201,14 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 			quint64 start = QDateTime::currentMSecsSinceEpoch();
 		#endif
 
-		connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
-		task_prog_wgt.addIcon(enum_t(ObjectType::BaseObject), GuiUtilsNs::getIcon("design"));
-		task_prog_wgt.setWindowTitle(tr("Loading database model"));
-		task_prog_wgt.setCancelable(true);
-		task_prog_wgt.show();
+		if(show_progress)
+		{
+			connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
+			task_prog_wgt.addIcon(enum_t(ObjectType::BaseObject), GuiUtilsNs::getIcon("design"));
+			task_prog_wgt.setWindowTitle(tr("Loading database model"));
+			task_prog_wgt.setCancelable(true);
+			task_prog_wgt.show();
+		}
 
 		// Disable objects blinking during model loading
 		blink_new_objs = false;
@@ -4130,9 +4283,15 @@ void ModelWidget::loadModel(const QString &filename, bool check_alt_seg_mode)
 
 		task_prog_wgt.close();
 		setProtected(db_model->isProtected());
+		mdm_edit_session_id = QUuid::createUuid().toString(QUuid::WithoutBraces);
+		mdm_edit_revision = 0;
+		mdm_save_on_request = false;
+		mdm_new_target = false;
 		setModified(false);
 		verifyMdm();
-		if(!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty())
+		if(!show_progress && isModified())
+			mdm_save_on_request = true;
+		if(show_progress && (!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty()))
 			QTimer::singleShot(0, this, [this] {
 				if(isVisible() && (!mdm_verification.problems.isEmpty() || !mdm_verification.repairs.isEmpty()))
 					showMdmVerification();
@@ -4470,7 +4629,7 @@ void ModelWidget::saveModel()
 	saveModel(this->filename);
 }
 
-void ModelWidget::saveModelCopy(const QString &filename)
+void ModelWidget::saveModelCopy(const QString &filename, bool preserve_change_register)
 {
 	QHash<const BaseGraphicObject *, DiagramRouteSnapshot> routes;
 	for(auto *diagram : scenes)
@@ -4486,25 +4645,43 @@ void ModelWidget::saveModelCopy(const QString &filename)
 			if(auto snapshot = view->renderedMdmRoute())
 				routes.insert(view->getUnderlyingObject(), std::move(*snapshot));
 	}
-	db_model->saveModel(filename, SchemaParser::XmlCode, false, routes);
+	db_model->saveModel(filename, SchemaParser::XmlCode, false, routes, preserve_change_register);
 }
 
 void ModelWidget::saveModel(const QString &filename)
 {
+	saveModel(filename, true);
+}
+
+void ModelWidget::saveModel(const QString &filename, bool show_progress)
+{
 	TaskProgressWidget task_prog_wgt(this);
 	QString bkpfile;
-	QFileInfo fi(filename);
+	const QFileInfo fi(filename);
+	const bool new_target = mdm_new_target && fi.absoluteFilePath() == QFileInfo(this->filename).absoluteFilePath();
+	QTemporaryFile pending(fi.absolutePath() + QStringLiteral("/.pgmodeler-XXXXXX.dbm"));
+	QString output = filename;
 	bool has_bkp_file = false;
 
 	try
 	{
-		connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
-		task_prog_wgt.setWindowTitle(tr("Saving database model"));
-		task_prog_wgt.show();
+		if(show_progress)
+		{
+			connect(db_model, &DatabaseModel::s_objectLoaded, &task_prog_wgt, qOverload<int, QString, unsigned>(&TaskProgressWidget::updateProgress));
+			task_prog_wgt.setWindowTitle(tr("Saving database model"));
+			task_prog_wgt.show();
+		}
 
-		/* If the original file exists we need to make a backup first to avoid
-		 * data loss so we can recover it in case of saving failures */
-		if(fi.exists())
+		if(new_target)
+		{
+			if(fi.exists() || fi.isSymLink() || !pending.open())
+				throw Exception(Exception::getErrorMessage(ErrorCode::FileDirectoryNotWritten).arg(filename),
+								ErrorCode::FileDirectoryNotWritten, PGM_FUNC, PGM_FILE, PGM_LINE);
+			output = pending.fileName();
+			pending.close();
+		}
+		/* Keep the existing file as a backup while saving an existing model. */
+		else if(fi.exists())
 		{
 			bkpfile = UtilsNs::getTemporaryFilePath(fi.absolutePath() +
 																							GlobalAttributes::DirSeparator +
@@ -4523,25 +4700,34 @@ void ModelWidget::saveModel(const QString &filename)
 
 		saveLastCanvasPosition();
 		updateModelSceneRectInfo();
-		saveModelCopy(filename);
-		this->filename=filename;
+		saveModelCopy(output);
 
 		task_prog_wgt.close();
 		disconnect(db_model, nullptr, &task_prog_wgt, nullptr);
-		setModified(false);
 
 		/* Doing a final check to the file regarding its size.
 		 * If we have a empty file something went wrong during the saving process (disk failure, thread errors, etc)
 		 * so we raise an error to the user and restore the backup file to its original path */
-		if(fi.size() == 0)
+		if(QFileInfo(output).size() == 0)
 		{
 			throw Exception(Exception::getErrorMessage(ErrorCode::ModelFileInvalidSize).arg(filename),
 											ErrorCode::ModelFileInvalidSize,PGM_FUNC,PGM_FILE,PGM_LINE);
 		}
 
-		// Removing the backup file if the model was successfully saved
+		if(new_target)
+		{
+			if(!pending.rename(filename))
+				throw Exception(Exception::getErrorMessage(ErrorCode::FileDirectoryNotWritten).arg(filename),
+								ErrorCode::FileDirectoryNotWritten, PGM_FUNC, PGM_FILE, PGM_LINE);
+			pending.setAutoRemove(false);
+		}
+
 		if(has_bkp_file)
 			QFile::remove(bkpfile);
+		this->filename = filename;
+		mdm_new_target = false;
+		mdm_save_on_request = false;
+		setModified(false);
 	}
 	catch(Exception &e)
 	{
@@ -6528,7 +6714,7 @@ void ModelWidget::removeObjects(bool cascade)
 			return Mdm::isLanguageExtension(dynamic_cast<Table *>(selected));
 		}))
 		{
-			Messagebox::alert(tr("Delete the main table to remove its language extension."));
+			Messagebox::alert(tr("Use the language extension dialog to remove this table."));
 			return;
 		}
 		if(std::any_of(sel_objs.begin(), sel_objs.end(), [](BaseObject *selected) {
@@ -6777,7 +6963,10 @@ void ModelWidget::removeObjects(bool cascade)
 						try
 						{
 							if(auto *column = dynamic_cast<Column *>(tab_obj))
-								Mdm::removeStandardConstraintForColumn(op_list, column);
+							{
+								Mdm::removeColumn(db_model, op_list, column);
+								continue;
+							}
 							//Register the removed object on the operation list
 							op_list->registerObject(tab_obj, Operation::ObjRemoved, obj_idx, table);
 							table->removeObject(obj_idx, obj_type);
@@ -6798,9 +6987,6 @@ void ModelWidget::removeObjects(bool cascade)
 
 							if(aux_table)
 								db_model->validateRelationships(tab_obj, aux_table);
-
-							if(obj_type == ObjectType::Column)
-								db_model->updateViewsReferencingTable(aux_table);
 						}
 						catch(Exception &e)
 						{
@@ -8152,6 +8338,43 @@ void ModelWidget::verifyMdm()
 	mdm_verification = Mdm::verify(db_model);
 	if(!mdm_verification.repairs.isEmpty())
 		setModified(true);
+}
+
+Mdm::Verification ModelWidget::repairMdm(Table *table)
+{
+	const int initial_operation = op_list->getCurrentIndex();
+	const auto was_invalidated = db_model->isInvalidated();
+	const auto changelog_size = db_model->changelog.size();
+	op_list->startOperationChain(true);
+	try
+	{
+		mdm_verification = Mdm::verify(db_model, table, op_list);
+		op_list->finishOperationChain();
+	}
+	catch(...)
+	{
+		op_list->ignoreOperationChain(true);
+		const auto finish = qScopeGuard([&]() {
+			op_list->ignoreOperationChain(false);
+			op_list->finishOperationChain();
+		});
+		while(op_list->getCurrentIndex() > initial_operation)
+		{
+			op_list->undoOperation();
+			op_list->removeLastOperation();
+		}
+		db_model->changelog.resize(changelog_size);
+		db_model->setInvalidated(was_invalidated);
+		throw;
+	}
+
+	if(!mdm_verification.repairs.isEmpty())
+	{
+		mdm_save_on_request = true;
+		setModified(true);
+		emit s_objectManipulated();
+	}
+	return mdm_verification;
 }
 
 void ModelWidget::showMdmVerification()

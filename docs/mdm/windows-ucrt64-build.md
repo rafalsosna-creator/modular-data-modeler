@@ -184,7 +184,7 @@ Po instalacji Release wróć do tej samej sesji UCRT64 i wykorzystaj jej zmienne
 
 ```bash
 cmake -S "$src" -B "$win/debug" "${flags[@]}" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON
-suites=(relationshippersistencetest relationshiphistorytest relationshiplinestest databasemodeltest modelwidgettest)
+suites=(relationshippersistencetest relationshiphistorytest relationshiplinestest databasemodeltest modelwidgettest clitest)
 cmake --build "$win/debug" --target "${suites[@]}" --parallel 8
 mkdir -p "$work/test-conf" "$work/test-tmp"
 cp -r "$work/install/conf/." "$work/test-conf/"

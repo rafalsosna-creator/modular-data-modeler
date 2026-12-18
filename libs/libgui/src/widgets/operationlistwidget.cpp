@@ -220,6 +220,7 @@ void OperationListWidget::removeOperations()
 
 void OperationListWidget::notifyUpdateOnModel()
 {
+	model_wgt->setModified(true);
 	updateOperationList();
 	emit s_operationExecuted();
 }

@@ -58,6 +58,7 @@
 #include "mainwindow.h"
 #include "aboutwidget.h"
 #include "updatenotifierwidget.h"
+#include "mdmcolumnform.h"
 #include "mdmstandardcolumns.h"
 #include "mdmexternalform.h"
 #include "mdmrelationshipform.h"
@@ -89,6 +90,7 @@
 #include "relmarkeritem.h"
 #include "objectsscene.h"
 #include "operationlist.h"
+#include "operationlistwidget.h"
 #include "permission.h"
 #include "sequence.h"
 #include "basegraphicobject.h"
@@ -171,6 +173,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void displaysMdmModelerIdentityWithoutUpdateChecks();
 		void createsRootAndNestedModulesFromToolbar();
 		void createsMdmColumnsWithTypeParameters();
+		void keepsMdmCliColumnsInMemoryUntilExplicitSave();
 		void createsAndPersistsDefaultRoot();
 		void togglesAndPersistsPhysicalRootVisibility();
 		void showsAndEditsMdmConstraints();
@@ -5841,9 +5844,16 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 	add_column("unrestricted", "numeric", 0, 0);
 	add_column("createdTime", "time", 0, 0);
 	add_column("paidDati", "timestamptz", 0, 0);
-	widget.getOperationList()->undoOperation();
+	OperationListWidget history;
+	history.setModel(&widget);
+	const auto before_undo = widget.mdmEditRevision();
+	history.undoOperation();
 	QVERIFY(!table->getColumn("paidDati"));
-	widget.getOperationList()->redoOperation();
+	QVERIFY(widget.mdmEditRevision() > before_undo);
+	const auto before_redo = widget.mdmEditRevision();
+	history.redoOperation();
+	QVERIFY(table->getColumn("paidDati"));
+	QVERIFY(widget.mdmEditRevision() > before_redo);
 	const auto check_types = [](Table *invoice) {
 		QVERIFY(invoice);
 		const std::pair<QString, PgSqlType> expected[] {
@@ -5870,9 +5880,109 @@ void ModelWidgetTest::createsMdmColumnsWithTypeParameters() try
 	verifyUpstreamMdmExport(file, false);
 	ModelWidget restored;
 	restored.getDatabaseModel()->createSystemObjects(false);
+	const auto previous_session = restored.mdmEditSessionId();
 	restored.loadModel(file);
+	QVERIFY(restored.mdmEditSessionId() != previous_session);
 	check_types(restored.getDatabaseModel()->getTable("public.invoice"));
 	QVERIFY(restored.getDatabaseModel()->getTable("public.invoice")->getConstraint("exchangeRate_positive_sc"));
+}
+catch(Exception &error)
+{
+	QFAIL(qPrintable(error.getExceptionsText()));
+}
+
+void ModelWidgetTest::keepsMdmCliColumnsInMemoryUntilExplicitSave() try
+{
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("changes.dbm");
+
+	struct TestWindow : MainWindow
+	{
+		using MainWindow::saveAllModels;
+		using MainWindow::saveTemporaryModels;
+	} window;
+	window.initMainWindow();
+	window.show();
+	window.activateWindow();
+	QTRY_VERIFY(window.isActiveWindow());
+
+	auto diagram = std::make_unique<ModelWidget>();
+	auto *model = diagram->getDatabaseModel();
+	model->createSystemObjects(true);
+	const auto make_table = [&](const QString &name, const QString &key_name) {
+		auto table = std::make_unique<Table>();
+		table->setName(name);
+		table->setSchema(model->getSchema("public"));
+		auto *key = new Column;
+		key->setName(key_name);
+		key->setType(PgSqlType("bigint"));
+		key->setNotNull(true);
+		table->addColumn(key);
+		auto *pk = new Constraint;
+		pk->setName(key_name);
+		pk->setConstraintType(ConstraintType::PrimaryKey);
+		pk->addColumn(key, Constraint::SourceCols);
+		table->addConstraint(pk);
+		model->addTable(table.get());
+		return table.release();
+	};
+
+	auto *gui_table = make_table("invoice", "inv_");
+	auto *cli_table = make_table("receipt", "rec_");
+	auto *widget = diagram.release();
+	window.addModel(widget);
+	widget->saveModel(filename, false);
+	const auto saved_before = UtilsNs::loadFile(filename);
+
+	QTimer::singleShot(0, widget, [] {
+		auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+		if(!form)
+			return;
+		const auto reject = qScopeGuard([&]() { if(form->result() != QDialog::Accepted) form->reject(); });
+		QCOMPARE(form->objectName(), QString("mdm_column_form"));
+		form->findChild<QLineEdit *>("mdm_column_name")->setText("itemCode");
+		form->findChild<QLineEdit *>("mdm_column_length")->setText("42");
+		form->findChild<QCheckBox *>("mdm_column_optional")->setChecked(false);
+		form->findChild<QPlainTextEdit *>("mdm_column_description")->setPlainText("Item code");
+		form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+	});
+	widget->showObjectForm(ObjectType::Column, nullptr, gui_table);
+	auto *gui_column = gui_table->getColumn("itemCode");
+	QVERIFY(gui_column);
+
+	const auto error = widget->addMdmColumn(cli_table,
+		{"itemCode", PgSqlType::parseString("varchar(42)"), true, "Item code", {}});
+	QVERIFY2(error.isEmpty(), qPrintable(error));
+	auto *cli_column = cli_table->getColumn("itemCode");
+	QVERIFY(cli_column);
+	QVERIFY(cli_column->getType().isExactTo(gui_column->getType()));
+	QCOMPARE(cli_column->isNotNull(), gui_column->isNotNull());
+	QCOMPARE(cli_column->getDiagramDescription(), gui_column->getDiagramDescription());
+
+	QVERIFY(widget->requiresExplicitSave());
+	model->setInvalidated(false);
+	window.activateWindow();
+	QTRY_VERIFY(window.isActiveWindow());
+	window.saveAllModels(true);
+	window.saveTemporaryModels();
+	QCOMPARE(UtilsNs::loadFile(filename), saved_before);
+	QVERIFY(!QFile::exists(widget->getTempFilename()));
+	QVERIFY(widget->isModified());
+	QVERIFY(widget->requiresExplicitSave());
+
+	window.saveAllModels();
+	QVERIFY(UtilsNs::loadFile(filename).contains("itemCode"));
+	QVERIFY(!widget->isModified());
+	QVERIFY(!widget->requiresExplicitSave());
+
+	gui_column->setDiagramDescription("Regular GUI edit");
+	widget->setModified(true);
+	model->setInvalidated(false);
+	window.activateWindow();
+	QTRY_VERIFY(window.isActiveWindow());
+	window.saveAllModels(true);
+	QVERIFY(!widget->isModified());
 }
 catch(Exception &error)
 {
@@ -8350,7 +8460,7 @@ try
 					checked << name;
 				item->setCheckState(after.contains(name) ? Qt::Checked : Qt::Unchecked);
 			}
-			QVERIFY(!form->findChild<QPushButton *>("mdm_remove_language_extension"));
+			QCOMPARE(form->findChild<QPushButton *>("mdm_remove_language_extension") != nullptr, !before.isEmpty());
 			form->findChild<QPlainTextEdit *>("mdm_table_description")->setPlainText(
 									after.contains("summary") ? "Translated summary" : "Translated fields");
 			auto *button = form->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
@@ -8581,6 +8691,47 @@ try
 		const auto sql = model->getSourceCode(SchemaParser::SqlCode);
 		QVERIFY(!sql.contains(table->getName()));
 	};
+	const auto remove_translation = [&](const auto &click) {
+		bool removed = false;
+		QTimer::singleShot(0, &widget, [&]() {
+			auto *form = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+			if(!form)
+				return;
+			const auto close_on_failure = qScopeGuard([&]() { if(!removed) form->reject(); });
+			auto *button = form->findChild<QPushButton *>("mdm_remove_language_extension");
+			if(button)
+				button->click();
+			removed = form->result() == QDialog::Accepted;
+		});
+		return click() && removed;
+	};
+	const auto before_removal = operations->getCurrentIndex();
+	QVERIFY(remove_translation(click_translation));
+	QCOMPARE(model->getTable("public.document"), owner);
+	QVERIFY(owner->getColumn("summary"));
+	QVERIFY(!Mdm::languageExtensionOf(owner));
+	check_detached(extension);
+	QVERIFY(model->getObjectIndex(owner_sequence) < 0);
+	QVERIFY(model->getObjectIndex(permission) < 0);
+	QCOMPARE(Mdm::languageExtensionOf(dictionary), catalog_extension);
+	operations->undoOperation();
+	QCOMPARE(operations->getCurrentIndex(), before_removal);
+	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
+	QVERIFY(extension->getColumn("summary"));
+	QVERIFY(model->getObjectIndex(owner_sequence) >= 0);
+	QVERIFY(model->getObjectIndex(permission) >= 0);
+	operations->redoOperation();
+	QVERIFY(!Mdm::languageExtensionOf(owner));
+	QCOMPARE(model->getTable("public.document"), owner);
+	operations->undoOperation();
+
+	QVERIFY(remove_translation(folded_translation));
+	QCOMPARE(model->getTable("public.doc_status_d"), dictionary);
+	QVERIFY(!Mdm::languageExtensionOf(dictionary));
+	QCOMPARE(Mdm::languageExtensionOf(owner), extension);
+	operations->undoOperation();
+	QCOMPARE(Mdm::languageExtensionOf(dictionary), catalog_extension);
+
 	QCOMPARE(enum_view->catalogParent(), owner_view);
 	QVERIFY(!enum_view->isVisible());
 	const auto enum_translation = [&]() {
@@ -9898,6 +10049,23 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 		auto *original_invoice = original.getTable("public.invoice");
 		QVERIFY(!original_invoice->getPrimaryKey());
 		QVERIFY(original_invoice->getIndex("inv_customer_i"));
+
+		auto *category = verified->getTable("public.category_d");
+		auto *name = category->getColumn("name");
+		QVERIFY(name->isNotNull());
+		auto *history = widget.getOperationList();
+		const auto maximum_history = history->getMaximumSize();
+		const auto restore_limit = qScopeGuard([&]() { OperationList::setMaximumSize(maximum_history); });
+		OperationList::setMaximumSize(2);
+		history->registerObject(name, Operation::ObjModified, -1, category);
+		name->setNotNull(false);
+		QVERIFY(!widget.repairMdm(category).repairs.isEmpty());
+		QVERIFY(name->isNotNull());
+		QCOMPARE(history->getCurrentIndex(), 2);
+		history->undoOperation();
+		QVERIFY(!name->isNotNull());
+		history->undoOperation();
+		QVERIFY(name->isNotNull());
 	}
 	catch(Exception &error)
 	{
