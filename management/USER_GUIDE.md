@@ -23,3 +23,9 @@ See [3 Change register](FEATURES.md#3-change-register).
 Open **Edit → Migration Projection** and select the verified projection. Use **Update** for a working draft with pending edits. Use **Reset** for the informational snapshot when it should represent the verified schema. Review the report before saving.
 
 See [4 Migration Projection](FEATURES.md#4-migration-projection).
+
+## Edit an open diagram through the CLI
+
+Use the installed `pgmodeler-cli --mdm diagram.open --diagram <path>` to open or select the draft. Use `diagram.inspect` to read the open model and `diagram.verify` to report findings. For an edit, run its command with `--preview`, then apply with the returned `--if-session` and `--if-revision`. Use `diagram.save` with the current session ID and revision to write changes explicitly.
+
+See [5.1 Diagram sessions and CLI commands](FEATURES.md#51-diagram-sessions-and-cli-commands).

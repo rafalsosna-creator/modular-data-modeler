@@ -45,3 +45,15 @@ Use a verified Migration Projection to align the diagram with a migration baseli
 ### 4.2 Diagram scope and reports
 
 Use local root modules to select the comparison scope. Run operations in the editor or in batch and review the reported changes and unresolved findings.
+
+## 5 Live model editing
+
+### 5.1 Diagram sessions and CLI commands
+
+Open or select a diagram with the CLI and work with the current in-memory model. The CLI reports duplicate open copies and guards edits with the session ID and revision. It previews and applies MDM edits, reads the change register, runs verification and repair, and supports layout, Undo, Redo and Migration Projection. CLI edits are saved only on explicit request. See [0.1.0-1](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/tasks/0.1.0-1.md).
+
+## 6 Product identity
+
+### 6.1 Product version and updates
+
+The editor and CLI display the MDM Modeler product identity and its independent version. Upstream application update checks are disabled. The DBM compatibility version remains independent of the displayed version. See [0.1.0-2](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/tasks/0.1.0-2.md).
