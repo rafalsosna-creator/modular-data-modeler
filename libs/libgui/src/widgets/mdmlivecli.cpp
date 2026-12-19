@@ -1807,7 +1807,13 @@ class LiveCliServer : public QObject
 					definition.insert("name", field->getName());
 					columns.append(definition);
 				}
-				tables.append(QJsonObject{{"name", current->getSignature()}, {"columns", columns}});
+				const auto *view = dynamic_cast<const TableView *>(current->getOverlyingObject());
+				const auto position = current->getPosition();
+				const auto size = view ? view->sceneBoundingRect().size() : current->getDiagramLayout().table_size;
+				const QJsonObject geometry{{"x", position.x()}, {"y", position.y()},
+					{"width", size.isValid() ? QJsonValue(size.width()) : QJsonValue()},
+					{"height", size.isValid() ? QJsonValue(size.height()) : QJsonValue()}};
+				tables.append(QJsonObject{{"name", current->getSignature()}, {"columns", columns}, {"geometry", geometry}});
 			}
 			auto result = response(request, 0, "ok", {}, diagram);
 			result.insert("data", QJsonObject{{"tables", tables}});

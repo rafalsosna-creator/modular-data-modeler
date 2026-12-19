@@ -26,6 +26,8 @@ See [4 Migration Projection](FEATURES.md#4-migration-projection).
 
 ## Edit an open diagram through the CLI
 
+Each table returned by `diagram.inspect` has a `geometry` object with its diagram coordinates `x` and `y` and displayed `width` and `height`. The same values are available with `--table <schema.table>` and reflect edits in the open session.
+
 Use the installed `pgmodeler-cli --mdm diagram.open --diagram <path>` to open or select the draft. Use `diagram.inspect` to read the open model and `diagram.verify` to report findings. For an edit, run its command with `--preview`, then apply with the returned `--if-session` and `--if-revision`. Use `diagram.save` with the current session ID and revision to write changes explicitly.
 
 See [5.1 Diagram sessions and CLI commands](FEATURES.md#51-diagram-sessions-and-cli-commands).
