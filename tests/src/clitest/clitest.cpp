@@ -938,12 +938,21 @@ void CliTest::editsOpenMdmDiagram() try
 	QVERIFY2(index_removed.exit_code == 0, index_removed.output.constData());
 	QCOMPARE(index_removed.json.value("changes"), index_remove_preview.json.value("changes"));
 
-	const auto compareEdit = [&](const QStringList &arguments, const QList<QByteArray> &expected) {
+	const auto compareEdit = [&](const QStringList &arguments, const QList<QByteArray> &expected,
+								 const QJsonObject &expected_geometry = {}) {
 		const auto preview = invoke(arguments + QStringList{"--preview"});
 		QVERIFY2(preview.exit_code == 0, preview.output.constData());
 		const auto applied = invoke(arguments + preconditions(preview.json));
 		QVERIFY2(applied.exit_code == 0, applied.output.constData());
 		QCOMPARE(applied.json.value("changes"), preview.json.value("changes"));
+		if(!expected_geometry.isEmpty())
+		{
+			const auto geometry = preview.json.value("data").toObject().value("geometry").toObject();
+			QCOMPARE(applied.json.value("data"), preview.json.value("data"));
+			QCOMPARE(geometry.size(), 4);
+			for(auto it = expected_geometry.constBegin(); it != expected_geometry.constEnd(); ++it)
+				QCOMPARE(geometry.value(it.key()), it.value());
+		}
 		for(const auto &value : expected)
 			QVERIFY2(preview.output.contains(value), preview.output.constData());
 	};
@@ -1036,11 +1045,27 @@ void CliTest::editsOpenMdmDiagram() try
 				{"Relinked", "new-external-source.dbm", "public.partner"});
 	compareEdit(QStringList{"external.remove"} + edit_diagram + partner_table, {"cli_external.partner"});
 	const QStringList create_module = QStringList{"module.create"} + edit_diagram + QStringList{"--schema", "public"};
-	compareEdit(create_module + QStringList{"--kind", "namespace", "--name", "sampleRoot", "--mnemonic", "smr"},
-				{"sampleRoot_m", "smr_"});
+	const QStringList inspect_diagram = QStringList{"diagram.inspect"} + edit_diagram;
+	const auto before_invalid_geometry = invoke(inspect_diagram);
+	QVERIFY2(before_invalid_geometry.exit_code == 0, before_invalid_geometry.output.constData());
+	const QList<QStringList> invalid_geometry {
+		{"--x", "80"}, {"--height", "240"}, {"--x", "wrong", "--y", "80"},
+		{"--x", "nan", "--y", "80"}, {"--x", "80", "--y", "inf"},
+		{"--width", "320", "--height", "0"}, {"--width", "-1", "--height", "240"}
+	};
+	for(const auto &flags : invalid_geometry)
+		QCOMPARE(invoke(create_module + QStringList{"--kind", "namespace", "--name", "invalidGeometry",
+													"--mnemonic", "ige", "--preview"} + flags).exit_code, 2);
+	const auto after_invalid_geometry = invoke(inspect_diagram);
+	QCOMPARE(after_invalid_geometry.json.value("diagram"), before_invalid_geometry.json.value("diagram"));
+	QCOMPARE(after_invalid_geometry.json.value("data"), before_invalid_geometry.json.value("data"));
+	compareEdit(create_module + QStringList{"--kind", "namespace", "--name", "sampleRoot", "--mnemonic", "smr",
+										   "--x", "400", "--y", "240"},
+				{"sampleRoot_m", "smr_"}, {{"x", 400}, {"y", 240}});
 	compareEdit(create_module + QStringList{"--kind", "dictionary", "--name", "category", "--mnemonic", "cat",
-										   "--parent", "public.\"sampleRoot_m\"", "--description", "Example catalog"},
-				{"smr_category_d", "smrcat_", "smrcat_ordinal_au", "Example catalog"});
+										   "--parent", "public.\"sampleRoot_m\"", "--description", "Example catalog",
+										   "--width", "700", "--height", "600"},
+				{"smr_category_d", "smrcat_", "smrcat_ordinal_au", "Example catalog"}, {{"width", 700}, {"height", 600}});
 
 	const auto link_spec_file = tmp_dir.filePath("new-module-link.json");
 	QFile link_spec(link_spec_file);
@@ -1049,25 +1074,30 @@ void CliTest::editsOpenMdmDiagram() try
 		"relatedTable": "public.invoice", "role": "booking", "mandatory": true}})JSON") > 0);
 	link_spec.close();
 	compareEdit(create_module + QStringList{"--kind", "register", "--name", "payment", "--mnemonic", "pay",
-										   "--spec-json", link_spec_file}, {"inv_payment_r", "invpay_", "booking"});
+										   "--spec-json", link_spec_file, "--x", "640", "--y", "240"},
+				{"inv_payment_r", "invpay_", "booking"}, {{"x", 640}, {"y", 240}});
 
 	QVERIFY(link_spec.open(QIODevice::WriteOnly | QIODevice::Truncate));
 	QVERIFY(link_spec.write(R"JSON({"relationship": {"kind": "reference", "newModuleEnd": "from",
 		"relatedTable": "public.partner"}})JSON") > 0);
 	link_spec.close();
 	compareEdit(create_module + QStringList{"--kind", "business", "--name", "requester", "--mnemonic", "req",
-										   "--spec-json", link_spec_file}, {"requester", "req_", "req_par"});
+										   "--spec-json", link_spec_file, "--x", "320", "--y", "80",
+										   "--width", "700", "--height", "600"},
+				{"requester", "req_", "req_par"}, {{"x", 320}, {"y", 80}, {"width", 700}, {"height", 600}});
 
 	QVERIFY(link_spec.open(QIODevice::WriteOnly | QIODevice::Truncate));
 	QVERIFY(link_spec.write(R"JSON({"relationship": {"kind": "descriptive", "newModuleEnd": "from",
 		"relatedTable": "public.partner"}})JSON") > 0);
 	link_spec.close();
 	const QStringList invalid_create = create_module + QStringList{"--kind", "business", "--name", "rejected",
-																	 "--mnemonic", "rej", "--spec-json", link_spec_file};
+																	 "--mnemonic", "rej", "--spec-json", link_spec_file,
+																	 "--x", "160", "--y", "80", "--width", "700", "--height", "600"};
 	const auto rejected_preview = invoke(invalid_create + QStringList{"--preview"});
 	QCOMPARE(rejected_preview.exit_code, 7);
 	const auto rejected_create = invoke(invalid_create + preconditions(rejected_preview.json));
 	QCOMPARE(rejected_create.exit_code, 7);
+	QCOMPARE(rejected_create.json.value("diagram"), rejected_preview.json.value("diagram"));
 	const auto no_rejected_module = invoke(QStringList{"diagram.inspect"} + edit_diagram +
 										   QStringList{"--table", "public.rejected"});
 	QCOMPARE(no_rejected_module.exit_code, 4);
@@ -1087,8 +1117,18 @@ void CliTest::editsOpenMdmDiagram() try
 					QStringList{"--table", "public.requester"}).exit_code, 4);
 	QCOMPARE(invoke(redo + preconditions(before_undo.json)).exit_code, 6);
 	compareEdit(redo, {"requester"});
-	QCOMPARE(invoke(QStringList{"diagram.inspect"} + edit_diagram +
-					QStringList{"--table", "public.requester"}).exit_code, 0);
+	const auto restored = invoke(inspect_diagram + QStringList{"--table", "public.requester"});
+	QVERIFY2(restored.exit_code == 0, restored.output.constData());
+	const auto geometry_saved = invoke(QStringList{"diagram.save"} + edit_diagram + preconditions(restored.json));
+	QVERIFY2(geometry_saved.exit_code == 0, geometry_saved.output.constData());
+	DatabaseModel reopened;
+	reopened.createSystemObjects(false);
+	reopened.loadModel(path);
+	auto *requester = reopened.getTable("public.requester");
+	QVERIFY(requester);
+	QCOMPARE(requester->getPosition(), QPointF(320, 80));
+	QCOMPARE(requester->getDiagramLayout().table_size, QSizeF(700, 600));
+	QVERIFY(requester->getColumn("par_"));
 	const QStringList requester_table {"--table", "public.requester"};
 	compareEdit(QStringList{"layout.place"} + edit_diagram + requester_table +
 				QStringList{"--x", "480", "--y", "160"}, {"public.requester", "480", "160"});

@@ -281,6 +281,12 @@ Table *Mdm::createModule(DatabaseModel *model, OperationList *operations, BaseOb
 
 	auto table = makeModuleTable(model, schema, physical_name, primary_name, selected, position,
 								 scene_index, definition.description);
+	if(definition.diagram_size.isValid())
+	{
+		auto layout = table->getDiagramLayout();
+		layout.table_size = definition.diagram_size;
+		table->setDiagramLayout(layout);
+	}
 	const auto &options = definition.fields;
 	addStandardColumns(model, table.get(), selected, full, options, nullptr, {});
 	const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&

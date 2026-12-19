@@ -29,3 +29,5 @@ See [4 Migration Projection](FEATURES.md#4-migration-projection).
 Use the installed `pgmodeler-cli --mdm diagram.open --diagram <path>` to open or select the draft. Use `diagram.inspect` to read the open model and `diagram.verify` to report findings. For an edit, run its command with `--preview`, then apply with the returned `--if-session` and `--if-revision`. Use `diagram.save` with the current session ID and revision to write changes explicitly.
 
 See [5.1 Diagram sessions and CLI commands](FEATURES.md#51-diagram-sessions-and-cli-commands).
+
+Use `module.create --x 480 --y 160` to place a new module and `--width 320 --height 240` to size it. Supply both flags in each pair you use. Either pair can be omitted. The preview and apply responses report the resulting bounds in `data.geometry` when you supply geometry. Creation, placement, sizing and any requested relationship form one undoable edit.
