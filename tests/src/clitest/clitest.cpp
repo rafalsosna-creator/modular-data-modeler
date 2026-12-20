@@ -1090,10 +1090,36 @@ void CliTest::editsOpenMdmDiagram() try
 	QCOMPARE(invoke(QStringList{"diagram.inspect"} + edit_diagram +
 					QStringList{"--table", "public.requester"}).exit_code, 0);
 	const QStringList requester_table {"--table", "public.requester"};
+	const QStringList inspect_requester = QStringList{"diagram.inspect"} + edit_diagram + requester_table;
+	const auto automatic = invoke(inspect_requester);
+	QVERIFY2(automatic.exit_code == 0, automatic.output.constData());
+	const auto automatic_table = automatic.json.value("data").toObject().value("tables").toArray().at(0).toObject();
+	const auto automatic_geometry = automatic_table.value("geometry").toObject();
+	QVERIFY(automatic_geometry.value("x").isDouble());
+	QVERIFY(automatic_geometry.value("y").isDouble());
+	QVERIFY(automatic_geometry.value("width").toDouble() > 0);
+	QVERIFY(automatic_geometry.value("height").toDouble() > 0);
+
 	compareEdit(QStringList{"layout.place"} + edit_diagram + requester_table +
 				QStringList{"--x", "480", "--y", "160"}, {"public.requester", "480", "160"});
 	compareEdit(QStringList{"layout.resize"} + edit_diagram + requester_table +
 				QStringList{"--width", "260", "--height", "220"}, {"size", "260", "220"});
+	const auto resized = invoke(inspect_requester);
+	QVERIFY2(resized.exit_code == 0, resized.output.constData());
+	const auto resized_table = resized.json.value("data").toObject().value("tables").toArray().at(0).toObject();
+	const QJsonObject expected_geometry{{"x", 480}, {"y", 160}, {"width", 260}, {"height", 220}};
+	QCOMPARE(resized_table.value("geometry"), QJsonValue(expected_geometry));
+	QCOMPARE(resized_table.value("columns"), automatic_table.value("columns"));
+
+	const auto full_inspection = invoke(QStringList{"diagram.inspect"} + edit_diagram);
+	QVERIFY2(full_inspection.exit_code == 0, full_inspection.output.constData());
+	const auto tables = full_inspection.json.value("data").toObject().value("tables").toArray();
+	const auto matching_table = std::find_if(tables.cbegin(), tables.cend(), [](const auto &entry) {
+		return entry.toObject().value("name").toString() == "public.requester";
+	});
+	QVERIFY(matching_table != tables.cend());
+	QCOMPARE((*matching_table).toObject(), resized_table);
+	QCOMPARE(full_inspection.json.value("diagram"), resized.json.value("diagram"));
 	QCOMPARE(invoke(QStringList{"layout.resize"} + edit_diagram + requester_table +
 					QStringList{"--width", "-1", "--height", "220", "--preview"}).exit_code, 2);
 

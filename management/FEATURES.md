@@ -50,7 +50,7 @@ Use local root modules to select the comparison scope. Run operations in the edi
 
 ### 5.1 Diagram sessions and CLI commands
 
-Open or select a diagram with the CLI and work with the current in-memory model. The CLI reports duplicate open copies and guards edits with the session ID and revision. It previews and applies MDM edits, reads the change register, runs verification and repair, and supports layout, Undo, Redo and Migration Projection. CLI edits are saved only on explicit request. See [0.1.0-1](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/tasks/0.1.0-1.md).
+Open or select a diagram with the CLI and work with the current in-memory model. The CLI reports duplicate open copies and guards edits with the session ID and revision. It previews and applies MDM edits, reads the change register, runs verification and repair, and supports layout, Undo, Redo and Migration Projection. CLI edits are saved only on explicit request. Diagram inspection reports the position and displayed size of each table in the open session. See [0.1.0-1](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/tasks/0.1.0-1.md) and [0.1.0-4](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/tasks/0.1.0-4.md).
 
 ## 6 Product identity
 
