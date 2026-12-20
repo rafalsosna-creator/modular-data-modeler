@@ -204,7 +204,8 @@ void ColumnWidget::applyConfiguration()
 		const auto kind = Mdm::standardColumnKind(module);
 		const auto effectivity_type = Mdm::effectivityColumnType(kind, name);
 		if(!Mdm::effectivityColumnType(kind, column->getName()).isEmpty() && name != column->getName() &&
-				(Mdm::standardEffectivityConstraint(module) || Mdm::standardEffectivityUnique(module, column->getName())))
+				(Mdm::standardEffectivityConstraint(module) || module->getConstraint("effectivity_ac") ||
+				 Mdm::standardEffectivityUnique(module, column->getName())))
 			throw Exception(tr("Remove the standard effectivity constraint before renaming its bounds."),
 							ErrorCode::AsgInvalidNameObject, PGM_FUNC, PGM_FILE, PGM_LINE);
 		if(!effectivity_type.isEmpty())
@@ -213,8 +214,8 @@ void ColumnWidget::applyConfiguration()
 			for(const auto &candidate : Mdm::effectivityColumns())
 				if(auto *bound = module->getColumn(candidate); bound && bound != column)
 					names << candidate;
-			if(Mdm::mixesEffectivityTypes(names))
-				throw Exception(tr("Choose Date or Dati effectivity columns for this module."),
+			if(Mdm::invalidEffectivityBounds(names))
+				throw Exception(tr("Choose a single effectivity bound or one supported Date or Dati pair."),
 								ErrorCode::AsgInvalidTypeObject, PGM_FUNC, PGM_FILE, PGM_LINE);
 		}
 		const bool required = Mdm::isRequiredDictionaryColumn(kind, name);

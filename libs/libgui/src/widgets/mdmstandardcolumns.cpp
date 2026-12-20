@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QSet>
+#include <QRegularExpression>
 #include <algorithm>
 #include <memory>
 #include <stdexcept>
@@ -48,14 +49,20 @@ Column *addColumn(Table *table, const QString &name, PgSqlType type, bool not_nu
 	return column.release();
 }
 
-void addUnique(DatabaseModel *model, Table *table, const QString &name, std::initializer_list<Column *> columns,
-			   OperationList *operations = nullptr)
+[[noreturn]] void rejectEffectivity(const QString &message)
+{
+	throw Exception(message, ErrorCode::AsgInvalidTypeObject, PGM_FUNC, PGM_FILE, PGM_LINE);
+}
+
+void addUnique(DatabaseModel *model, Table *table, const QString &name, const std::vector<Column *> &columns,
+			   OperationList *operations = nullptr, bool nulls_not_distinct = false)
 {
 	if(name.size() > BaseObject::ObjectNameMaxLength || name == table->getName() || Mdm::relationNameExists(model, table->getSchema(), name))
 		throw std::runtime_error(tr("The generated index name %1 is invalid or already in use in the schema.").arg(name).toUtf8().constData());
 	auto unique = std::make_unique<Constraint>();
 	unique->setName(name);
 	unique->setConstraintType(ConstraintType::Unique);
+	unique->setNullsNotDistinct(nulls_not_distinct);
 	for(auto *column : columns)
 		unique->addColumn(column, Constraint::SourceCols);
 	table->addConstraint(unique.get());
@@ -171,16 +178,38 @@ QString Mdm::effectivityColumnType(std::optional<TableKind> kind, const QString 
 	return name.endsWith("Dati") ? QStringLiteral("timestamptz") : QStringLiteral("date");
 }
 
-bool Mdm::mixesEffectivityTypes(const QStringList &names)
+QStringList Mdm::effectivityBounds(Table *table)
 {
-	return (names.contains("effectiveDate") || names.contains("expiryDate")) &&
-			(names.contains("effectiveDati") || names.contains("expiryDati"));
+	QStringList names;
+	for(const auto &name : effectivityColumns())
+		if(table->getColumn(name))
+			names << name;
+	return names;
 }
 
 bool Mdm::hasEffectivityPair(const QStringList &names)
 {
-	return !mixesEffectivityTypes(names) && ((names.contains("effectiveDate") && names.contains("expiryDate")) ||
+	return names.size() == 2 && ((names.contains("effectiveDate") && names.contains("expiryDate")) ||
 			(names.contains("effectiveDati") && names.contains("expiryDati")));
+}
+
+static bool hasContinuousPair(const QStringList &names)
+{
+	return names.size() == 2 && ((names.contains("effectiveDate") && names.contains("lastExpiryDate")) ||
+			(names.contains("effectiveDati") && names.contains("lastExpiryDati")));
+}
+
+bool Mdm::invalidEffectivityBounds(const QStringList &names)
+{
+	return names.size() == 1 ? names.front().startsWith("lastExpiry") :
+		   !names.isEmpty() && !hasEffectivityPair(names) && !hasContinuousPair(names);
+}
+
+static QString uniqueEffectivityBound(const QStringList &names)
+{
+	if(hasContinuousPair(names))
+		return names.contains("effectiveDate") ? QStringLiteral("effectiveDate") : QStringLiteral("effectiveDati");
+	return names.size() == 1 && !Mdm::invalidEffectivityBounds(names) ? names.front() : QString();
 }
 
 void Mdm::configureEffectivityOptions(const std::vector<QCheckBox *> &columns, QCheckBox *unique, QCheckBox *no_overlap,
@@ -195,11 +224,11 @@ void Mdm::configureEffectivityOptions(const std::vector<QCheckBox *> &columns, Q
 		{
 			auto proposed = names;
 			proposed << column->text();
-			column->setEnabled(editable && (column->isChecked() || !mixesEffectivityTypes(proposed)));
+			column->setEnabled(editable && (column->isChecked() || !invalidEffectivityBounds(proposed)));
 		}
-		const bool single_bound = names.size() == 1;
-		unique->setText(single_bound ? tr("UNIQUE (%1)").arg(names.front()) : tr("UNIQUE"));
-		unique->setChecked(single_bound);
+		const auto bound = uniqueEffectivityBound(names);
+		unique->setText(bound.isEmpty() ? tr("UNIQUE") : tr("UNIQUE NULLS NOT DISTINCT (%1)").arg(bound));
+		unique->setChecked(!bound.isEmpty());
 		unique->setEnabled(false);
 		no_overlap->setChecked(hasEffectivityPair(names));
 		no_overlap->setEnabled(false);
@@ -216,39 +245,28 @@ Constraint *Mdm::standardEffectivityUnique(Table *table, const QString &column_n
 	auto *column = table->getColumn(column_name);
 	if(!column)
 		return nullptr;
-	auto *key = table->getConstraint(effectivityUniqueName(describe(table)->fullMnemonic(), column_name));
-	return key && key->getConstraintType() == ConstraintType::Unique && key->getColumnCount(Constraint::SourceCols) == 1 &&
-			key->getColumn(0, Constraint::SourceCols) == column ? key : nullptr;
+	const auto id = describe(table)->fullMnemonic();
+	auto *key = table->getConstraint(effectivityUniqueName(id, column_name));
+	if(!key)
+		key = table->getConstraint(id + '_' + column_name + "_u");
+	if(!key || key->getConstraintType() != ConstraintType::Unique || key->isDeferrable() || key->isSQLDisabled())
+		return nullptr;
+	const auto columns = key->getColumns(Constraint::SourceCols);
+	return !columns.empty() && columns.back() == column &&
+		   (columns.size() == 1 || (columns.size() == 2 && columns.front()->getName().contains("__"))) ? key : nullptr;
 }
 
-bool Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operations, Table *table, bool create)
+static Column *effectivityOwner(DatabaseModel *model, Table *table)
 {
-	auto *existing = standardEffectivityConstraint(table);
-	if(!existing && !create)
-		return false;
-	auto *lower = table->getColumn("effectiveDate"), *upper = table->getColumn("expiryDate");
-	const bool date = lower && upper;
-	if(!date)
-	{
-		lower = table->getColumn("effectiveDati");
-		upper = table->getColumn("expiryDati");
-	}
-	if(!lower || !upper)
-		return false;
-	const auto range = date ? QStringLiteral("daterange") : QStringLiteral("tstzrange");
-	if(constraintRangeConstructor(lower->getType()) != range || constraintRangeConstructor(upper->getType()) != range)
-		throw Exception(tr("The effectivity columns must have the standard data type."), ErrorCode::AsgInvalidTypeObject, PGM_FUNC, PGM_FILE, PGM_LINE);
-
-	std::vector<Column *> keys;
 	std::vector<Constraint *> foreign_keys;
 	table->getForeignKeys(foreign_keys, true);
-	const auto module = describe(table);
-	auto *parent = module ? findModule(model, table->getSchema(), module->path) : nullptr;
-	auto *owner = parent ? physicalTarget(model, parent) : nullptr;
+	const auto module = Mdm::describe(table);
+	auto *parent = module ? Mdm::findModule(model, table->getSchema(), module->path) : nullptr;
+	auto *owner = parent ? Mdm::physicalTarget(model, parent) : nullptr;
 	std::vector<Column *> owners;
 	for(auto *key : foreign_keys)
 		if(key->getReferencedTable() == owner)
-			if(const auto link = describeForeignKey(key); link && link->kind == Kind::Ownership)
+			if(const auto link = Mdm::describeForeignKey(key); link && link->kind == Mdm::Kind::Ownership)
 			{
 				auto *column = key->getColumn(0, Constraint::SourceCols);
 				if(link->role.isEmpty())
@@ -259,9 +277,21 @@ bool Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operati
 				owners.push_back(column);
 			}
 	if(owners.size() > 1)
-		throw std::runtime_error(tr("Several ownership foreign keys match the main structural owner.").toStdString());
-	if(owners.size() == 1 && owners.front()->isNotNull())
-		keys.push_back(owners.front());
+		rejectEffectivity(tr("Several ownership foreign keys match the main structural owner."));
+	return owners.size() == 1 && owners.front()->isNotNull() ? owners.front() : nullptr;
+
+}
+
+static bool syncEffectivityExclusion(DatabaseModel *model, OperationList *operations, Table *table,
+									 Constraint *existing, const QStringList &bounds)
+{
+	using namespace Mdm;
+	const bool date = bounds.contains("effectiveDate");
+	auto *lower = table->getColumn(date ? "effectiveDate" : "effectiveDati");
+	auto *upper = table->getColumn(date ? "expiryDate" : "expiryDati");
+	std::vector<Column *> keys;
+	if(auto *owner = effectivityOwner(model, table))
+		keys.push_back(owner);
 	auto draft = noOverlapDraft(model, effectivityConstraintName(table), keys, lower, upper, date);
 	for(auto &element : draft.elements)
 		if(!element.getOperator())
@@ -305,32 +335,206 @@ bool Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operati
 	return true;
 }
 
+static QString effectivityOrderExpression(const QString &lower, const QString &upper)
+{
+	return QStringLiteral("(\"%1\" IS NULL OR \"%2\" IS NULL OR \"%1\" %3 \"%2\")")
+		.arg(lower, upper, lower.endsWith("Date") ? "<=" : "<");
+}
+
+static Constraint *effectivityOrderCheck(Table *table)
+{
+	const auto id = Mdm::describe(table)->fullMnemonic();
+	const auto normalize = [](QString expression) {
+		return expression.remove(QRegularExpression(QStringLiteral("[\\s()\\\"]")));
+	};
+	for(const auto &name : QStringList{"effectivity_ac", id + "_effectivity_ac", id + "_effectivity_c"})
+		if(auto *check = table->getConstraint(name); check && check->getConstraintType() == ConstraintType::Check &&
+		   !check->isSQLDisabled())
+			for(const auto &suffix : QStringList{"Date", "Dati"})
+				for(const auto &end : QStringList{"expiry", "lastExpiry"})
+					if(normalize(check->getExpression()) == normalize(effectivityOrderExpression("effective" + suffix, end + suffix)))
+						return check;
+	return nullptr;
+}
+
+static void checkEffectivityEditable(Constraint *constraint)
+{
+	if(constraint->isProtected() || constraint->isAddedByRelationship())
+		rejectEffectivity(tr("The standard effectivity constraint is protected."));
+}
+
+static void removeEffectivityConstraint(OperationList *operations, Table *table, Constraint *constraint)
+{
+	checkEffectivityEditable(constraint);
+	if(operations)
+		operations->registerObject(constraint, Operation::ObjRemoved, -1, table);
+	table->removeObject(constraint);
+	if(!operations)
+		delete constraint;
+}
+
+bool Mdm::syncEffectivityConstraint(DatabaseModel *model, OperationList *operations, Table *table, bool create)
+{
+	const auto kind = standardColumnKind(table);
+	if(kind != TableKind::Dictionary && kind != TableKind::Business)
+		return false;
+	const auto bounds = effectivityBounds(table);
+	auto *exclusion = standardEffectivityConstraint(table);
+	auto *check = effectivityOrderCheck(table);
+	const auto unique_bound = uniqueEffectivityBound(bounds);
+	auto *unique = standardEffectivityUnique(table, unique_bound);
+	if(!create && !exclusion && !check && !unique)
+		return false;
+	if(invalidEffectivityBounds(bounds))
+		rejectEffectivity(tr("Choose a single effectivity bound or one supported Date or Dati pair."));
+	for(const auto &name : bounds)
+		if(constraintRangeConstructor(table->getColumn(name)->getType()) !=
+				(name.endsWith("Date") ? "daterange" : "tstzrange"))
+			rejectEffectivity(tr("The effectivity columns must have the standard data type."));
+
+	auto *owner = bounds.size() == 2 ? effectivityOwner(model, table) : nullptr;
+	const auto id = describe(table)->fullMnemonic();
+	const auto unique_name = effectivityUniqueName(id, unique_bound);
+	const auto exclude_name = effectivityConstraintName(table);
+	const auto order_name = QStringLiteral("effectivity_ac");
+	const auto requireAvailable = [&](const QString &name, const Constraint *managed, bool index_name) {
+		if(auto *occupant = table->getConstraint(name); occupant && occupant != managed)
+			rejectEffectivity(tr("The standard effectivity constraint %1 has an unexpected definition.").arg(name));
+		if(index_name && !table->getConstraint(name) && relationNameExists(model, table->getSchema(), name))
+			rejectEffectivity(tr("The generated index name %1 is invalid or already in use in the schema.").arg(name));
+	};
+	if(!unique_bound.isEmpty())
+		requireAvailable(unique_name, unique, true);
+	if(bounds.size() == 2)
+		requireAvailable(order_name, check, false);
+	if(hasEffectivityPair(bounds))
+		requireAvailable(exclude_name, exclusion, true);
+
+	bool changed = false;
+	const auto modify = [&](Constraint *constraint) {
+		checkEffectivityEditable(constraint);
+		if(operations)
+			operations->registerObject(constraint, Operation::ObjModified, -1, table);
+		changed = true;
+	};
+	for(const auto &name : bounds)
+		if(auto *old = standardEffectivityUnique(table, name); old && old != unique)
+		{
+			removeEffectivityConstraint(operations, table, old);
+			changed = true;
+		}
+
+	if(!unique_bound.isEmpty())
+	{
+		std::vector<Column *> keys;
+		if(owner)
+			keys.push_back(owner);
+		keys.push_back(table->getColumn(unique_bound));
+		if(!unique)
+		{
+			addUnique(model, table, unique_name, keys, operations, true);
+			changed = true;
+		}
+		else if(unique->getName() != unique_name || !unique->isNullsNotDistinct() ||
+				unique->getColumns(Constraint::SourceCols) != keys)
+		{
+			modify(unique);
+			unique->setName(unique_name);
+			unique->removeColumns();
+			unique->addColumns(keys, Constraint::SourceCols);
+			unique->setNullsNotDistinct(true);
+			unique->updateDependencies();
+		}
+	}
+
+	if(hasEffectivityPair(bounds))
+	{
+		if(exclusion && exclusion->getName() != exclude_name)
+		{
+			modify(exclusion);
+			exclusion->setName(exclude_name);
+			table->resetHashCode();
+		}
+		changed |= syncEffectivityExclusion(model, operations, table, exclusion, bounds);
+	}
+	else if(exclusion)
+	{
+		removeEffectivityConstraint(operations, table, exclusion);
+		changed = true;
+	}
+
+	if(bounds.size() == 2)
+	{
+		const auto lower = bounds.contains("effectiveDate") ? QStringLiteral("effectiveDate") : QStringLiteral("effectiveDati");
+		const auto upper = bounds.front() == lower ? bounds.back() : bounds.front();
+		const auto expression = effectivityOrderExpression(lower, upper);
+		if(!check)
+		{
+			auto constraint = std::make_unique<Constraint>();
+			constraint->setName(order_name);
+			constraint->setConstraintType(ConstraintType::Check);
+			constraint->setExpression(expression);
+			table->addConstraint(constraint.get());
+			if(operations)
+				operations->registerObject(constraint.get(), Operation::ObjCreated, -1, table);
+			constraint.release();
+			changed = true;
+		}
+		else if(check->getName() != order_name || check->getExpression() != expression)
+		{
+			modify(check);
+			check->setName(order_name);
+			check->setExpression(expression);
+			check->updateDependencies();
+		}
+	}
+	else if(check)
+	{
+		removeEffectivityConstraint(operations, table, check);
+		changed = true;
+	}
+	if(changed)
+		table->resetHashCode();
+	return changed;
+}
+
 bool Mdm::removeStandardConstraintForColumn(OperationList *operations, Column *column)
 {
 	auto *table = dynamic_cast<Table *>(column->getParentTable());
 	if(!table || table->isPartitionKeyRefColumn(column))
 		return false;
 	const auto name = column->getName();
-	Constraint *key = nullptr;
+	QSet<Constraint *> managed;
 	if(name == "ordinal")
-		key = standardDictionaryUnique(table, name);
-	else if(effectivityColumns().contains(name))
 	{
-		key = standardEffectivityUnique(table, name);
-		if(auto *effectivity = key ? nullptr : standardEffectivityConstraint(table))
-			for(const auto &entry : diagramConstraints(table))
-				if(entry.constraint == effectivity && entry.columns.contains(column))
-					key = effectivity;
+		if(auto *key = standardDictionaryUnique(table, name))
+			managed.insert(key);
 	}
-	if(!key)
+	else if(!effectivityColumnType(standardColumnKind(table), name).isEmpty())
+	{
+		auto remaining = effectivityBounds(table);
+		remaining.removeAll(name);
+		if(invalidEffectivityBounds(remaining))
+			throw Exception(tr("Choose a single effectivity bound or one supported Date or Dati pair."),
+							ErrorCode::AsgInvalidTypeObject, PGM_FUNC, PGM_FILE, PGM_LINE);
+		for(const auto &bound : effectivityBounds(table))
+			if(auto *key = standardEffectivityUnique(table, bound); key && key->isColumnReferenced(column))
+				managed.insert(key);
+		const auto *exclusion = standardEffectivityConstraint(table);
+		const auto *check = effectivityOrderCheck(table);
+		for(const auto &entry : diagramConstraints(table))
+			if((entry.constraint == exclusion || entry.constraint == check) && entry.columns.contains(column))
+				managed.insert(entry.constraint);
+	}
+	if(managed.isEmpty())
 		return false;
-	if(key->isProtected() || key->isAddedByRelationship())
-		throw Exception(tr("The standard constraint %1 is protected.").arg(key->getName()), ErrorCode::RemProtectedObject, PGM_FUNC, PGM_FILE, PGM_LINE);
 	const auto references = column->getReferences();
-	if(!std::all_of(references.cbegin(), references.cend(), [key](auto *ref) { return ref == key; }))
+	if(!std::all_of(references.cbegin(), references.cend(), [&](auto *ref) {
+		return managed.contains(dynamic_cast<Constraint *>(ref));
+	}))
 		return false;
-	operations->registerObject(key, Operation::ObjRemoved, -1, table);
-	table->removeObject(key);
+	for(auto *key : managed)
+		removeEffectivityConstraint(operations, table, key);
 	return true;
 }
 
@@ -395,6 +599,7 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 	for(const auto &name : effectivityColumns())
 		if(table->getColumn(name))
 			period_columns << name;
+	period_columns.sort();
 	const auto original_period = period_columns;
 	for(const auto &[group, enabled, not_null] : changes)
 		if(group.effectivity)
@@ -403,41 +608,22 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 			if(enabled)
 				period_columns << group.names.front();
 		}
-	if((period_columns != original_period || effectivity_constraint) && mixesEffectivityTypes(period_columns))
-		return tr("Choose Date or Dati effectivity columns for this module.");
-	auto *current_effectivity = standardEffectivityConstraint(table);
-	const bool use_effectivity = hasEffectivityPair(period_columns);
-	const QString single_bound = period_columns.size() == 1 ? period_columns.front() : QString();
-	auto *current_unique = standardEffectivityUnique(table, single_bound);
-	const bool use_unique = !effectivityColumnType(kind, single_bound).isEmpty();
-	if(effectivity_constraint || period_columns != original_period)
+	period_columns.sort();
+	if(invalidEffectivityBounds(period_columns))
+		return tr("Choose a single effectivity bound or one supported Date or Dati pair.");
+	if(period_columns != original_period)
 	{
+		const auto collect = [&](Constraint *constraint) {
+			if(constraint)
+				removed_keys.insert(constraint);
+		};
 		for(const auto &name : original_period)
-			if(auto *key = standardEffectivityUnique(table, name); key && (key != current_unique || !use_unique))
-			{
-				if(key->isProtected() || key->isAddedByRelationship())
-					return tr("The standard effectivity constraint is protected.");
-				removed_keys.insert(key);
-			}
-	}
-	const auto unique_name = use_unique && !current_unique ? effectivityUniqueName(mnemonic, single_bound) : QString();
-	if(!unique_name.isEmpty() && (unique_name.size() > BaseObject::ObjectNameMaxLength || unique_name == table->getName() ||
-			table->getConstraint(unique_name) || relationNameExists(model, table->getSchema(), unique_name)))
-		return tr("The generated index name %1 is invalid or already in use in the schema.").arg(unique_name);
-	const bool replaces_bounds = std::any_of(original_period.cbegin(), original_period.cend(), [&](const QString &name) {
-		return !period_columns.contains(name);
-	});
-	if(current_effectivity && (!use_effectivity || replaces_bounds))
-	{
-		if(current_effectivity->isProtected() || current_effectivity->isAddedByRelationship())
-			return tr("The standard effectivity constraint is protected.");
-		removed_keys.insert(current_effectivity);
-	}
-	if(use_effectivity && !current_effectivity)
-	{
-		const auto name = effectivityConstraintName(table);
-		if(name.size() > BaseObject::ObjectNameMaxLength || table->getConstraint(name) || relationNameExists(model, table->getSchema(), name))
-			return tr("The generated index name %1 is invalid or already in use in the schema.").arg(name);
+			collect(standardEffectivityUnique(table, name));
+		collect(standardEffectivityConstraint(table));
+		collect(effectivityOrderCheck(table));
+		for(auto *key : removed_keys)
+			if(key->isProtected() || key->isAddedByRelationship())
+				return tr("The standard effectivity constraint is protected.");
 	}
 	for(const auto &[group, enabled, not_null] : changes)
 	{
@@ -540,10 +726,8 @@ QString Mdm::updateOptionalColumns(DatabaseModel *model, OperationList *operatio
 					table->resetHashCode();
 				}
 			}
-		if(use_effectivity)
+		if(effectivity_constraint || period_columns != original_period)
 			syncEffectivityConstraint(model, operations, table, true);
-		if(!unique_name.isEmpty())
-			addUnique(model, table, unique_name, {table->getColumn(single_bound)}, operations);
 		return {};
 	}
 	catch(...)
@@ -672,9 +856,6 @@ void Mdm::addStandardColumns(DatabaseModel *model, Table *table, TableKind kind,
 			addColumnGroup(model, table, kind, mnemonic, group, nullptr, options.required_effectivity.contains(group.names.front()));
 		else if(group.enabled && options.*group.enabled)
 			addColumnGroup(model, table, kind, mnemonic, group);
-	if(options.effectivity.size() == 1)
-		if(auto *column = table->getColumn(options.effectivity.front()))
-			addUnique(model, table, effectivityUniqueName(mnemonic, column->getName()), {column});
 	if(kind == TableKind::Dictionary || kind == TableKind::Translation)
 	{
 		addAuditPair(model, table, kind, mnemonic, QStringLiteral("created"), true);

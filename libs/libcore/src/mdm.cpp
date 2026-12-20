@@ -171,7 +171,7 @@ bool Mdm::isAuditForeignKey(Constraint *key)
 
 const QStringList &Mdm::effectivityColumns()
 {
-	static const QStringList names {"effectiveDate", "expiryDate", "effectiveDati", "expiryDati"};
+	static const QStringList names {"effectiveDate", "expiryDate", "effectiveDati", "expiryDati", "lastExpiryDate", "lastExpiryDati"};
 	return names;
 }
 

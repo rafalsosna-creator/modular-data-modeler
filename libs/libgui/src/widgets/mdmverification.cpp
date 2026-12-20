@@ -766,68 +766,26 @@ class Verifier
 
 	void effectivity(Table *table)
 	{
-		if(Mdm::isLanguageExtension(table) || Mdm::isNamespace(table) ||
-		   table->getName().endsWith("_e") || table->getName().endsWith("_r"))
-			return;
-		QStringList bounds;
-		for(const auto &name : Mdm::effectivityColumns())
-			if(table->getColumn(name))
-				bounds << name;
-		if(Mdm::mixesEffectivityTypes(bounds))
+		try
 		{
-			problem(table, tr("Choose a single Date or Dati effectivity family."));
-			return;
-		}
-		const auto module = Mdm::describe(table);
-		if(!module || bounds.isEmpty())
-			return;
-		const auto id = module->fullMnemonic();
-		if(bounds.size() == 1)
-		{
-			ensureUnique(table, id + '_' + bounds.front() + "_au", {table->getColumn(bounds.front())});
-			return;
-		}
-		const auto name = Mdm::effectivityConstraintName(table);
-		auto *constraint = Mdm::standardEffectivityConstraint(table);
-		if((constraint && constraint->isSQLDisabled()) || (!constraint && table->getConstraint(name)))
-		{
-			problem(table, tr("The standard effectivity constraint %1 has an unexpected definition.").arg(name));
-			return;
-		}
-		if(constraint)
-			renameConstraint(table, constraint, name);
-		if(canEdit(model) && canEdit(table) && (!constraint || canEdit(constraint)))
-			try
+			auto *previous = Mdm::standardEffectivityConstraint(table);
+			const auto previous_name = previous ? previous->getName() : QString();
+			if(canEdit(model) && canEdit(table) && Mdm::syncEffectivityConstraint(model, operations, table, true))
 			{
-				if(Mdm::syncEffectivityConstraint(model, operations, table, true))
-					repaired(table, tr("Reconciled effectivity constraint %1.").arg(name));
+				auto *exclusion = Mdm::standardEffectivityConstraint(table);
+				if(exclusion && !previous_name.isEmpty() && exclusion->getName() != previous_name)
+					repaired(table, tr("Renamed constraint %1 to %2.").arg(previous_name, exclusion->getName()));
+				else
+					repaired(table, tr("Reconciled effectivity constraints for %1.").arg(exclusion ? exclusion->getName() : table->getName()));
 			}
-			catch(Exception &error)
-			{
-				if(operations)
-					throw;
-				problem(table, error.getErrorMessage());
-			}
-			catch(const std::exception &error)
-			{
-				if(operations)
-					throw;
-				problem(table, QString::fromUtf8(error.what()));
-			}
-		const auto lower = bounds.contains("effectiveDate") ? QStringLiteral("effectiveDate") : QStringLiteral("effectiveDati");
-		const auto upper = bounds.contains("expiryDate") ? QStringLiteral("expiryDate") : QStringLiteral("expiryDati");
-		const auto order_name = QStringLiteral("effectivity_ac");
-		const auto expression = QStringLiteral("(\"%1\" IS NULL OR \"%2\" IS NULL OR \"%1\" %3 \"%2\")")
-			.arg(lower, upper, lower.endsWith("Date") ? "<=" : "<");
-		if(!table->getConstraint(order_name))
+		}
+		catch(Exception &error)
 		{
-			auto *legacy = table->getConstraint(id + "_effectivity_ac");
-			if(!legacy)
-				legacy = table->getConstraint(id + "_effectivity_c");
-			if(legacy && legacy->getConstraintType() == ConstraintType::Check)
-				renameConstraint(table, legacy, order_name);
-			else
-				addConstraint(table, order_name, ConstraintType::Check, {}, nullptr, nullptr, expression);
+			problem(table, error.getErrorMessage());
+		}
+		catch(const std::exception &error)
+		{
+			problem(table, QString::fromUtf8(error.what()));
 		}
 	}
 

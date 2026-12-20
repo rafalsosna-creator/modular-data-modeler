@@ -1556,6 +1556,10 @@ Wyłączy to kod wszystkich obiektów podrzędnych i zależnych.</translation>
         <source>Edit sequence</source>
         <translation>Edytuj sekwencję</translation>
     </message>
+    <message>
+        <source>Choose a single effectivity bound or one supported Date or Dati pair.</source>
+        <translation>Wybierz jedną granicę obowiązywania albo jedną obsługiwaną parę Date lub Dati.</translation>
+    </message>
 </context>
 <context>
     <name>ConfigurationWidget</name>
@@ -9636,6 +9640,18 @@ The requested size %1 x %2 was too large and there was not enough memory to allo
     <message><source>The module path has no unique parent in this schema.</source><translation>Ścieżka modułu nie ma jednoznacznego rodzica w tym schemacie.</translation></message>
     <message><source>This full mnemonic is already in use in the schema.</source><translation>Ten pełny mnemonik jest już używany w schemacie.</translation></message>
     <message><source>The generated table name is already in use in the schema.</source><translation>Wyliczona nazwa tabeli jest już używana w schemacie.</translation></message>
+    <message>
+        <source>Choose a single effectivity bound or one supported Date or Dati pair.</source>
+        <translation>Wybierz jedną granicę obowiązywania albo jedną obsługiwaną parę Date lub Dati.</translation>
+    </message>
+    <message>
+        <source>UNIQUE NULLS NOT DISTINCT (%1)</source>
+        <translation>UNIQUE NULLS NOT DISTINCT (%1)</translation>
+    </message>
+    <message>
+        <source>The standard effectivity constraint %1 has an unexpected definition.</source>
+        <translation>Standardowe ograniczenie obowiązywania %1 ma nieoczekiwaną definicję.</translation>
+    </message>
 </context>
 <context>
     <name>ModelWidget</name>
@@ -15652,6 +15668,10 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
         <source>Enter a precision to set the scale.</source>
         <translation>Podaj precyzję, aby ustawić skalę.</translation>
     </message>
+    <message>
+        <source>Choose a single effectivity bound or one supported Date or Dati pair.</source>
+        <translation>Wybierz jedną granicę obowiązywania albo jedną obsługiwaną parę Date lub Dati.</translation>
+    </message>
 </context>
 <context>
     <name>MdmRelationshipForm</name>
@@ -15774,6 +15794,10 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     <message><source>Changed ON DELETE for foreign key %1 from %2 to %3.</source><translation>Zmieniono ON DELETE klucza obcego %1 z %2 na %3.</translation></message>
     <message><source>Added the btree_gist extension for constraint %1.</source><translation>Dodano rozszerzenie btree_gist dla ograniczenia %1.</translation></message>
     <message><source>Updated the ownership columns of effectivity constraint %1.</source><translation>Zaktualizowano kolumny własności w ograniczeniu obowiązywania %1.</translation></message>
+    <message>
+        <source>Reconciled effectivity constraints for %1.</source>
+        <translation>Uzgodniono ograniczenia obowiązywania dla %1.</translation>
+    </message>
 </context>
 <context>
     <name>MdmChangeRegister</name>

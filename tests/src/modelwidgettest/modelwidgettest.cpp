@@ -110,6 +110,8 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 
 	private slots:
 		void schemaAndItsTablesShareTheSameScene();
+		void continuousEffectivityRoundTrip_data();
+		void continuousEffectivityRoundTrip();
 		void mdmVerificationRepairsAnOpenedModel();
 		void mdmVerificationReportsModuleIdentityConflicts();
 		void migrationProjectionShowsSavedSettingsAndReport();
@@ -5441,7 +5443,8 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 	check_column(rating, "effectiveDati", "timestamptz", false);
 	check_column(rating, "expiryDati", "timestamptz", false);
 	QVERIFY(Mdm::standardEffectivityConstraint(rating));
-	QCOMPARE(static_cast<TableView *>(rating->getOverlyingObject())->diagramConstraintCount(), 1);
+	QVERIFY(rating->getConstraint("effectivity_ac"));
+	QCOMPARE(static_cast<TableView *>(rating->getOverlyingObject())->diagramConstraintCount(), 2);
 	QVERIFY(Mdm::hasOnlyCatalogColumns(rating));
 	auto *customer = model->getTable("public.customer");
 	check_column(customer, "expiryDate", "date", true);
@@ -5601,6 +5604,18 @@ void ModelWidgetTest::createsRootAndNestedModulesFromToolbar()
 		QVERIFY(found);
 		QVERIFY2(error.isEmpty(), qPrintable(error));
 	};
+	edit_standard_columns(dictionary, {{"effectiveDate", true}, {"lastExpiryDate", true}, {"not_null_lastExpiryDate", true}});
+	check_column(dictionary, "effectiveDate", "date", false);
+	check_column(dictionary, "lastExpiryDate", "date", true);
+	QVERIFY(dictionary->getConstraint("sts_effectiveDate_au")->isNullsNotDistinct());
+	QVERIFY(dictionary->getConstraint("effectivity_ac"));
+	edit_standard_columns(dictionary, {{"lastExpiryDate", false}, {"effectiveDate", false}});
+	edit_standard_columns(dictionary, {{"effectiveDati", true}, {"not_null_effectiveDati", true}, {"lastExpiryDati", true}});
+	check_column(dictionary, "effectiveDati", "timestamptz", true);
+	check_column(dictionary, "lastExpiryDati", "timestamptz", false);
+	QVERIFY(dictionary->getConstraint("sts_effectiveDati_au")->isNullsNotDistinct());
+	QVERIFY(dictionary->getConstraint("effectivity_ac"));
+	edit_standard_columns(dictionary, {{"lastExpiryDati", false}, {"effectiveDati", false}});
 	edit_standard_columns(dictionary, {{"effectiveDate", true}, {"not_null_effectiveDate", true}});
 	check_column(dictionary, "effectiveDate", "date", true);
 	QVERIFY(dictionary->getConstraint("sts_effectiveDate_au"));
@@ -9819,6 +9834,125 @@ void ModelWidgetTest::targetsClickedRelationshipWithoutReplacingSelection() try
 catch(Exception &failure)
 {
 	QFAIL(qPrintable(failure.getExceptionsText()));
+}
+
+void ModelWidgetTest::continuousEffectivityRoundTrip_data()
+{
+	QTest::addColumn<QString>("suffix");
+	QTest::addColumn<QString>("type");
+	QTest::addColumn<bool>("required_start");
+	QTest::newRow("date with required last expiry") << QString("Date") << QString("date") << false;
+	QTest::newRow("date with required start") << QString("Date") << QString("date") << true;
+	QTest::newRow("dati with required last expiry") << QString("Dati") << QString("timestamptz") << false;
+	QTest::newRow("dati with required start") << QString("Dati") << QString("timestamptz") << true;
+}
+
+void ModelWidgetTest::continuousEffectivityRoundTrip()
+{
+	QFETCH(QString, suffix);
+	QFETCH(QString, type);
+	QFETCH(bool, required_start);
+	const auto lower = "effective" + suffix;
+	const auto final = "lastExpiry" + suffix;
+	const auto expiry = "expiry" + suffix;
+
+	DatabaseModel model;
+	model.createSystemObjects(true);
+	const auto add_column = [](Table *table, const QString &name, const QString &column_type, bool not_null) {
+		auto *column = new Column;
+		column->setName(name);
+		column->setType(PgSqlType(column_type));
+		column->setNotNull(not_null);
+		table->addColumn(column);
+		return column;
+	};
+	const auto add_table = [&](const QString &name, const QString &id) {
+		auto *table = new Table;
+		table->setName(name);
+		table->setSchema(model.getSchema("public"));
+		auto *key = add_column(table, id, "integer", true);
+		auto *primary = new Constraint;
+		primary->setName(id);
+		primary->setConstraintType(ConstraintType::PrimaryKey);
+		primary->addColumn(key, Constraint::SourceCols);
+		table->addConstraint(primary);
+		model.addTable(table);
+		return table;
+	};
+	auto *owner = add_table("owner", "own_");
+	auto *period = add_table("own_period", "ownper_");
+	auto *ownership = add_column(period, "own__", "integer", true);
+	auto *reference = new Constraint;
+	reference->setName("ownper0_");
+	reference->setConstraintType(ConstraintType::ForeignKey);
+	reference->setReferencedTable(owner);
+	reference->addColumn(ownership, Constraint::SourceCols);
+	reference->addColumn(owner->getColumn("own_"), Constraint::ReferencedCols);
+	reference->setActionType(ActionType::Cascade, Constraint::DeleteAction);
+	period->addConstraint(reference);
+	auto *start = add_column(period, lower, type, required_start);
+	auto *last = add_column(period, final, type, !required_start);
+	const auto key_name = "ownper_" + lower + "_au";
+
+	QVERIFY(Mdm::verify(&model, period).repairs.join(' ').contains("effectivity"));
+	auto *unique = period->getConstraint(key_name);
+	QVERIFY(unique);
+	QVERIFY(unique->isNullsNotDistinct());
+	QCOMPARE(unique->getColumns(Constraint::SourceCols), (std::vector<Column *>{ownership, start}));
+	auto *check = period->getConstraint("effectivity_ac");
+	QVERIFY(check);
+	QVERIFY(check->getExpression().contains(suffix == "Date" ? " <= " : " < "));
+	QVERIFY(!Mdm::standardEffectivityConstraint(period));
+	QVERIFY(Mdm::verify(&model, period).repairs.filter("effectivity", Qt::CaseInsensitive).isEmpty());
+
+	QTemporaryDir directory;
+	QVERIFY(directory.isValid());
+	const auto filename = directory.filePath("continuous-effectivity.dbm");
+	model.saveModel(filename, SchemaParser::XmlCode);
+	DatabaseModel restored;
+	restored.createSystemObjects(false);
+	restored.loadModel(filename);
+	auto *loaded = restored.getTable("public.own_period");
+	QVERIFY(loaded);
+	QCOMPARE(loaded->getColumn(lower)->isNotNull(), required_start);
+	QCOMPARE(loaded->getColumn(final)->isNotNull(), !required_start);
+	QVERIFY(loaded->getConstraint(key_name)->isNullsNotDistinct());
+	QVERIFY(Mdm::verify(&restored, loaded).repairs.filter("effectivity", Qt::CaseInsensitive).isEmpty());
+	auto *conflict = add_column(loaded, expiry, type, false);
+	const auto verification = Mdm::verify(&restored, loaded);
+	QVERIFY(verification.problems.join(' ').contains("one supported Date or Dati pair"));
+	loaded->removeObject(conflict);
+	delete conflict;
+	auto *mixed = add_column(loaded, suffix == "Date" ? "lastExpiryDati" : "lastExpiryDate",
+							 suffix == "Date" ? "timestamptz" : "date", false);
+	QVERIFY(Mdm::verify(&restored, loaded).problems.join(' ').contains("one supported Date or Dati pair"));
+	loaded->removeObject(mixed);
+	delete mixed;
+	auto *stray = add_table("stray", "ray_");
+	add_column(stray, final, type, false);
+	QVERIFY(Mdm::verify(&model, stray).problems.join(' ').contains("one supported Date or Dati pair"));
+
+	ownership->setNotNull(false);
+	QVERIFY(Mdm::verify(&model, period).repairs.join(' ').contains("effectivity"));
+	QCOMPARE(unique->getColumns(Constraint::SourceCols), (std::vector<Column *>{start}));
+	ownership->setNotNull(true);
+	last->setName(expiry);
+	QVERIFY(Mdm::verify(&model, period).repairs.join(' ').contains("effectivity"));
+	QVERIFY(!period->getConstraint(key_name));
+	QVERIFY(Mdm::standardEffectivityConstraint(period));
+	QVERIFY(Mdm::verify(&model, period).repairs.filter("effectivity", Qt::CaseInsensitive).isEmpty());
+	// Simulate declarative removal of the explicit bounds and then start a single-bound sequence.
+	auto *exclusion = Mdm::standardEffectivityConstraint(period);
+	period->removeObject(exclusion);
+	delete exclusion;
+	period->removeObject(check);
+	delete check;
+	period->removeObject(last);
+	delete last;
+	QVERIFY(Mdm::verify(&model, period).repairs.join(' ').contains("effectivity"));
+	QCOMPARE(period->getConstraint(key_name)->getColumns(Constraint::SourceCols), (std::vector<Column *>{start}));
+	QVERIFY(period->getConstraint(key_name)->isNullsNotDistinct());
+	QVERIFY(Mdm::verify(&model, period).repairs.filter("effectivity", Qt::CaseInsensitive).isEmpty());
 }
 
 void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()

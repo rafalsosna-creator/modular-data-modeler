@@ -75,7 +75,7 @@ std::unique_ptr<Table> makeModuleTable(DatabaseModel *model, BaseObject *schema,
 
 void addTableWithLink(DatabaseModel *model, OperationList *operations, std::unique_ptr<Table> table,
 					  Table *owner, std::unique_ptr<Column> column, std::unique_ptr<Constraint> foreign_key,
-					  std::unique_ptr<Index> index, std::unique_ptr<Table> default_root, bool no_overlap)
+					  std::unique_ptr<Index> index, std::unique_ptr<Table> default_root, bool reconcile_effectivity)
 {
 	// Validate and allocate beforehand. Register the edits in dependency order only after
 	// the native model has accepted them. This preserves the redo history on validation errors.
@@ -130,7 +130,7 @@ void addTableWithLink(DatabaseModel *model, OperationList *operations, std::uniq
 	}
 	try
 	{
-		if(no_overlap)
+		if(reconcile_effectivity)
 		{
 			Mdm::syncEffectivityConstraint(model, operations, module, true);
 			module->setModified(true);
@@ -282,15 +282,10 @@ Table *Mdm::createModule(DatabaseModel *model, OperationList *operations, BaseOb
 	auto table = makeModuleTable(model, schema, physical_name, primary_name, selected, position,
 								 scene_index, definition.description);
 	const auto &options = definition.fields;
+	require(!invalidEffectivityBounds(options.effectivity),
+			tr("Choose a single effectivity bound or one supported Date or Dati pair."));
 	addStandardColumns(model, table.get(), selected, full, options, nullptr, {});
-	const bool add_no_overlap = (selected == TableKind::Business || selected == TableKind::Dictionary) &&
-			definition.no_overlap && hasEffectivityPair(options.effectivity);
-	if(add_no_overlap)
-	{
-		const auto constrain_name = effectivityConstraintName(table.get());
-		require(constrain_name.size() <= BaseObject::ObjectNameMaxLength && constrain_name != physical_name &&
-				!relationNameExists(model, schema, constrain_name), tr("The generated effectivity constraint name is invalid or already in use."));
-	}
+	const bool add_effectivity = !options.effectivity.isEmpty();
 
 	std::unique_ptr<Column> column;
 	std::unique_ptr<Constraint> foreign_key;
@@ -344,7 +339,7 @@ Table *Mdm::createModule(DatabaseModel *model, OperationList *operations, BaseOb
 	}
 	auto *created = table.get();
 	addTableWithLink(model, operations, std::move(table), owner, std::move(column), std::move(foreign_key),
-					 std::move(fk_index), std::move(new_root), add_no_overlap);
+					 std::move(fk_index), std::move(new_root), add_effectivity);
 	if(selected_root)
 		setLastRootMnemonic(model, path.isEmpty() ? QStringLiteral("") : path);
 	return created;
@@ -550,8 +545,8 @@ bool Mdm::createModule(QWidget *parent, DatabaseModel *model, OperationList *ope
 		effectivity_checkboxes.emplace_back(include, not_null);
 		effectivity_columns.push_back(include);
 	}
-	effectivity_layout.addWidget(&unique_effectivity, 2, 0, 1, 4);
-	effectivity_layout.addWidget(&no_overlap, 3, 0, 1, 4);
+	effectivity_layout.addWidget(&unique_effectivity, 3, 0, 1, 4);
+	effectivity_layout.addWidget(&no_overlap, 4, 0, 1, 4);
 	configureEffectivityOptions(effectivity_columns, &unique_effectivity, &no_overlap);
 	QListWidget translated_columns;
 	translated_columns.setObjectName(QStringLiteral("mdm_translated_columns"));

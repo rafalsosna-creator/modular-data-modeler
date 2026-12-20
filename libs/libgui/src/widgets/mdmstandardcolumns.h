@@ -44,7 +44,8 @@ std::optional<TableKind> standardColumnKind(Table *table);
 bool isRequiredDictionaryColumn(std::optional<TableKind> kind, const QString &name);
 bool hasCustomAuditColumns(Table *table);
 QString effectivityColumnType(std::optional<TableKind> kind, const QString &name);
-bool mixesEffectivityTypes(const QStringList &names);
+bool invalidEffectivityBounds(const QStringList &names);
+QStringList effectivityBounds(Table *table);
 bool hasEffectivityPair(const QStringList &names);
 void configureEffectivityOptions(const std::vector<QCheckBox *> &columns, QCheckBox *unique, QCheckBox *no_overlap,
 								 bool editable = true);

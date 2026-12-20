@@ -426,8 +426,8 @@ QString Mdm::prepareNewColumn(DatabaseModel *model, Table *table, NewColumn &def
 		for(const auto &name : effectivityColumns())
 			if(table->getColumn(name))
 				names << name;
-		if(mixesEffectivityTypes(names))
-			return tr("Choose Date or Dati effectivity columns for this module.");
+		if(invalidEffectivityBounds(names))
+			return tr("Choose a single effectivity bound or one supported Date or Dati pair.");
 		definition.type = PgSqlType(effectivity_type);
 	}
 
@@ -443,7 +443,25 @@ QString Mdm::addColumn(DatabaseModel *model, OperationList *operations, Table *t
 	try
 	{
 		const auto kind = standardColumnKind(table);
-		if(kind == TableKind::Dictionary && definition.name == "ordinal")
+		if(const auto type = effectivityColumnType(kind, definition.name);
+		   !type.isEmpty())
+		{
+			const std::vector<OptionalColumnChange> changes {
+				{{{definition.name}, type, nullptr, nullptr, true}, true, definition.mandatory}
+			};
+			const bool own_chain = !operations->isOperationChainStarted();
+			if(own_chain)
+				operations->startOperationChain();
+			const auto finish = qScopeGuard([&]() { if(own_chain) operations->finishOperationChain(); });
+			const auto failure = updateOptionalColumns(model, operations, table, *kind, changes);
+			if(!failure.isEmpty())
+				return failure;
+			auto *added = table->getColumn(definition.name);
+			added->setDiagramDescription(definition.description);
+			if(!definition.default_value.isEmpty())
+				added->setDefaultValue(definition.default_value);
+		}
+		else if(kind == TableKind::Dictionary && definition.name == "ordinal")
 		{
 			const std::vector<OptionalColumnChange> changes {{{{"ordinal"}, {}, &ColumnOptions::ordinal}, true}};
 			const bool own_chain = !operations->isOperationChainStarted();
@@ -602,9 +620,9 @@ Mdm::ColumnDialogResult Mdm::createColumn(QWidget *parent, DatabaseModel *model,
 			for(const auto &name : effectivityColumns())
 				if(table->getColumn(name))
 					names << name;
-			if(mixesEffectivityTypes(names))
+			if(invalidEffectivityBounds(names))
 			{
-				error.setText(tr("Choose Date or Dati effectivity columns for this module."));
+				error.setText(tr("Choose a single effectivity bound or one supported Date or Dati pair."));
 				return;
 			}
 		}
@@ -703,7 +721,11 @@ void Mdm::removeColumn(DatabaseModel *model, OperationList *operations, Column *
 		static_cast<Schema *>(table->getSchema())->setModified(true);
 		auto *module = dynamic_cast<Table *>(table);
 		if(module)
+		{
+			if(!effectivityColumnType(standardColumnKind(module), column->getName()).isEmpty())
+				syncEffectivityConstraint(model, operations, module, true);
 			model->validateRelationships(column, module);
+		}
 		model->updateViewsReferencingTable(module);
 	}
 	catch(...)
