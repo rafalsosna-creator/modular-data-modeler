@@ -179,6 +179,25 @@ bool isLayoutAction(const QString &action)
 		   action == "layout.route" || action == "layout.reset-route";
 }
 
+QString readGeometryPair(QJsonObject &request, bool resize, bool required)
+{
+	const auto *first = resize ? "width" : "x";
+	const auto *second = resize ? "height" : "y";
+	if(!required && !request.contains(first) && !request.contains(second))
+		return {};
+	if(!request.contains(first) || !request.contains(second))
+		return resize ? QStringLiteral("Supply both width and height.") : QStringLiteral("Supply both x and y.");
+	for(const auto *flag : {first, second})
+	{
+		bool valid = false;
+		const auto value = request.value(flag).toString().toDouble(&valid);
+		if(!valid || !std::isfinite(value) || (resize && value < 1))
+			return QStringLiteral("Supply finite coordinates or sizes of at least one unit.");
+		request.insert(flag, value);
+	}
+	return {};
+}
+
 bool isReadAction(const QString &action)
 {
 	return action == "diagram.list" || action == "diagram.inspect" || action == "diagram.verify" || action == "register.list";
@@ -1209,7 +1228,7 @@ QString validateModuleCreationSpec(const QJsonObject &spec)
 	return {};
 }
 
-void applyModuleCreation(const QJsonObject &request, DatabaseModel *model, OperationList *operations, int scene_index)
+Table *applyModuleCreation(const QJsonObject &request, DatabaseModel *model, OperationList *operations, int scene_index)
 {
 	using Mdm::Kind;
 	using Mdm::TableKind;
@@ -1223,6 +1242,9 @@ void applyModuleCreation(const QJsonObject &request, DatabaseModel *model, Opera
 	definition.name = request.value("name").toString();
 	definition.mnemonic = request.value("mnemonic").toString();
 	definition.description = request.value("description").toString();
+	const QPointF position(request.value("x").toDouble(), request.value("y").toDouble());
+	if(request.contains("width"))
+		definition.diagram_size = QSizeF(request.value("width").toDouble(), request.value("height").toDouble());
 	const bool dictionary = definition.kind == TableKind::Dictionary;
 	definition.fields = {dictionary, dictionary, dictionary, definition.kind == TableKind::Business};
 
@@ -1260,19 +1282,17 @@ void applyModuleCreation(const QJsonObject &request, DatabaseModel *model, Opera
 		definition.origin = Mdm::DragOrigin{related, *link_kind, outside_path};
 
 	if(!reverse)
-	{
-		Mdm::createModule(model, operations, schema, {}, scene_index, definition);
-		return;
-	}
+		return Mdm::createModule(model, operations, schema, position, scene_index, definition);
 
 	const auto history_before = operations->getCurrentIndex();
 	operations->startOperationChain(true);
 	try
 	{
-		auto *created = Mdm::createModule(model, operations, schema, {}, scene_index, definition);
+		auto *created = Mdm::createModule(model, operations, schema, position, scene_index, definition);
 		Mdm::applyModuleConnection(model, operations, *link_kind, created, related, definition.role,
 								   definition.mandatory, outside_path);
 		operations->finishOperationChain();
+		return created;
 	}
 	catch(...)
 	{
@@ -1293,14 +1313,32 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 	const bool declaration_edit = isDeclarationEdit(action);
 	const bool preview = request.value("preview").toBool();
 	const bool removing = action.endsWith(".remove");
+	const bool module_geometry = action == "module.create" && (request.contains("x") || request.contains("width"));
 	if(!preview && diagram.getOperationList()->isOperationChainStarted())
 		return response(request, 3, "modeler_unavailable", "Modeler is editing the diagram.", &diagram);
 
 	try
 	{
 		auto *model = diagram.getDatabaseModel();
-		auto snapshot = preview ? model->verificationSnapshot(diagram.getFilename(), true) : nullptr;
-		auto *target = snapshot ? snapshot.get() : model;
+		auto *target = model;
+		auto *operations = diagram.getOperationList();
+		std::unique_ptr<ModelWidget> rendered_snapshot;
+		std::unique_ptr<DatabaseModel> snapshot;
+		std::unique_ptr<OperationList> scratch_history;
+		if(preview && module_geometry)
+		{
+			rendered_snapshot = std::make_unique<ModelWidget>();
+			target = rendered_snapshot->getDatabaseModel();
+			model->loadVerificationSnapshot(*target, diagram.getFilename(), true);
+			operations = rendered_snapshot->getOperationList();
+		}
+		else if(preview)
+		{
+			snapshot = model->verificationSnapshot(diagram.getFilename(), true);
+			target = snapshot.get();
+			scratch_history = std::make_unique<OperationList>(target);
+			operations = scratch_history.get();
+		}
 		const bool external_edit = isExternalEdit(action);
 		const bool needs_table = !relationship_edit && !declaration_edit &&
 								 action != "external.create" && action != "external.import" && action != "module.create";
@@ -1311,12 +1349,9 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 			return response(request, 7, "validation_rejected", "Select an MDM module.", &diagram);
 
 		const auto before = editDefinitions(*target, {}, true);
-		std::unique_ptr<OperationList> scratch_history;
-		if(snapshot)
-			scratch_history = std::make_unique<OperationList>(target);
-		auto *operations = scratch_history ? scratch_history.get() : diagram.getOperationList();
 
 		bool changed = true;
+		Table *created = nullptr;
 		if(relationship_edit)
 			changed = applyRelationshipEdit(request, target, operations);
 		else if(declaration_edit)
@@ -1324,7 +1359,19 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 		else if(external_edit)
 			changed = applyExternalAction(request, target, operations, table, diagram.getActiveSceneIndex());
 		else if(action == "module.create")
-			applyModuleCreation(request, target, operations, diagram.getActiveSceneIndex());
+		{
+			const auto scene_index = diagram.getActiveSceneIndex();
+			const auto relationship = request.value("spec-json").toObject().value("relationship").toObject();
+			if(!preview && relationship.value("newModuleEnd").toString() == "from")
+			{
+				// A reverse relationship is validated after inserting its new endpoint.
+				// Test the combined edit before it can affect the live revision or redo history.
+				auto trial = model->verificationSnapshot(diagram.getFilename(), true);
+				OperationList trial_history(trial.get());
+				applyModuleCreation(request, trial.get(), &trial_history, scene_index);
+			}
+			created = applyModuleCreation(request, target, operations, scene_index);
+		}
 		else if(isIndexEdit(action))
 			applyIndexEdit(request, target, operations, table);
 		else if(isConstraintEdit(action))
@@ -1367,6 +1414,9 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 		if(changed)
 		{
 			changes = verificationChanges(before, editDefinitions(*target, {}, true));
+			if(rendered_snapshot)
+				for(auto *scene : rendered_snapshot->getScenes())
+					scene->refreshModuleMemberships();
 			if(!preview)
 			{
 				for(auto *scene : diagram.getScenes())
@@ -1381,6 +1431,17 @@ QJsonObject editStructure(const QJsonObject &request, ModelWidget &diagram, cons
 
 		auto result = response(request, 0, "ok", {}, &diagram);
 		result.insert("changes", changes);
+		if(module_geometry)
+		{
+			if(const auto *view = dynamic_cast<const TableView *>(created->getOverlyingObject()))
+			{
+				const auto position = created->getPosition();
+				const auto bounds = view->sceneBoundingRect();
+				const QJsonObject geometry{{"x", position.x()}, {"y", position.y()},
+					{"width", bounds.width()}, {"height", bounds.height()}};
+				result.insert("data", QJsonObject{{"table", created->getSignature()}, {"geometry", geometry}});
+			}
+		}
 		return result;
 	}
 	catch(Exception &error)
@@ -2334,7 +2395,7 @@ QJsonObject parseAndRun(const QStringList &arguments)
 	}
 	else if(action == "module.create")
 		allowed = {"diagram", "schema", "kind", "name", "mnemonic", "parent", "description", "spec-json",
-				   "preview", "if-session", "if-revision"};
+				   "x", "y", "width", "height", "preview", "if-session", "if-revision"};
 	else if(isModuleEdit(action))
 	{
 		allowed = {"diagram", "table", "preview", "if-session", "if-revision"};
@@ -2541,6 +2602,9 @@ QJsonObject parseAndRun(const QStringList &arguments)
 		if(kind != "business" && kind != "dictionary" && kind != "enum" && kind != "register" && kind != "namespace")
 			return response(base, 2, "invalid_request", "Select Business, Dictionary, Enum, Register or Namespace.");
 		request.insert("kind", kind);
+		for(const bool resize : {false, true})
+			if(const auto error = readGeometryPair(request, resize, false); !error.isEmpty())
+				return response(base, 2, "invalid_request", error);
 	}
 	else if(isModuleEdit(action))
 	{
@@ -2678,14 +2742,8 @@ QJsonObject parseAndRun(const QStringList &arguments)
 			else
 			{
 				const bool resize = action == "layout.resize";
-				for(const auto *flag : {resize ? "width" : "x", resize ? "height" : "y"})
-				{
-					bool valid = false;
-					const auto value = parser.value(flag).toDouble(&valid);
-					if(!valid || !std::isfinite(value) || (resize && value < 1))
-						return response(base, 2, "invalid_request", "Supply finite coordinates or sizes of at least one unit.");
-					request.insert(flag, value);
-				}
+				if(const auto error = readGeometryPair(request, resize, true); !error.isEmpty())
+					return response(base, 2, "invalid_request", error);
 			}
 		}
 	}

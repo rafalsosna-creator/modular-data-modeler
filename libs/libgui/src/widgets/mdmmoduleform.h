@@ -3,6 +3,7 @@
 #define MDMMODULEFORM_H
 
 #include "mdmstandardcolumns.h"
+#include <QSizeF>
 
 class OperationList;
 class QWidget;
@@ -26,6 +27,7 @@ struct ModuleCreation
 	bool mandatory = false;
 	bool selected_root = false;
 	bool no_overlap = false;
+	QSizeF diagram_size;
 };
 
 Table *createModule(DatabaseModel *model, OperationList *operations, BaseObject *schema,
