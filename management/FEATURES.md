@@ -16,6 +16,8 @@ Create Module membership, Ownership, Descriptive and Reference links. The editor
 
 Add or edit column names, data types and optionality. Native editors are available for advanced physical definitions. The editor also supports External tables and language extensions.
 
+Business and dictionary modules support continuous effectivity with independently optional effective and last-expiry fields. The editor derives the associated constraints from the selected columns and structural Ownership. See [Standard App task 1.2.0-1](https://gitlab.com/ai-apps3782749/standard-app/-/blob/management/management/tasks/1.2.0-1.md).
+
 ## 2 Diagram verification and display
 
 ### 2.1 MDM verification
