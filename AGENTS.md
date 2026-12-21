@@ -1,6 +1,8 @@
 # Agent instructions — Modular Data Modeler
 
-This branch is based on upstream pgModeler v2.0.1. Read the [editor guide](docs/mdm/methodology.md), [implementation roadmap](docs/mdm/roadmap.md) and [Standard App modeling method](../standard-app/platform/docs/data-model/MODULAR_DATA_MODELING.md) before changes.
+This branch is based on upstream pgModeler v2.0.1. Read the [editor guide](docs/mdm/methodology.md), [archived implementation roadmap](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/archive/roadmap.md) and [Standard App modeling method](../standard-app/platform/docs/data-model/MODULAR_DATA_MODELING.md) before changes.
+
+In the AI Apps workspace, follow the shared [Development Management process](../development-management/README.md). Keep the numbered [feature list](management/FEATURES.md) and [user guide](management/USER_GUIDE.md) with the code on the version branch. Use the project's `management` branch for [proposals](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/proposals/TODO.md), [tasks in implementation](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/tasks/IMPLEMENTATION.md) and the [release index](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/releases/RELEASES.md). Use `git worktree list` to locate the local `management` checkout. You can also read the local release index with `git show management:management/releases/RELEASES.md`.
 
 - Preserve upstream GPL licensing and attribution.
 - Keep upstream develop untouched; use the modular-data-modeling branch for this project.
@@ -12,5 +14,5 @@ This branch is based on upstream pgModeler v2.0.1. Read the [editor guide](docs/
 - Do not silently invent unconfirmed naming defaults or business rules.
 - Establish a reproducible unmodified Windows UCRT64 build before modifying source. Verify actual code paths and tests, then implement incrementally with tests and separate commits.
 - After each change, run focused tests for the changed behavior and affected dependencies. Run the full suite before a release or on request.
-- Use Qt `offscreen` by default. Use onscreen checks for diagram interactions and relationship routing. See the [Windows testing guide](docs/mdm/windows-ucrt64-build.md#5-testy-qt).
+- Use Qt `offscreen` by default. Use onscreen checks for diagram interactions and relationship routing. See the [Windows testing guide](docs/mdm/windows-ucrt64-build.md#5-qt-tests).
 - Do not claim successful compilation, packaging or compatibility without executing the corresponding checks.
