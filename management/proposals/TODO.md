@@ -23,3 +23,9 @@ Status `Proposal`
 Allow users to choose a reusable CHECK definition from a project-specific list in the Modeler. A selected definition creates a regular custom constraint with the `_c` suffix.
 
 Affects [1.3 Columns and table editing](https://github.com/rafalsosna-creator/modular-data-modeler/blob/modular-data-modeling/management/FEATURES.md#13-columns-and-table-editing). [CHECK authoring](https://github.com/rafalsosna-creator/modular-data-modeler/blob/modular-data-modeling/docs/mdm/methodology.md#check-authoring)
+
+## 4. Add deterministic diagram arrangement commands
+
+Status `Proposal`
+
+Add Arrange Namespace and Arrange Diagram using the editor-independent [diagram layout guidelines](https://gitlab.com/ai-apps3782749/standard-app/-/blob/develop/platform/docs/data-model/RELATIONSHIP_NOTATION.md#semi-automatic-arrangement). Affects [2.2 Layout and relationship notation](https://github.com/rafalsosna-creator/modular-data-modeler/blob/modular-data-modeling/management/FEATURES.md#22-layout-and-relationship-notation).
