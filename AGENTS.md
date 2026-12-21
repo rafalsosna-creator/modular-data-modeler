@@ -4,6 +4,8 @@ This branch is based on upstream pgModeler v2.0.1. Read the [editor guide](docs/
 
 In the AI Apps workspace, follow the shared [Development Management process](../development-management/README.md). Keep the numbered [feature list](management/FEATURES.md) and [user guide](management/USER_GUIDE.md) with the code on the version branch. Use the project's `management` branch for [proposals](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/proposals/TODO.md), [tasks in implementation](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/tasks/IMPLEMENTATION.md) and the [release index](https://github.com/rafalsosna-creator/modular-data-modeler/blob/management/management/releases/RELEASES.md). Use `git worktree list` to locate the local `management` checkout. You can also read the local release index with `git show management:management/releases/RELEASES.md`.
 
+Commit completed changes to development records on the local `management` branch and push them to the corresponding remote `management` branch. Use `task/*` branches for work on code, models, tests, and versioned documentation.
+
 - Preserve upstream GPL licensing and attribution.
 - Keep upstream develop untouched; use the modular-data-modeling branch for this project.
 - Prefer small direct C++/Qt changes over a plugin plus core patches. Isolate methodology-specific rules; avoid broad refactors.
