@@ -26,7 +26,7 @@ PK and FK names stay unchanged. Automatic UNIQUE, CHECK and EXCLUDE use `_au`, `
 
 ## Record migration intent
 
-Open **Change register** from the bottom bar beside **Objects** while working in `changes.dbm`. The right panel shows one card per change or standalone instruction. A change card indicates whether an instruction is present. Double-click a card to see full details and edit its migration instruction. The editor tracks table and column changes from the draft's starting state and keeps each changed table's original column sequence. Tracked operations cover table and column additions, removals and renames, plus column type, type parameters, NOT NULL and custom UNIQUE, CHECK and EXCLUDE. New columns follow the surviving original columns.
+Open **Change register** from the bottom bar beside **Objects** while working in `<model-name>.changes.dbm`. The right panel shows one card per change or standalone instruction. A change card indicates whether an instruction is present. Double-click a card to see full details and edit its migration instruction. The editor tracks table and column changes from the draft's starting state and keeps each changed table's original column sequence. Tracked operations cover table and column additions, removals and renames, plus column type, type parameters, NOT NULL and custom UNIQUE, CHECK and EXCLUDE. New columns follow the surviving original columns.
 
 Double-click a card to add, edit or remove its migration instruction. The toolbar icons add an instruction and move the selected card up or down. **Show inactive** reveals canceled or temporarily suspended operations kept with the draft. Use the yellow curved arrow on a card to restore a deleted declaration or revert a supported change. A column restored to an existing table returns to its baseline position. A restored main table brings back its saved language extension. Restoration is one model edit and supports **Ctrl+Z** and **Ctrl+Y**. A new table has a single addition card covering its complete declaration.
 
@@ -40,7 +40,7 @@ Restore an incoming relationship from the card for its deleted FK column in the 
 
 Audit columns and their relationships are managed fields. The table editor exposes audit columns for inspection. The change register and diagram omit them.
 
-After testing the migration, archive the exact tested `changes.dbm` with its register. Reset a copy of that draft against a new Migration Projection built from the tested migrations and save the result as `current.dbm`. When the working draft contains deferred tables or newer edits, use Update to bring the working draft forward. [Migration authoring and archival workflow](../../../standard-app/platform/docs/data-model/MODELING_AND_MIGRATIONS.md#migration-authoring-and-archival)
+After testing the migration, archive the exact tested `<model-name>.changes.dbm` with its register. Reset a copy of that draft against a new Migration Projection built from the tested migrations and save the result as `<model-name>.current.dbm`. When the working draft contains deferred tables or newer edits, use Update to bring the working draft forward. [Migration authoring and archival workflow](../../../standard-app/platform/docs/data-model/MODELING_AND_MIGRATIONS.md#migration-authoring-and-archival)
 
 ### Approved target for the register
 

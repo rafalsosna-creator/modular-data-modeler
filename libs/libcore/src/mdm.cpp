@@ -3,8 +3,19 @@
 #include "baserelationship.h"
 #include "databasemodel.h"
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QRegularExpression>
 #include <algorithm>
+
+bool Mdm::hasModelFileRole(const QString &filename, ModelFileRole role)
+{
+	const auto basename = QFileInfo(filename).fileName();
+	const auto role_name = role == ModelFileRole::Current ? QStringLiteral("current.dbm") : QStringLiteral("changes.dbm");
+	const auto suffix = '.' + role_name;
+	// Existing diagrams can still use the original unprefixed name.
+	return basename.compare(role_name, Qt::CaseInsensitive) == 0 ||
+		   (basename.size() > suffix.size() && basename.endsWith(suffix, Qt::CaseInsensitive));
+}
 
 std::optional<Mdm::Module> Mdm::describe(Table *table)
 {

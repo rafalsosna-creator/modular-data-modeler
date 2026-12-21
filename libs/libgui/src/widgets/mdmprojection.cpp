@@ -39,6 +39,16 @@ QString tr(const char *text)
 	return QCoreApplication::translate("MdmProjection", text);
 }
 
+const auto temporary_draft_name = QStringLiteral("model.changes.dbm");
+
+QString projectionBasename(ModelWidget *widget, const QString &operation)
+{
+	const auto basename = QFileInfo(widget->getFilename()).fileName();
+	if(!basename.isEmpty())
+		return basename;
+	return operation == "reset" ? QStringLiteral("model.current.dbm") : temporary_draft_name;
+}
+
 [[noreturn]] void fail(const QString &message)
 {
 	throw std::runtime_error(message.toUtf8().constData());
@@ -960,7 +970,7 @@ void applyProjection(DatabaseModel &model, const Options &options, Report &repor
 	auto saved = model.getMigrationProjection();
 	auto &reg = model.getChangeRegister();
 	if(!reset)
-		reg.enable("changes.dbm");
+		reg.enable(temporary_draft_name);
 	reg.refresh();
 	const auto original_register = reg.entries(true);
 	auto scope = modelScope(model, !reset);
@@ -1432,9 +1442,7 @@ int Mdm::runProjectionBatch(const QStringList &arguments)
 Mdm::StagedProjection Mdm::stageLiveProjection(ModelWidget *widget, const QString &operation,
 											  const QString &connection_file, const QStringList &roots, const QString &workspace)
 {
-	auto basename = QFileInfo(widget->getFilename()).fileName();
-	if(basename.isEmpty())
-		basename = operation == "reset" ? "current.dbm" : "changes.dbm";
+	const auto basename = projectionBasename(widget, operation);
 	QDir dir(workspace);
 	if(!dir.mkpath("input") || !dir.mkpath("output"))
 		fail(tr("Could not create the Migration Projection workspace."));
@@ -1479,10 +1487,6 @@ QString Mdm::showProjectionDialog(ModelWidget *widget, const QString &workspace)
 	update.setEnabled(!current_roots.isEmpty());
 	fields.addRow(&load);
 	fields.addRow(&reset, &update);
-	if(QFileInfo(widget->getFilename()).fileName() == "current.dbm")
-		reset.setDefault(true);
-	else
-		update.setDefault(true);
 	tabs.addTab(&connection_tab, tr("Connection"));
 	QPlainTextEdit report_view;
 	report_view.setReadOnly(true);
@@ -1491,6 +1495,10 @@ QString Mdm::showProjectionDialog(ModelWidget *widget, const QString &workspace)
 	layout.addWidget(&tabs);
 	QPushButton close(tr("Close"));
 	layout.addWidget(&close);
+	if(hasModelFileRole(widget->getFilename(), ModelFileRole::Current))
+		reset.setDefault(true);
+	else
+		update.setDefault(true);
 	QString applied;
 	QObject::connect(&close, &QPushButton::clicked, &dialog, &QDialog::reject);
 	QObject::connect(&load, &QPushButton::clicked, [&] {
@@ -1514,9 +1522,7 @@ QString Mdm::showProjectionDialog(ModelWidget *widget, const QString &workspace)
 			tr("Advance the model baseline and rebase its pending changes and instructions?");
 		if(QMessageBox::question(&dialog, tr("Migration Projection"), confirmation) != QMessageBox::Yes)
 			return;
-		auto basename = QFileInfo(widget->getFilename()).fileName();
-		if(basename.isEmpty())
-			basename = operation == "reset" ? "current.dbm" : "changes.dbm";
+		const auto basename = projectionBasename(widget, operation);
 		QDir dir(workspace);
 		dir.mkpath("input");
 		dir.mkpath("output");

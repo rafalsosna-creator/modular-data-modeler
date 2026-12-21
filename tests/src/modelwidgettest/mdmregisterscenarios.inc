@@ -57,7 +57,7 @@ void ModelWidgetTest::tracksDomainsAndRendersPostgresTypeAliases()
 	model.createSystemObjects(true);
 	auto *table = registerTable(model, "address");
 	addDraftFixtureKey(table, "adr_");
-	const auto path = directory.filePath("changes.dbm");
+	const auto path = directory.filePath("model.changes.dbm");
 	auto &reg = model.getChangeRegister();
 	reg.enable(path);
 	auto *domain = new Domain;
@@ -138,7 +138,7 @@ void ModelWidgetTest::platformDraftConstraintControls()
 {
 	const auto source = qEnvironmentVariable("MDM_TEST_PLATFORM_DRAFT");
 	if(source.isEmpty())
-		QSKIP("Set MDM_TEST_PLATFORM_DRAFT to exercise Platform's changes.dbm on a temporary copy.");
+		QSKIP("Set MDM_TEST_PLATFORM_DRAFT to exercise Platform's std.changes.dbm on a temporary copy.");
 	const auto original_hash = [&] {
 		QFile file(source);
 		return file.open(QIODevice::ReadOnly) ? QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256) : QByteArray{};
@@ -147,7 +147,7 @@ void ModelWidgetTest::platformDraftConstraintControls()
 	QVERIFY(!hash.isEmpty());
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto copy = directory.filePath("changes.dbm");
+	const auto copy = directory.filePath("model.changes.dbm");
 	QVERIFY(QFile::copy(source, copy));
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
@@ -310,7 +310,7 @@ void ModelWidgetTest::draftTableStatusSurvivesSaveAndRebase() try
 	using Status = Mdm::MigrationTableStatus;
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel model;
 	model.createSystemObjects(true);
 	auto *existing = registerTable(model, "blk_legacy");
@@ -390,7 +390,7 @@ void ModelWidgetTest::draftTableFooterAndRegisterStayInSync()
 	using Status = Mdm::MigrationTableStatus;
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel seed;
 	seed.createSystemObjects(true);
 	seed.getChangeRegister().enable(filename);
@@ -502,7 +502,7 @@ void ModelWidgetTest::draftColumnStatusSurvivesSaveAndRebase() try
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel model;
 	model.createSystemObjects(true);
 	auto *existing = registerTable(model, "portfolio");
@@ -694,7 +694,7 @@ void ModelWidgetTest::registerTracksExistingAndNewTablesDifferently()
 	QFETCH(bool, new_table);
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel model;
 	model.createSystemObjects(true);
 	auto &reg = model.getChangeRegister();
@@ -787,7 +787,7 @@ void ModelWidgetTest::registerRejectsOccupiedRestoreNamesAfterReload()
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel model;
 	model.createSystemObjects(true);
 	auto *original = registerTable(model, "invoice");
@@ -823,7 +823,7 @@ void ModelWidgetTest::registerRepairsLegacyIdentityAndIgnoresAudit()
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel model;
 	model.createSystemObjects(true);
 	auto *table = registerTable(model, "invoice");
@@ -878,7 +878,7 @@ void ModelWidgetTest::registerRestoresDescriptiveLinkAndUndoRedo()
 	QFETCH(bool, deleted_target);
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel seed;
 	seed.createSystemObjects(true);
 	const auto module = [&](const QString &name, const QString &key, const QString &type) {
@@ -1045,7 +1045,7 @@ void ModelWidgetTest::rebaseDoesNotMergeReplacementColumnIntoRenamedOriginal()
 	auto *label = registerColumn(table, "label", "varchar(25)");
 	registerColumn(table, "untouched", "text");
 	auto &reg = model.getChangeRegister();
-	reg.enable("changes.dbm");
+	reg.enable("model.changes.dbm");
 	label->setName("draftLabel");
 	registerColumn(table, "label", "integer");
 	reg.refresh();

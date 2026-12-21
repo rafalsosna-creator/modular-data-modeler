@@ -18,7 +18,7 @@ Update at zero preserves locally added tables and pending instructions. After V1
 
 ## Update and the change register
 
-Use Update when migrations from another source land while you are working in `changes.dbm`. Update replaces the draft's starting schema with the new projection and carries your pending edits forward. The editor uses the previous baseline and the draft to identify those edits. It takes untouched definitions from the projection and retains your target where an edit is still pending. The structural register then describes the difference from the new baseline to the rebased draft.
+Use Update when migrations from another source land while you are working in `<model-name>.changes.dbm`. Update replaces the draft's starting schema with the new projection and carries your pending edits forward. The editor uses the previous baseline and the draft to identify those edits. It takes untouched definitions from the projection and retains your target where an edit is still pending. The structural register then describes the difference from the new baseline to the rebased draft.
 
 For example, a pending deletion is resolved when the projection already omits the table or column. A local column rename can become an addition if the original column disappeared from the projection and the target column is still needed in the draft. Preserve standalone migration instructions and surface linked instructions for review when their structural operation is resolved or changes kind. [Platform rebase rules](../../../standard-app/platform/docs/data-model/MIGRATION_PROJECTION.md#rebase-definitions-and-instructions)
 
@@ -32,14 +32,14 @@ Compare declared `_sc` and `_c` CHECKs at their source. Modeler MAM reconciles c
 
 ## Interactive workflow
 
-Open **Edit → Migration Projection**. The project ID, baseline migration number and derived root mnemonics appear above the two tabs. Create a top-level namespace module in the editor to enable interactive Reset and Update for a model without roots.
+Open **Edit → Migration Projection**. The project ID, baseline migration number and root mnemonics appear above the two tabs. For a new empty product use the initial batch Reset described above. For an existing model without saved roots, local top-level namespace modules supply the scope.
 
 | Tab | Contents |
 | --- | --- |
 | Connection | Enter connection parameters or load a JSON connection file that fills the fields. Start **Reset** or **Update** here. |
 | Last report | Show the operation type (**Reset** or **Update**), run date and time, connection information and the highest severity. Show individual findings in a scrollable report below. |
 
-On opening the form, populate the fields with the diagram's saved last-used connection settings when present. Prompt for confirmation for both operations. Identify the projection and verified target level. For Reset, state that it replaces the project's declarations with the projected declarations and clears the change register. For Update, state that it advances the baseline and rebases pending edits and their instructions. Use Reset by default for `current.dbm` and Update by default for `changes.dbm`. Update uses the latest migration in the selected revision. An older projection level requires explicit selection for Reset.
+On opening the form, populate the fields with the diagram's saved last-used connection settings when present. Prompt for confirmation for both operations. Identify the projection and verified target level. For Reset, state that it replaces the project's declarations with the projected declarations and clears the change register. For Update, state that it advances the baseline and rebases pending edits and their instructions. Use Reset by default for `<model-name>.current.dbm` and Update by default for `<model-name>.changes.dbm`. Update uses the latest migration in the selected revision. An older projection level requires explicit selection for Reset.
 
 The report lists added, removed and updated objects and explains each effect on the change register. It includes the previous and attempted migration levels. An `Info` entry describes a normal action or result. A `Warning` records a correction that needs attention, such as a rename canceled because its target now exists. An `Error` means a step could not be completed. Continuing past errors requires explicit confirmation. If the operation is accepted with unresolved errors, the baseline migration number stays at its previous value. New tables form an offset stack in the upper-left corner. Existing tables keep their placement.
 
@@ -47,10 +47,10 @@ The diagram, register, project metadata, last-used non-secret connection setting
 
 ## Batch workflow
 
-Create an empty DBM with the project ID and the root mnemonics for its first batch Reset. This command works offline and requires a new output path. The first applied Reset supplies the baseline migration number and populates the requested branches.
+Create an empty DBM with the project ID and the root mnemonics for its first batch Reset. This command works offline and requires a new output path. Replace `<model-name>` with the name of the owning model, such as `reference`. The first applied Reset supplies the baseline migration number and populates the requested branches.
 
 ```console
-pgmodeler-cli --create-mdm-model --project reference --roots std --output database/schema/current.dbm
+pgmodeler-cli --create-mdm-model --project reference --roots std --output "database/model/<model-name>.current.dbm"
 ```
 
 When Reset starts from a missing DBM, the `standard-app-update-diagram` skill uses this command to stage an empty model with the supplied project ID and roots. It saves the applied Reset to the requested diagram path by default.

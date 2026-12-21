@@ -413,7 +413,7 @@ void Mdm::ChangeRegisterPanel::displayEntries(const QString &selected_id, bool p
 	cards->setVisible(!visible_entries.isEmpty());
 	empty->setVisible(visible_entries.isEmpty());
 	empty->setText(!model ? registerText("Open a model to view its change register.") :
-				   !enabled ? registerText("Open or save a model named changes.dbm to start tracking migration changes.") :
+				   !enabled ? registerText("Open or save a model with a name ending in .changes.dbm to start tracking migration changes.") :
 				   registerText("The change register has no visible entries."));
 	show_inactive->setEnabled(enabled);
 	updateButtons();

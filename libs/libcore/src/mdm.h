@@ -13,6 +13,9 @@ namespace Mdm
 {
 
 enum class Kind { Membership, Ownership, Descriptive, Reference };
+enum class ModelFileRole { Current, Changes };
+
+__libcore bool hasModelFileRole(const QString &filename, ModelFileRole role);
 
 struct Module
 {

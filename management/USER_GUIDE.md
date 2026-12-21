@@ -14,7 +14,7 @@ See [2.1 MDM verification](FEATURES.md#21-mdm-verification).
 
 ## Record migration intent
 
-Open **Change register** while working in `changes.dbm`. Double-click an entry to record a migration instruction. Use a standalone instruction for a data change that does not alter the schema. Mark a draft table or column when its implementation should be deferred.
+Open **Change register** while working in `<model-name>.changes.dbm`. Double-click an entry to record a migration instruction. Use a standalone instruction for a data change that does not alter the schema. Mark a draft table or column when its implementation should be deferred.
 
 See [3 Change register](FEATURES.md#3-change-register).
 

@@ -38,6 +38,7 @@ class DatabaseModelTest: public QObject, public PgModelerUnitTest {
 		void saveSplitSQLDefinition();
 		void getObjectIndexTreatsRemovedObjectsAsOutsideTheModel();
 		void migrationRegisterPersistsIntentAndRestoresTables();
+		void migrationRegisterRecognizesDraftFilenames();
 };
 
 void DatabaseModelTest::saveObjectsMetadata()
@@ -143,11 +144,28 @@ void DatabaseModelTest::getObjectIndexTreatsRemovedObjectsAsOutsideTheModel()
 	}
 }
 
+void DatabaseModelTest::migrationRegisterRecognizesDraftFilenames()
+{
+	for(const auto *filename : {"database/model/agn.changes.dbm", "AGN.CHANGES.DBM", "changes.dbm"})
+	{
+		DatabaseModel model;
+		model.getChangeRegister().enable(filename);
+		QVERIFY(model.getChangeRegister().isEnabled());
+	}
+
+	for(const auto *filename : {"agn.current.dbm", ".changes.dbm", "changes-000000000017.dbm", "agn.changes.dbm.bak"})
+	{
+		DatabaseModel model;
+		model.getChangeRegister().enable(filename);
+		QVERIFY(!model.getChangeRegister().isEnabled());
+	}
+}
+
 void DatabaseModelTest::migrationRegisterPersistsIntentAndRestoresTables()
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	const auto archive = directory.filePath("changes-000000000017.dbm");
 
 	const auto add_column = [](Table *table, const QString &name, const QString &type) {

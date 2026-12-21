@@ -5,7 +5,6 @@
 #include "mdmconstraints.h"
 #include "operationlist.h"
 #include <QCoreApplication>
-#include <QFileInfo>
 #include <QMap>
 #include <QRegularExpression>
 #include <QScopeGuard>
@@ -694,7 +693,7 @@ bool Mdm::ChangeRegister::isEnabled() const
 
 void Mdm::ChangeRegister::enable(const QString &filename)
 {
-	if(data->enabled || QFileInfo(filename).fileName().compare(QStringLiteral("changes.dbm"), Qt::CaseInsensitive) != 0)
+	if(data->enabled || !hasModelFileRole(filename, ModelFileRole::Changes))
 		return;
 	data->enabled = true;
 	for(auto *object : *data->model->getObjectList(ObjectType::Table))

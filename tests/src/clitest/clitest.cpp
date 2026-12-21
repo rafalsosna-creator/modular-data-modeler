@@ -81,7 +81,7 @@ class CliTest: public QObject, public PgModelerUnitTest {
 
 void CliTest::editsOpenMdmDiagram() try
 {
-	const auto path = tmp_dir.filePath("changes.dbm");
+	const auto path = tmp_dir.filePath("model.changes.dbm");
 	ModelWidget seed;
 	auto *model = seed.getDatabaseModel();
 	model->createSystemObjects(true);

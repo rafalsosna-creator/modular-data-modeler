@@ -15871,7 +15871,7 @@ dostępnych w GUI. Wszystkie dostępne opcje opisano poniżej.</translation>
     <message><source>Change register entries</source><translation>Wpisy rejestru zmian</translation></message>
     <message><source>Double-click for details and the migration instruction.</source><translation>Kliknij dwukrotnie, aby otworzyć szczegóły i instrukcję migracji.</translation></message>
     <message><source>Open a model to view its change register.</source><translation>Otwórz model, aby zobaczyć jego rejestr zmian.</translation></message>
-    <message><source>Open or save a model named changes.dbm to start tracking migration changes.</source><translation>Otwórz lub zapisz model jako changes.dbm, aby rejestrować zmiany migracji.</translation></message>
+    <message><source>Open or save a model with a name ending in .changes.dbm to start tracking migration changes.</source><translation>Otwórz lub zapisz model o nazwie zakończonej na .changes.dbm, aby włączyć rejestr zmian migracyjnych.</translation></message>
     <message><source>The change register has no visible entries.</source><translation>Brak wpisów do wyświetlenia.</translation></message>
     <message><source>Migration instruction</source><translation>Instrukcja migracji</translation></message>
     <message><source>Change details</source><translation>Szczegóły zmiany</translation></message>

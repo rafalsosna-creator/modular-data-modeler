@@ -114,6 +114,7 @@ class ModelWidgetTest: public QObject, public PgModelerUnitTest {
 		void continuousEffectivityRoundTrip();
 		void mdmVerificationRepairsAnOpenedModel();
 		void mdmVerificationReportsModuleIdentityConflicts();
+		void migrationProjectionShowsSavedSettingsAndReport_data();
 		void migrationProjectionShowsSavedSettingsAndReport();
 		void changeRegisterPanelEditsAndRestoresTables();
 		void changeRegisterRestoresMainAndLanguageTablesTogether();
@@ -5910,7 +5911,7 @@ void ModelWidgetTest::keepsMdmCliColumnsInMemoryUntilExplicitSave() try
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 
 	struct TestWindow : MainWindow
 	{
@@ -9959,7 +9960,7 @@ void ModelWidgetTest::mdmVerificationRepairsAnOpenedModel()
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("current.dbm");
+	const auto filename = directory.filePath("model.current.dbm");
 
 	try
 	{
@@ -10258,7 +10259,7 @@ void ModelWidgetTest::togglesAndPersistsPhysicalRootVisibility()
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("current.dbm");
+	const auto filename = directory.filePath("model.current.dbm");
 	ModelWidget widget;
 	auto *model = widget.getDatabaseModel();
 	model->createSystemObjects(true);
@@ -10366,8 +10367,19 @@ void ModelWidgetTest::togglesAndPersistsPhysicalRootVisibility()
 	QVERIFY(dynamic_cast<TableView *>(loaded->getOverlyingObject())->isVisible());
 }
 
+void ModelWidgetTest::migrationProjectionShowsSavedSettingsAndReport_data()
+{
+	QTest::addColumn<QString>("filename");
+	QTest::addColumn<QString>("default_operation");
+	QTest::newRow("current") << QString("agn.current.dbm") << QString("Reset");
+	QTest::newRow("changes") << QString("agn.changes.dbm") << QString("Update");
+	QTest::newRow("legacy current") << QString("current.dbm") << QString("Reset");
+}
+
 void ModelWidgetTest::migrationProjectionShowsSavedSettingsAndReport()
 {
+	QFETCH(QString, filename);
+	QFETCH(QString, default_operation);
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
 	ModelWidget widget;
@@ -10377,6 +10389,7 @@ void ModelWidgetTest::migrationProjectionShowsSavedSettingsAndReport()
 		{"report", QJsonObject{{"severity", "Info"}, {"operation", "update"}}}
 	};
 	widget.getDatabaseModel()->setMigrationProjection(settings);
+	widget.saveModel(directory.filePath(filename), false);
 	bool verified = false;
 	QTimer::singleShot(0, &widget, [&] {
 		auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
@@ -10386,9 +10399,15 @@ void ModelWidgetTest::migrationProjectionShowsSavedSettingsAndReport()
 		auto *tabs = dialog->findChild<QTabWidget *>();
 		QVERIFY(tabs);
 		QCOMPARE(tabs->count(), 2);
+		QString selected_operation;
 		for(auto *button : tabs->widget(0)->findChildren<QPushButton *>())
 			if(button->text() == "Reset" || button->text() == "Update")
+			{
 				QVERIFY(!button->isEnabled());
+				if(button->isDefault())
+					selected_operation = button->text();
+			}
+		QCOMPARE(selected_operation, default_operation);
 		auto *report = tabs->widget(1)->findChild<QPlainTextEdit *>();
 		if(!report)
 			report = qobject_cast<QPlainTextEdit *>(tabs->widget(1));
@@ -10408,7 +10427,7 @@ void ModelWidgetTest::changeRegisterPanelEditsAndRestoresTables()
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel seed;
 	seed.createSystemObjects(true);
 	auto *table = new Table;
@@ -10582,7 +10601,7 @@ void ModelWidgetTest::changeRegisterRestoresMainAndLanguageTablesTogether()
 {
 	QTemporaryDir directory;
 	QVERIFY(directory.isValid());
-	const auto filename = directory.filePath("changes.dbm");
+	const auto filename = directory.filePath("model.changes.dbm");
 	DatabaseModel seed;
 	seed.createSystemObjects(true);
 	const auto create_table = [&](const QString &name, const QString &key_name, const QString &type) {
@@ -10743,7 +10762,7 @@ void ModelWidgetTest::rebasesColumnOrderWithoutLosingDraftEdits()
 	add_column(table, "details");
 	model.addTable(table);
 	auto &reg = model.getChangeRegister();
-	reg.enable("changes.dbm");
+	reg.enable("model.changes.dbm");
 	start->setName("draftLabel");
 	table->removeObject(end);
 	delete end;

@@ -141,7 +141,7 @@ $expectedVersion = '0.1.0-SNAPSHOT.1'
 $run = Join-Path ([IO.Path]::GetTempPath()) "mdm-smoke-$([guid]::NewGuid().ToString('N'))"
 $conf = Join-Path $run 'conf'
 $tmp = Join-Path $run 'tmp'
-$diagram = Join-Path $run 'changes.dbm'
+$diagram = Join-Path $run 'smoke.changes.dbm'
 $cli = Join-Path $install 'pgmodeler-cli.exe'
 $editor = $null
 
