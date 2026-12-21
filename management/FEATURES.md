@@ -46,6 +46,8 @@ Use a verified Migration Projection to align the diagram with a migration baseli
 
 ### 4.2 Diagram scope and reports
 
+A verified level-zero model retains the product's root mnemonics before its first local table exists. Update preserves the draft at zero and advances it to the first real migration. See [Standard App task 1.2.0-2](https://gitlab.com/ai-apps3782749/standard-app/-/blob/management/management/tasks/1.2.0-2.md).
+
 Use local root modules to select the comparison scope. Run operations in the editor or in batch and review the reported changes and unresolved findings.
 
 ## 5 Live model editing

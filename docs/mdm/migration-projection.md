@@ -8,6 +8,14 @@ The `standard-app-update-diagram` skill builds or reuses a PostgreSQL database a
 
 The DBM XML stores the project ID and baseline migration number. Each local top-level namespace table (`_m`) in the model selects its branch in the same PostgreSQL schema. Reset and Update include the root table and its descendants. Diagram visibility has no effect on scope. Verify External references against the projection without editing their diagram definitions.
 
+## Level zero
+
+Before the first product migration, initialize a model with its project ID and planned root mnemonics. Run Reset against a verified [level-zero projection](../../../standard-app/platform/docs/data-model/MIGRATION_PROJECTION.md#level-zero-and-the-first-migration). Creating an empty file alone does not establish a baseline.
+
+The projection records `000000000000` for the empty track and lists its mnemonics under `zeroRoots`, keyed by Flyway history name. Modeler requires real MAM and platform histories. It rejects a history or product objects for an empty track, or roots that disagree with the diagram. A successful Reset preserves the roots in the public schema without requiring an existing namespace table. Reopen this snapshot or a copy as a working draft. Both the dialog and batch operations can use its saved roots.
+
+Update at zero preserves locally added tables and pending instructions. After V1 is verified, Reset the informational snapshot and Update the working draft against V1. Update rejects an unknown starting baseline and cannot move V1 back to zero.
+
 ## Update and the change register
 
 Use Update when migrations from another source land while you are working in `changes.dbm`. Update replaces the draft's starting schema with the new projection and carries your pending edits forward. The editor uses the previous baseline and the draft to identify those edits. It takes untouched definitions from the projection and retains your target where an edit is still pending. The structural register then describes the difference from the new baseline to the rebased draft.

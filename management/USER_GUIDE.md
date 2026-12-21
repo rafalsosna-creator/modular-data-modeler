@@ -20,6 +20,8 @@ See [3 Change register](FEATURES.md#3-change-register).
 
 ## Bring a working draft up to date
 
+For a product without migrations, initialize the snapshot with the Standard App skill at [level zero](../docs/mdm/migration-projection.md#level-zero). Start the draft from that snapshot. Verify the saved roots, then design the first tables. An empty baseline field means the model still needs initialization.
+
 Open **Edit → Migration Projection** and select the verified projection. Use **Update** for a working draft with pending edits. Use **Reset** for the informational snapshot when it should represent the verified schema. Review the report before saving.
 
 See [4 Migration Projection](FEATURES.md#4-migration-projection).

@@ -228,6 +228,7 @@ QString qualified(const QJsonObject &entry)
 }
 
 using ProjectionScope = QSet<QPair<QString, QString>>;
+const QString zero_level = QStringLiteral("000000000000");
 
 bool inScope(const QString &schema, const QString &id, const ProjectionScope &scope)
 {
@@ -247,6 +248,11 @@ QStringList rootMnemonics(const ProjectionScope &scope)
 ProjectionScope modelScope(DatabaseModel &model, bool include_original)
 {
 	ProjectionScope scope;
+	// A verified empty product has no namespace table from which to infer scope.
+	const auto saved = model.getMigrationProjection();
+	if(saved.value("baseline").toString() == zero_level)
+		for(const auto &root : saved.value("roots").toArray())
+			scope.insert({QStringLiteral("public"), root.toString()});
 	for(auto *table : Mdm::rootModules(&model))
 	{
 		const auto schema = table->getSchema()->getName();
@@ -995,17 +1001,49 @@ void applyProjection(DatabaseModel &model, const Options &options, Report &repor
 	report.values["targetBaseline"] = target;
 	const auto tracks = meta["tracks"].toObject();
 	const auto primary_track = meta["projectTrack"].toString();
-	if(meta["revision"].toString().isEmpty() || target.isEmpty() || tracks.size() < 2 ||
+	static const QRegularExpression level_pattern("^[0-9]{12}$");
+	if(meta["revision"].toString().isEmpty() || !level_pattern.match(target).hasMatch() || tracks.size() < 2 ||
 	   !tracks.contains("flyway_schema_history_mam") || !tracks.contains("flyway_schema_history") ||
 	   tracks.value(primary_track).toString() != target)
 		fail(tr("The projection migration metadata is incomplete."));
-	if(!reset && (!meta["latest"].toBool() || (!baseline.isEmpty() && target.toULongLong() < baseline.toULongLong())))
+	if(!reset && !level_pattern.match(baseline).hasMatch())
+		fail(tr("Update requires a verified diagram baseline. Use Reset to initialize a new model."));
+	if(!reset && (!meta["latest"].toBool() || target.toULongLong() < baseline.toULongLong()))
 		fail(tr("Update requires the latest migration at or above the diagram baseline."));
 	static const QRegularExpression history_pattern("^flyway_schema_history(?:_[a-z0-9_]+)?$");
+	QStringList empty_roots;
 	for(auto track = tracks.begin(); track != tracks.end(); ++track)
 	{
 		if(!history_pattern.match(track.key()).hasMatch())
 			fail(tr("Invalid Flyway history name in the projection."));
+		if(!level_pattern.match(track.value().toString()).hasMatch())
+			fail(tr("Invalid Flyway level for %1.").arg(track.key()));
+		if(track.value().toString() == zero_level)
+		{
+			if(track.key() == "flyway_schema_history_mam" || track.key() == "flyway_schema_history")
+				fail(tr("The platform and MAM histories must be installed."));
+			QStringList roots;
+			for(const auto &root : meta["zeroRoots"].toObject().value(track.key()).toArray())
+				roots << root.toString();
+			roots = validatedModelRoots(roots);
+			const auto occupied = query(connection, QStringLiteral(R"(
+WITH names AS (
+ SELECT c.relname AS name FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+   AND c.relkind IN ('r','p','m','v','S','f')
+ UNION ALL SELECT a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+   WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r','p','m','v','S','f')
+     AND a.attnum = 1 AND NOT a.attisdropped
+ UNION ALL SELECT typname FROM pg_type WHERE typnamespace = 'public'::regnamespace
+ UNION ALL SELECT proname FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+)
+SELECT json_build_object('occupied', to_regclass('public.%1') IS NOT NULL OR
+ EXISTS (SELECT FROM names WHERE name ~ '^(%2)([a-z][a-z0-9]{2})*_')))").arg(track.key(), roots.join('|'))).object();
+			if(occupied["occupied"].toBool(true))
+				fail(tr("Unexpected history or product objects at level zero for %1.").arg(track.key()));
+			if(track.key() == primary_track)
+				empty_roots = roots;
+			continue;
+		}
 		const auto actual = query(connection, QStringLiteral(R"(
 SELECT json_build_object('version', coalesce((SELECT version FROM public.%1
  WHERE success AND version IS NOT NULL ORDER BY installed_rank DESC LIMIT 1), ''),
@@ -1032,9 +1070,20 @@ SELECT json_build_object('version', coalesce((SELECT version FROM public.%1
 			projected_roots.insert(id);
 		}
 	}
-	for(const auto &mnemonic : requested)
-		if(!projected_roots.contains(mnemonic))
-			fail(tr("The projection has no root namespace module (_m) with mnemonic %1.").arg(mnemonic));
+	if(target == zero_level)
+	{
+		for(const auto &root : requested)
+			scope.insert({QStringLiteral("public"), root});
+		empty_roots.sort();
+		if(rootMnemonics(scope) != empty_roots)
+			fail(tr("The diagram roots do not match the empty project track."));
+	}
+	else
+	{
+		for(const auto &mnemonic : requested)
+			if(!projected_roots.contains(mnemonic))
+				fail(tr("The projection has no root namespace module (_m) with mnemonic %1.").arg(mnemonic));
+	}
 	report.values["roots"] = QJsonArray::fromStringList(rootMnemonics(scope));
 	reconcileDomains(model, domains, tables, scope, reset, false, reg, report);
 	if(!reset)
@@ -1266,7 +1315,8 @@ SELECT json_build_object('version', coalesce((SELECT version FROM public.%1
 	}
 	report.values["applied"] = true;
 	saved["project"] = project;
-	saved["roots"] = QJsonArray::fromStringList(rootMnemonics(modelScope(model, false)));
+	saved["roots"] = target == zero_level ? report.values["roots"].toArray() :
+		QJsonArray::fromStringList(rootMnemonics(modelScope(model, false)));
 	saved["connection"] = report.values["connection"];
 	saved["report"] = report.json();
 	if(report.level != "Error")
